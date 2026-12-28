@@ -14,6 +14,8 @@ use std::{
 pub struct Repo {
     dir: PathBuf,
     settings: OnceLock<HashMap<String, String>>,
+    root: OnceLock<PathBuf>,
+    own_dir: OnceLock<PathBuf>,
 }
 
 impl Repo {
@@ -21,6 +23,8 @@ impl Repo {
         Self {
             dir: dir.into(),
             settings: OnceLock::new(),
+            root: OnceLock::new(),
+            own_dir: OnceLock::new(),
         }
     }
 
@@ -116,9 +120,22 @@ impl Repo {
             .map(PathBuf::from)
     }
 
+    /// Absolute path of a file that cz-rs keeps in this worktree's git directory.
+    pub(crate) fn own_file(&self, name: &str) -> Result<PathBuf, String> {
+        self.path_once(&self.own_dir, "--absolute-git-dir")
+            .map(|dir| dir.join(name))
+    }
+
     pub fn root(&self) -> Result<PathBuf, String> {
-        self.output(&["rev-parse", "--show-toplevel"])
-            .map(PathBuf::from)
+        self.path_once(&self.root, "--show-toplevel")
+    }
+
+    fn path_once(&self, known: &OnceLock<PathBuf>, question: &str) -> Result<PathBuf, String> {
+        if let Some(path) = known.get() {
+            return Ok(path.clone());
+        }
+        let path = PathBuf::from(self.output(&["rev-parse", question])?);
+        Ok(known.get_or_init(|| path).clone())
     }
 
     /// Becomes git, so signals, pagers and exit codes behave as they do without cz.
@@ -136,7 +153,7 @@ impl Repo {
 
     /// Output goes to a file: with a pipe, a process a hook leaves running would keep us waiting.
     pub(crate) fn commit(&self, message: &str, extra: &[String]) -> Result<(), Error> {
-        let path = self.git_path("CZ_COMMIT_OUTPUT")?;
+        let path = self.own_file("CZ_COMMIT_OUTPUT")?;
         let log = File::create(&path).map_err(|e| at(&path, e))?;
         let log_too = log.try_clone().map_err(|e| at(&path, e))?;
         let mut child = self

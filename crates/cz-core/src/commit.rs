@@ -19,7 +19,7 @@ struct Attempt {
 }
 
 fn attempt_path(repo: &Repo) -> Result<PathBuf, String> {
-    repo.git_path("CZ_LAST_ATTEMPT")
+    repo.own_file("CZ_LAST_ATTEMPT")
 }
 
 /// Call when a new attempt starts, so a later retry can't pick up an older message.
@@ -37,7 +37,7 @@ pub fn ensure_ready(repo: &Repo, git_args: &[String]) -> Result<(), Error> {
         "--no-relative",
         "--ignore-submodules=none",
     ];
-    if git_args.is_empty() && !repo.has_ref("MERGE_HEAD") && repo.output(&staged).is_ok() {
+    if git_args.is_empty() && repo.output(&staged).is_ok() && !repo.has_ref("MERGE_HEAD") {
         return Err(Error::NothingStaged);
     }
     Ok(())
@@ -98,14 +98,15 @@ pub fn commit(
     fs::write(&saved, json).map_err(|e| crate::git::at(&saved, e))?;
     repo.commit(&attempt.text, &attempt.args)?;
     let _ = fs::remove_file(&saved);
+    let hash = repo.output(&["rev-parse", "--short", "HEAD"])?;
     // An amend within the same second can produce the same hash.
-    if repo.head() == attempt.head && !amend {
+    if attempt.head.starts_with(&hash) && !amend {
         return Err(Error::Other(
             "git reported success but made no commit".into(),
         ));
     }
     Ok(Committed {
-        hash: repo.output(&["rev-parse", "--short", "HEAD"])?,
+        hash,
         header: message.header(),
         warnings,
     })

@@ -22,7 +22,7 @@ pub struct Request {
 }
 
 fn path(repo: &Repo) -> Result<PathBuf, String> {
-    repo.git_path("CZ_APPROVAL")
+    repo.own_file("CZ_APPROVAL")
 }
 
 fn now() -> u64 {

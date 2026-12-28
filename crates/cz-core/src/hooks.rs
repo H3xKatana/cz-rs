@@ -91,8 +91,8 @@ pub fn commit_msg(repo: &Repo, config: &Config, file: &Path) -> Result<Vec<Findi
         }
     }
     // A merge has its own wording; a continued pick or revert keeps the original message.
-    let states = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"];
-    if states.iter().any(|s| repo.has_ref(s)) {
+    let states = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"].map(String::from);
+    if repo.sizes(&states)?.iter().any(Option::is_some) {
         return Ok(Vec::new());
     }
     let text = final_text(repo, &String::from_utf8_lossy(&raw));

@@ -34,11 +34,11 @@ pub fn changes(repo: &Repo, config: &Config, git_args: &[String]) -> Result<Vec<
         only.clear();
     }
     let all = include || has("--all", 'a') || !only.is_empty();
-    let base = match (all, repo.has_ref("HEAD")) {
-        (false, _) => "--cached".to_string(),
-        (true, true) => "HEAD".to_string(),
+    let base = match all.then(|| repo.has_ref("HEAD")) {
+        None => "--cached".to_string(),
+        Some(true) => "HEAD".to_string(),
         // The empty tree, which git knows in every repo.
-        (true, false) => repo.output(&["hash-object", "-t", "tree", "--stdin"])?,
+        Some(false) => repo.output(&["hash-object", "-t", "tree", "--stdin"])?,
     };
     let against = [&[base.as_str(), "--"][..], &only].concat();
     let list = [
