@@ -5,6 +5,9 @@ use std::{iter::Peekable, str::Chars};
 
 const RECIPE: &str =
     "cz-rs commit --type <type> [--scope <scope>] --subject \"<what changed>\" [--body \"<why>\"]";
+const PR: &str = "Open pull requests through cz-rs. Run: cz-rs pr --why \"<why>\" --tested \"<command and result>\" [--title \"<type>: <what>\"] [--base <branch>]";
+const ISSUE: &str =
+    "Open issues through cz-rs. Run: cz-rs issue bug --help, or cz-rs issue feature --help";
 const KEEP_HOOKS: &str = "Hooks cannot be skipped. Remove the option that skips them.";
 const MAX_DEPTH: usize = 20;
 
@@ -411,7 +414,8 @@ fn inspect_gh(args: &[String]) -> Option<Stop> {
         ("pr" | "issue", "close" | "delete" | "lock" | "transfer") => {
             "closes or moves it for everyone"
         }
-        ("pr" | "issue", "create" | "new") => "posts publicly under your name",
+        ("pr", "create" | "new") => return Some(PR.into()),
+        ("issue", "create" | "new") => return Some(ISSUE.into()),
         ("pr" | "issue", "comment" | "edit" | "review" | "reopen" | "ready") => {
             "posts publicly under your name"
         }
@@ -690,7 +694,7 @@ mod tests {
         }
         for c in [
             "cz-rs commit --type docs --subject x --body \"$(cat <<'EOF'\nRun \"cd app && git commit -m x\" now.\nEOF\n)\"",
-            "gh pr create --body \"$(cat <<'EOF'\nIt's `git push --force` that broke (again).\nEOF\n)\"",
+            "gh pr comment 3 --body \"$(cat <<'EOF'\nIt's `git push --force` that broke (again).\nEOF\n)\"",
         ] {
             assert_eq!(inspect(c), None, "{c}");
         }
@@ -818,7 +822,7 @@ mod tests {
             "git push -u origin feat/x",
             "cz push",
             "git add . && git push",
-            "gh pr create --title x --body y",
+            "gh pr comment 3 --body y",
             "gh -R a/b pr merge 3 --squash",
             "gh issue comment 3 --body hi",
             "gh release create v1",
@@ -845,6 +849,25 @@ mod tests {
             "npm run publish-docs",
             "cargo test",
             "docker build .",
+        ] {
+            assert_eq!(review(c), None, "{c}");
+        }
+    }
+
+    #[test]
+    fn a6_raw_creates_are_refused_and_name_the_command() {
+        for (c, ours) in [
+            ("gh pr create --fill", "cz-rs pr"),
+            ("gh -R a/b pr new --title x --body y", "cz-rs pr"),
+            ("cd x && gh issue create --title x", "cz-rs issue"),
+        ] {
+            assert!(inspect(c).is_some_and(|r| r.contains(ours)), "{c}");
+        }
+        for c in [
+            "gh pr create --help",
+            "cz-rs pr --why x --tested y",
+            "cz-rs ship",
+            "cz-rs watch",
         ] {
             assert_eq!(review(c), None, "{c}");
         }

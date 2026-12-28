@@ -838,8 +838,8 @@ fn a3_a4_dialogs_are_used_where_they_exist_and_agents_cannot_approve() {
     let r = Repo::started();
     let claude = serde_json::json!({"hook_event_name": "PreToolUse"});
     let codex = serde_json::json!({"hook_event_name": "PreToolUse", "turn_id": "t"});
-    assert_eq!(r.decide("gh pr create --title x", claude.clone()).0, "ask");
-    assert_eq!(r.decide("gh pr create --title x", codex).0, "deny");
+    assert_eq!(r.decide("gh pr comment 3 -b x", claude.clone()).0, "ask");
+    assert_eq!(r.decide("gh pr comment 3 -b x", codex).0, "deny");
     assert_eq!(r.decide("cz-rs approve", claude).0, "deny");
     assert!(err(&r.cz(&["approve"])).contains("needs a person"));
 }
