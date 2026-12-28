@@ -47,6 +47,38 @@ impl Repo {
         command.spawn().map_err(cannot_run)
     }
 
+    /// The size of each object, or `None` where git does not find one. Asks one git for all.
+    pub(crate) fn sizes(&self, names: &[String]) -> Result<Vec<Option<u64>>, String> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Git reads one name a line, so a name with a line break is asked for alone.
+        if names.iter().any(|n| n.contains('\n')) {
+            let size = |n: &String| self.output(&["cat-file", "-s", n]).ok()?.parse().ok();
+            return Ok(names.iter().map(size).collect());
+        }
+        let mut child = self
+            .git()
+            .args(["cat-file", "--batch-check=%(objectsize)", "--buffer"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(cannot_run)?;
+        let mut input = child.stdin.take().expect("stdin is piped");
+        let list = names.join("\n") + "\n";
+        // Written beside the reading, or both sides could wait on a full pipe.
+        let writer = std::thread::spawn(move || input.write_all(list.as_bytes()));
+        let out = child.wait_with_output().map_err(cannot_run)?;
+        let _ = writer.join();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let sizes: Vec<_> = text.lines().map(|l| l.parse().ok()).collect();
+        if sizes.len() != names.len() {
+            return Err("git could not read the size of every file".into());
+        }
+        Ok(sizes)
+    }
+
     pub fn has_ref(&self, name: &str) -> bool {
         self.output(&["rev-parse", "--verify", "--quiet", name])
             .is_ok()

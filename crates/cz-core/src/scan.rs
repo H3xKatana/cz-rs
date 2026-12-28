@@ -228,18 +228,16 @@ impl<'a> Report<'a> {
 
     fn files(&mut self, paths: &[&str], all: bool) -> Result<(), String> {
         let root = self.repo.root()?;
-        for path in paths.iter().copied() {
-            if self.allowed(path) {
-                continue;
-            }
+        let checked: Vec<_> = paths.iter().filter(|p| !self.allowed(p)).collect();
+        let sizes = if all {
+            let size = |p: &&&str| fs::symlink_metadata(root.join(p)).map(|m| m.len()).ok();
+            checked.iter().map(size).collect()
+        } else {
+            let staged: Vec<_> = checked.iter().map(|p| format!(":{p}")).collect();
+            self.repo.sizes(&staged)?
+        };
+        for (path, size) in checked.into_iter().copied().zip(sizes) {
             self.file(path);
-            let size = match all {
-                true => fs::symlink_metadata(root.join(path)).map(|m| m.len()).ok(),
-                false => {
-                    let size = self.repo.output(&["cat-file", "-s", &format!(":{path}")]);
-                    size.ok().and_then(|s| s.parse().ok())
-                }
-            };
             if size.is_some_and(|s| s > MAX_FILE) && !(all && self.in_lfs(&root, path)) {
                 self.add(
                     path.into(),

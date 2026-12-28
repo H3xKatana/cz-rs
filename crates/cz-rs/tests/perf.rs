@@ -51,3 +51,40 @@ fn the_agent_hook_starts_no_git_for_commands_that_are_not_ours() {
     let ours = r#"{"tool_input":{"command":"cz-rs commit --type fix --subject x"}}"#;
     assert!(spawned(dir.path(), &["agent-hook"], ours) > 0);
 }
+
+fn stage(dir: &Path, name: &str, text: &[u8]) {
+    fs::write(dir.join(name), text).unwrap();
+    let mut git = Command::new("git");
+    git.args(["add", "-f", "--", name]).current_dir(dir);
+    assert!(git.status().unwrap().success());
+}
+
+#[test]
+fn a_commit_with_many_files_starts_no_more_git_than_one_file() {
+    let dir = repo();
+    stage(dir.path(), "a", b"a");
+    let one = spawned(dir.path(), &["pre-commit"], "");
+    for i in 0..30 {
+        stage(dir.path(), &format!("b {i}"), b"b");
+    }
+    assert_eq!(spawned(dir.path(), &["pre-commit"], ""), one);
+}
+
+#[test]
+fn a_large_file_is_found_next_to_any_other_name() {
+    let large = vec![0; 5 * 1024 * 1024 + 1];
+    for other in ["a b", "missing", "line\nbreak"] {
+        let dir = repo();
+        stage(dir.path(), other, b"a");
+        stage(dir.path(), "z large", &large);
+        let out = Command::new(env!("CARGO_BIN_EXE_cz-rs"))
+            .arg("pre-commit")
+            .current_dir(&dir)
+            .env("HOME", dir.path().join("no-home"))
+            .env_remove("XDG_CONFIG_HOME")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(text.trim(), "error: z large: larger than 5 MB", "{other:?}");
+    }
+}
