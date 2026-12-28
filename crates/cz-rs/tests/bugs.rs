@@ -131,6 +131,74 @@ impl Repo {
     }
 }
 
+// Approval
+
+#[test]
+fn a2_an_approval_is_tied_to_the_branch_and_folder() {
+    let r = Repo::started();
+    r.write("one/f", "");
+    r.write("two/f", "");
+    r.git(&["checkout", "-qb", "feature"]);
+    r.decide("git push");
+    assert!(r.approve("y").contains("ok approved"));
+    r.git(&["checkout", "-q", "main"]);
+    assert_eq!(r.decide("git push").0, "deny", "other branch, same commit");
+    r.decide_in("one", "npm publish");
+    let shown = r.approve("y");
+    assert!(
+        shown.contains("one") && shown.contains("ok approved"),
+        "{shown}"
+    );
+    assert_eq!(r.decide_in("two", "npm publish").0, "deny", "other folder");
+    r.decide_in("one", "npm publish");
+    r.approve("y");
+    assert_eq!(r.decide_in("one", "npm publish").0, "");
+}
+
+#[test]
+fn a2_a_clock_set_back_does_not_extend_an_approval() {
+    let r = Repo::started();
+    r.decide("git push");
+    r.approve("y");
+    let text = r.read(".git/CZ_APPROVAL");
+    let mut request: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let at = request["approved_at"].as_u64().unwrap();
+    request["approved_at"] = (at + 3600).into();
+    r.write(".git/CZ_APPROVAL", &request.to_string());
+    assert_eq!(r.decide("git push").0, "deny");
+}
+
+#[test]
+fn a2_agents_running_at_once_share_one_approval() {
+    let r = Repo::started();
+    for _ in 0..5 {
+        r.decide("git push");
+        r.approve("y");
+        let allowed = std::thread::scope(|s| {
+            let all: Vec<_> = (0..8).map(|_| s.spawn(|| r.decide("git push").0)).collect();
+            let answers = all.into_iter().map(|t| t.join().unwrap());
+            answers.filter(|a| a.is_empty()).count()
+        });
+        assert!(allowed <= 1, "{allowed} ran");
+        r.git(&["commit", "--allow-empty", "-qm", "chore: next"]);
+    }
+}
+
+#[test]
+fn a2_file_names_cannot_draw_on_the_approval_screen() {
+    let r = Repo::started();
+    r.add("a\u{1b}[2Jb.pem", "x");
+    r.git(&["commit", "-qm", "chore: add key"]);
+    r.git(&["checkout", "-q", "--detach"]);
+    r.decide("git push");
+    let shown = r.approve("n");
+    assert!(
+        shown.contains("b.pem: key") && !shown.contains("\u{1b}[2Jb"),
+        "{shown}"
+    );
+    assert!(shown.contains("detached"), "{shown}");
+}
+
 // Setup
 
 #[test]

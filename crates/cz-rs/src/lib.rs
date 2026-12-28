@@ -432,11 +432,16 @@ fn approve(repo: &Repo) -> Result<i32, Error> {
         return Err(Error::Other(why.into()));
     }
     let context = approve::context(repo, &config::load(repo)?)?;
-    println!(
-        "An agent asks to do this, on branch {}:\n\n  {}\n",
-        context.branch,
-        printable(&request.command)
-    );
+    let branch = match context.branch.as_str() {
+        "" => "on no branch (detached HEAD)".to_string(),
+        name => format!("on branch {name}"),
+    };
+    let dir = match request.dir.as_str() {
+        "" => String::new(),
+        dir => format!(", in {}", printable(dir)),
+    };
+    let command = printable(&request.command);
+    println!("An agent asks to do this, {branch}{dir}:\n\n  {command}\n");
     if !context.commits.is_empty() {
         println!("Commits not on any remote:");
         for commit in &context.commits {
@@ -444,7 +449,7 @@ fn approve(repo: &Repo) -> Result<i32, Error> {
         }
     }
     for finding in &context.findings {
-        println!("found: {}", finding.text);
+        println!("found: {}", printable(&finding.text));
     }
     if prompt::confirm("Allow this once?") {
         approve::grant(repo, request)?;
