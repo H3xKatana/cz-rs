@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 
+sys.dont_write_bytecode = True  # The checkout stays clean.
 import repos
 
 COMMIT = ["commit", "--type", "feat", "--subject", "add request handler"]
