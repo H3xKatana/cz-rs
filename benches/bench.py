@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Measures cz-rs in the sandbox and prints Markdown tables. Never run it on the host.
 
-    dev/cargo.sh build --release
-    PROFILE=release dev/run.sh python3 benches/bench.py
+    just bench
 
 Give `--bin name=folder` more than once to compare builds. Their runs alternate.
 """
@@ -98,9 +97,11 @@ def event(command):
 
 
 def agent_hook(bench, repo):
-    table("Agent hook, once before every shell command")
+    table("Agent hook, once before every shell command, and plain git commands")
     hook = ["cz-rs", "agent-hook"]
     bench.case("process start (`true`)", ["true"], repo, bins=["none"])
+    bench.case("`git status`, no cz-rs", ["git", "status"], repo, says="new file", bins=["none"])
+    bench.case("`cz-rs status`, runs git", ["cz-rs", "status"], repo, says="new file")
     for command, says in [
         ("ls -la src", ""),
         ("git status", ""),

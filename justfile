@@ -47,10 +47,10 @@ run *args:
     @dev/cargo.sh build --workspace --locked --quiet
     @dev/run.sh cz-rs "$@"
 
-# Time the hook and common commands next to plain git
-bench:
+# Time the hook and common commands next to plain git: just bench --only hook
+bench *args:
     dev/cargo.sh build --workspace --locked --release
-    PROFILE=release dev/run.sh python3 dev/bench.py
+    PROFILE=release dev/run.sh python3 benches/bench.py "$@"
 
 # Check that the agent hook stays small on long input
 stress *parts:
@@ -69,5 +69,5 @@ audit:
 
 # Check the shell scripts and GitHub workflows
 lint-scripts:
-    {{ scan }} --network none --entrypoint shellcheck {{ actionlint }} -x -P SCRIPTDIR -s bash dev/*.sh dev/sandbox/*.sh crates/cz-rs/tests/agents/*.sh
+    {{ scan }} --network none --entrypoint shellcheck {{ actionlint }} -x -P SCRIPTDIR -s bash dev/*.sh dev/sandbox/*.sh benches/*.sh crates/cz-rs/tests/agents/*.sh
     {{ scan }} --network none {{ actionlint }}

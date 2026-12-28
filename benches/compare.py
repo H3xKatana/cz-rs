@@ -6,8 +6,10 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 
+sys.dont_write_bytecode = True  # The checkout stays clean.
 import bench
 import repos
 

@@ -47,7 +47,8 @@ impl Repo {
         }
     }
 
-    /// A git setting, with its section and name in lower case. All are read once.
+    /// A git setting, with its section and name in lower case. All are read once,
+    /// so use `output` for one that this process changes or that depends on the branch.
     pub(crate) fn setting(&self, key: &str) -> Option<&str> {
         let settings = self.settings.get_or_init(|| {
             let list = self.output(&["config", "--list", "-z"]);
