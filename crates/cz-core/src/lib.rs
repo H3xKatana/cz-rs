@@ -21,6 +21,7 @@
 
 pub mod approve;
 pub mod brief;
+pub mod changelog;
 pub mod commit;
 pub mod config;
 pub mod doctor;
@@ -38,13 +39,15 @@ pub mod owners;
 pub mod pr;
 pub mod protect;
 pub mod queue;
+pub mod release;
 pub mod scan;
 pub mod setup;
 pub mod stack;
 mod template;
-pub mod upgrade;
-pub mod watch;
 pub mod undo;
+pub mod upgrade;
+pub mod versions;
+pub mod watch;
 
 pub use config::{Config, Level, Mode};
 pub use git::Repo;

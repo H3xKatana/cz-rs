@@ -1,34 +1,37 @@
 # Spec: release and changelog
 
-Not built yet.
-
 ## Objective
 One command takes a repository from merged work to a tagged release with a changelog people can read. A person approves it before anything becomes public.
 
 ## Standards
 - [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/) for messages, and [Semantic Versioning](https://semver.org) for the version they lead to.
 - [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) for `CHANGELOG.md`.
-- [Conventional Branch](https://conventional-branch.github.io/) for branch names.
+- [Conventional Branch 1.1.0](https://conventionalbranch.org/) for branch names.
 
 ## Commands
 | Command | Behaviour |
 |---|---|
-| `cz changelog` | Prints the entries since the last release. `--write` updates `CHANGELOG.md`. |
-| `cz release --dry-run` | Shows the next version, the changelog, and every file, tag and push it would make. |
-| `cz release` | Does the same after approval. |
+| `cz changelog` | Prints draft entries since the last release. `--write` adds the new ones to `CHANGELOG.md`. |
+| `cz release` | Changes nothing. Shows the next version, the changelog, every file, commit, tag and push, and what is not ready. |
+| `cz release --push` | Does it after approval: release commit, tag, and one push of both. |
+| `cz release --branch` | For a protected release branch: puts the release commit on a local `release/v1.2.3`. Nothing becomes public. After that pull request is merged, `cz release --push` tags the merged commit. |
 
 ## Requirements
-- **L1** The next version comes from the commits since the last tag: breaking is major, `feat` is minor, `fix` and `perf` are patch. Before 1.0, breaking is minor and the rest is patch. `--version` overrides it.
-- **L2** `CHANGELOG.md` has an `Unreleased` section on top, then versions with ISO dates, newest first, under Added, Changed, Deprecated, Removed, Fixed and Security. `feat` drafts an entry under Added, `fix` under Fixed, `perf` under Changed, and breaking changes are marked. Types such as `chore` and `ci` are left out.
-- **L2a** The standard warns against pasting the commit log, so entries are drafts to edit. Text a person wrote is never changed.
-- **L3** It refuses to start with uncommitted changes, off the release branch, behind the remote, with failing CI, or when nothing releasable has been merged.
-- **L4** Version files are updated together: `Cargo.toml` and its lock file, `package.json`, `pyproject.toml`, and others listed in `cz.toml`.
-- **L5** Nothing is pushed, tagged or published without a person's approval of the exact version and notes. An agent cannot give it.
-- **L6** A run that stops halfway can be repeated and continues where it stopped. It never moves or reuses a published tag.
-- **L7** Building and uploading stay in the project's CI, started by the tag. `cz` watches that run and reports the release link, or the failed step.
+- **L1** The next version comes from the commits since the last tag: breaking is major, `feat` is minor, `fix` and `perf` are patch. Before 1.0, breaking is minor and the rest is patch. `--version` overrides it. A commit and its revert cancel out when both are unreleased. Without any tag, the version in the version file is the first release.
+- **L2** `CHANGELOG.md` has an `Unreleased` section on top, then versions with ISO dates (UTC), newest first, under Added, Changed, Deprecated, Removed, Fixed and Security. `feat` drafts an entry under Added, `fix` under Fixed, `perf` under Changed, and breaking changes are marked. Types such as `chore` and `ci` are left out. Messages that are not Conventional Commits are counted, not guessed.
+- **L2a** The standard warns against pasting the commit log, so entries are drafts to edit. Text a person wrote is never changed. A comment in the `Unreleased` section records up to which commit entries were drafted, so an edited or deleted draft does not come back. When that commit no longer exists, for example after a squash merge, all are drafted again. When the section already has text, a release uses exactly that text. When it is empty, the release uses the drafts.
+- **L3** It refuses to start with uncommitted changes, off the release branch, behind the remote, with failing or running CI, or when nothing releasable has been merged. CI is read with `gh`. When `gh` cannot tell, the plan says so and the person decides.
+- **L4** Version files are updated together: `Cargo.toml` with its workspace members and path dependencies, `package.json`, `pyproject.toml`, their lock files (`Cargo.lock`, `package-lock.json`, `uv.lock`), and others listed in `[release] files` of `cz.toml`. A listed file must contain the old version exactly once. Everything else in the files stays as it is.
+- **L5** Nothing is pushed or tagged without a person's approval of the exact version and notes, given with `cz approve`. An agent cannot give it.
+- **L6** A run that stops halfway can be repeated and continues where it stopped. It never moves or reuses a published tag. When the remote refuses the push, the local commit and tag are taken back.
+- **L7** (not built) Building and uploading stay in the project's CI, started by the tag. `cz` watches that run and reports the release link, or the failed step.
+- **L8** Branch names follow Conventional Branch: a type such as `feat/`, `fix/`, `hotfix/`, `release/` or `chore/`, then lowercase words joined by hyphens, with the issue number when there is one: `feat/issue-12-add-login`. `cz start` creates them. A rule named `branch-name` checks others, as a warning by default. `main`, `master` and `develop` have no prefix. Specified as F1 and F18 in [SPEC-flow.md](SPEC-flow.md).
 
-- **L8** Branch names follow Conventional Branch: `feat/`, `fix/`, `hotfix/`, `release/` or `chore/`, then lowercase words joined by hyphens, with the issue number when there is one: `feat/issue-12-add-login`. `cz start` creates them. A rule named `branch-name` checks others, as a warning by default. `main`, `master` and `develop` have no prefix.
+## Not included
+- Pre-releases are made only with `--version 1.2.0-rc.1`, and they do not count as the last release.
+- Several packages with separate versions or tags in one repository.
+- Creating the GitHub release page and uploading files: the project's CI does that.
 
 ## Success criteria
-1. L1 to L8 each have a test, against a local bare repository as the remote.
+1. L1 to L6 and L8 each have a test, against a local bare repository as the remote.
 2. The next `cz-rs` release is made with it.

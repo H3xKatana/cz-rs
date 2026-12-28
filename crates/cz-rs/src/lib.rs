@@ -1,7 +1,7 @@
 //! Command line front end for `cz-core`.
 
-mod github;
 mod flow;
+mod github;
 mod prompt;
 mod protect;
 mod upgrade;

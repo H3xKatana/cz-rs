@@ -699,3 +699,353 @@ fn f18_branch_names_warn_and_can_block() {
     w.git(&["switch", "-q", "--detach"]);
     assert!(commit("d").status.success());
 }
+
+// Approval
+
+impl World {
+    /// Answers `cz-rs approve` in a real pseudo-terminal.
+    fn approve(&self, dir: &Path) -> String {
+        let script =
+            "(sleep 0.4; printf 'y\\r'; sleep 0.4) | script -qec 'cz-rs approve' /dev/null";
+        let shown = out(&self.run(dir, "bash", &["-c", script]));
+        assert!(shown.contains("ok approved"), "{shown}");
+        shown
+    }
+    fn stage(&self, name: &str, text: &str) {
+        write(self.app().join(name), text);
+        self.git(&["add", "--", name]);
+    }
+}
+
+// Release
+
+const CARGO: &str = "[package]\nname = \"app\" # the app\nversion = \"0.1.0\"\n";
+
+impl World {
+    /// A pushed project with release v0.1.0 and one feature after it.
+    fn released() -> Self {
+        let w = Self::new();
+        w.save(&w.app(), "Cargo.toml", CARGO, "build: add manifest");
+        w.git(&["tag", "-a", "v0.1.0", "-m", "v0.1.0"]);
+        w.save(&w.app(), "a", "a", "feat: add login");
+        w.git(&["push", "-q", "origin", "main", "v0.1.0"]);
+        w
+    }
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.app().join(name)).unwrap()
+    }
+    fn remote(&self, args: &[&str]) -> String {
+        self.git_in(&self.0.path().join("origin.git"), args)
+    }
+    fn hook(&self, path: PathBuf, text: &str) {
+        write(&path, text);
+        self.run(self.0.path(), "chmod", &["+x", path.to_str().unwrap()]);
+    }
+    /// Asks for the push, approves it as the person, and repeats the command.
+    fn push_release(&self, args: &[&str]) -> Output {
+        assert!(self.no(args).contains("cz-rs approve"));
+        let shown = self.approve(&self.app());
+        assert!(
+            shown.contains("notes:") && shown.contains("release"),
+            "{shown}"
+        );
+        self.cz(args)
+    }
+}
+
+#[test]
+fn l1_l3_l5_a_release_is_shown_approved_and_pushed() {
+    let w = World::released();
+    let head = w.git(&["rev-parse", "HEAD"]);
+    let text = w.ok(&["release"]);
+    for part in [
+        "release 0.1.1 (last release: v0.1.0)",
+        "Cargo.toml CHANGELOG.md",
+        "tag v0.1.1",
+        "- Add login",
+        "CI: unknown",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    let push = ["release", "--push"];
+    assert!(w.no(&push).contains("needs the user"));
+    assert_eq!(
+        w.git(&["rev-parse", "HEAD"]),
+        head,
+        "nothing before approval"
+    );
+    assert_eq!(
+        w.git(&["status", "--porcelain"]) + &w.git(&["tag"]),
+        "v0.1.0"
+    );
+    let o = w.push_release(&push);
+    assert!(
+        o.status.success() && out(&o) == "ok pushed v0.1.1",
+        "{}",
+        err(&o)
+    );
+    assert_eq!(
+        w.remote(&["log", "-1", "--format=%s", "main"]),
+        "chore: release v0.1.1"
+    );
+    assert_eq!(
+        w.remote(&["rev-parse", "v0.1.1^{commit}"]),
+        w.remote(&["rev-parse", "main"])
+    );
+    let tag = w.remote(&["tag", "-l", "--format=%(contents)", "v0.1.1"]);
+    assert!(tag.contains("### Added\n\n- Add login"), "{tag}");
+    assert_eq!(w.read("Cargo.toml"), CARGO.replace("0.1.0", "0.1.1"));
+    let today = out(&w.run(&w.app(), "date", &["-u", "+%F"]));
+    assert!(w
+        .read("CHANGELOG.md")
+        .contains(&format!("## [0.1.1] - {today}\n\n### Added")));
+    assert!(w
+        .no(&["release"])
+        .contains("nothing to release since 0.1.1"));
+    assert!(w.no(&["undo"]).contains("nothing to undo"));
+}
+
+#[test]
+fn l3_says_everything_that_is_not_ready() {
+    let w = World::released();
+    w.upstream("new", "x");
+    write(w.app().join("a"), "changed");
+    let text = w.no(&["release"]);
+    assert!(
+        text.contains("not ready: there are uncommitted changes"),
+        "{text}"
+    );
+    assert!(text.contains("1 commits behind origin/main"), "{text}");
+    assert!(w.no(&["release", "--push"]).contains("uncommitted changes"));
+    w.git(&["checkout", "-q", "a"]);
+    w.ok(&["start", "feat/x"]);
+    assert!(w.no(&["release"]).contains("Run: git switch main"));
+    assert!(World::local().no(&["release"]).contains("no remote"));
+}
+
+#[test]
+fn l3_ci_must_have_passed() {
+    let w = World::released();
+    let gh = |runs: &str| {
+        w.hook(
+            w.0.path().join("bin/gh"),
+            &format!("#!/bin/sh\necho '{runs}'\n"),
+        )
+    };
+    let run = |name: &str, status: &str, result: &str| {
+        format!(
+            "{{\"workflowName\":\"{name}\",\"status\":\"{status}\",\"conclusion\":\"{result}\"}}"
+        )
+    };
+    gh(&format!("[{}]", run("test", "completed", "failure")));
+    assert!(w.no(&["release"]).contains("CI failed on"));
+    gh(&format!("[{}]", run("test", "in_progress", "")));
+    assert!(w.no(&["release"]).contains("still running"));
+    let (new, old) = (
+        run("test", "completed", "success"),
+        run("test", "completed", "failure"),
+    );
+    gh(&format!("[{new},{old}]"));
+    assert!(w.ok(&["release"]).contains("1 workflows passed"));
+    gh("[]");
+    assert!(w.ok(&["release"]).contains("no runs"));
+}
+
+#[test]
+fn l1_version_can_be_chosen_but_not_reused() {
+    let w = World::released();
+    assert!(w
+        .ok(&["release", "--version", "1.0.0"])
+        .contains("release 1.0.0"));
+    assert!(w
+        .ok(&["release", "--version", "v0.2.0-rc.1"])
+        .contains("tag v0.2.0-rc.1"));
+    assert!(w
+        .no(&["release", "--version", "0.1.0"])
+        .contains("not newer"));
+    assert!(w
+        .no(&["release", "--version", "next"])
+        .contains("not a version"));
+    // Another clone tagged it on a branch we do not have.
+    let other = w.0.path().join("other");
+    w.upstream("new", "x");
+    w.git_in(&other, &["switch", "-q", "-c", "side"]);
+    w.save(&other, "s", "s", "feat: side");
+    w.git_in(&other, &["tag", "v0.3.0"]);
+    w.git_in(&other, &["push", "-q", "origin", "v0.3.0"]);
+    w.ok(&["sync"]);
+    assert!(w
+        .no(&["release", "--version", "0.3.0"])
+        .contains("tag v0.3.0 exists already"));
+}
+
+#[test]
+fn l2a_changelog_drafts_once_and_keeps_edits() {
+    let w = World::released();
+    assert_eq!(w.ok(&["changelog"]), "### Added\n\n- Add login");
+    assert!(w.ok(&["changelog", "--write"]).contains("1 drafts added"));
+    let edited = w
+        .read("CHANGELOG.md")
+        .replace("- Add login", "- People can log in");
+    write(w.app().join("CHANGELOG.md"), &edited);
+    assert!(w.ok(&["changelog", "--write"]).contains("nothing new"));
+    w.git(&["add", "-A"]);
+    w.git(&["commit", "-qm", "docs: edit the changelog"]);
+    w.save(&w.app(), "b", "b", "fix: correct logout");
+    assert!(w
+        .ok(&["release"])
+        .contains("not in the changelog yet: 1 newer changes"));
+    w.ok(&["changelog", "--write"]);
+    let text = w.read("CHANGELOG.md");
+    assert!(text.contains("- People can log in") && text.contains("### Fixed\n\n- Correct logout"));
+    assert!(!text.contains("- Add login"), "{text}");
+    w.git(&["commit", "-qam", "docs: edit the changelog"]);
+    let plan = w.ok(&["release"]);
+    assert!(
+        plan.contains("- People can log in") && plan.contains("also pushes 3 commits"),
+        "{plan}"
+    );
+}
+
+#[test]
+fn l4_all_version_files_move_together_and_nothing_else_changes() {
+    let w = World::new();
+    let files = [
+        ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n\n[workspace.package]\nversion = \"1.0.0\" # shared\n\n[workspace.dependencies]\ncore = { path = \"crates/core\", version = \"1.0.0\" }\nserde = \"1.0.0\"\n"),
+        ("crates/core/Cargo.toml", "[package]\nname = \"core\"\nversion.workspace = true\n"),
+        ("crates/cli/Cargo.toml", "[package]\nname = 'cli'\nversion = '1.0.0'\n"),
+        ("crates/own/Cargo.toml", "[package]\nname = \"own\"\nversion = \"0.3.0\"\n"),
+        ("fixtures/x/Cargo.toml", "[package]\nname = \"x\"\nversion = \"1.0.0\"\n"),
+        ("Cargo.lock", "version = 4\n\n[[package]]\nname = \"cli\"\nversion = \"1.0.0\"\ndependencies = [\n \"core 1.0.0\",\n]\n\n[[package]]\nname = \"core\"\nversion = \"1.0.0\"\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\nsource = \"registry\"\n"),
+        ("package.json", "{\n    \"name\": \"x\", \"version\": \"1.0.0\",\n    \"dependencies\": {\"y\": \"1.0.0\"}\n}\n"),
+        ("package-lock.json", "{\"version\": \"1.0.0\", \"packages\": {\"\": {\"version\": \"1.0.0\"}, \"y\": {\"version\": \"1.0.0\"}}}"),
+        ("pyproject.toml", "[project]\nname = \"p\"\nversion = \"1.0.0\"\n"),
+        ("uv.lock", "[[package]]\nname = \"p\"\nversion = \"1.0.0\"\nsource = { editable = \".\" }\n"),
+        ("install.sh", "VERSION=v1.0.0\nOTHER=11.0.0\n"),
+        ("cz.toml", "[release]\nfiles = ['install.sh']\n"),
+    ];
+    for (name, text) in files {
+        write(w.app().join(name), text);
+    }
+    w.git(&["add", "-A"]);
+    w.git(&["commit", "-qm", "build: add files"]);
+    w.git(&["tag", "v1.0.0"]);
+    w.save(&w.app(), "a", "a", "feat: add login");
+    w.git(&["push", "-q", "origin", "main", "v1.0.0"]);
+    w.ok(&["release", "--branch"]);
+    assert_eq!(w.git(&["branch", "--show-current"]), "release/v1.1.0");
+    let same = [
+        "crates/core/Cargo.toml",
+        "crates/own/Cargo.toml",
+        "fixtures/x/Cargo.toml",
+        "cz.toml",
+    ];
+    for (name, old) in files {
+        let wanted = match name {
+            n if same.contains(&n) => old.into(),
+            "Cargo.toml" => old.replacen("1.0.0", "1.1.0", 2),
+            "Cargo.lock" => old.replacen("1.0.0", "1.1.0", 3),
+            "package-lock.json" => old.replacen("1.0.0", "1.1.0", 2),
+            _ => old.replacen("1.0.0", "1.1.0", 1),
+        };
+        assert_eq!(w.read(name), wanted, "{name}");
+    }
+    let mut changed: Vec<_> = files
+        .iter()
+        .map(|(n, _)| *n)
+        .filter(|n| !same.contains(n))
+        .collect();
+    changed.push("CHANGELOG.md");
+    changed.sort_unstable();
+    let mut committed: Vec<String> = w
+        .git(&["show", "--format=", "--name-only"])
+        .lines()
+        .map(String::from)
+        .collect();
+    committed.sort_unstable();
+    assert_eq!(committed, changed);
+}
+
+#[test]
+fn l4_l6_a_failed_commit_puts_every_file_back() {
+    let w = World::released();
+    w.hook(
+        w.app().join(".git/hooks/pre-commit"),
+        "#!/bin/sh\necho broken >&2; exit 1\n",
+    );
+    assert!(w.no(&["release", "--branch"]).contains("broken"));
+    assert_eq!(w.git(&["status", "--porcelain"]), "");
+    assert_eq!(w.branches(), "main");
+    assert_eq!(w.read("Cargo.toml"), CARGO);
+}
+
+#[test]
+fn l6_a_merged_release_branch_is_tagged_where_it_landed() {
+    let w = World::released();
+    w.ok(&["release", "--branch"]);
+    w.squash("release/v0.1.1");
+    let merged = w.remote(&["rev-parse", "main"]);
+    w.upstream("later", "x");
+    w.git(&["switch", "-q", "main"]);
+    w.ok(&["sync"]);
+    let plan = w.ok(&["release"]);
+    assert!(
+        plan.contains(&format!("commit: {}, made before", &merged[..9])),
+        "{plan}"
+    );
+    let o = w.push_release(&["release", "--push"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(w.remote(&["rev-parse", "v0.1.1^{commit}"]), merged);
+}
+
+#[test]
+fn l6_a_refused_push_changes_nothing() {
+    let w = World::released();
+    let before = w.git(&["rev-parse", "HEAD"]);
+    w.hook(
+        w.0.path().join("origin.git/hooks/pre-receive"),
+        "#!/bin/sh\necho protected >&2; exit 1\n",
+    );
+    let text = err(&w.push_release(&["release", "--push"]));
+    assert!(
+        text.contains("nothing changed") && text.contains("protected"),
+        "{text}"
+    );
+    assert_eq!(w.git(&["rev-parse", "HEAD"]), before);
+    assert_eq!(
+        w.git(&["tag"]) + &w.git(&["status", "--porcelain"]),
+        "v0.1.0"
+    );
+    assert_eq!(w.remote(&["tag"]), "v0.1.0");
+}
+
+#[test]
+fn l6_a_killed_release_continues() {
+    let w = World::released();
+    // The hook kills git's parent, cz-rs, and then refuses.
+    let hook = w.app().join(".git/hooks/pre-push");
+    w.hook(
+        hook.clone(),
+        "#!/bin/sh\nkill -9 $(cut -d' ' -f4 /proc/$PPID/stat); exit 1\n",
+    );
+    assert_eq!(w.push_release(&["release", "--push"]).status.code(), None);
+    fs::remove_file(hook).unwrap();
+    let ready = w.git(&["rev-parse", "HEAD"]);
+    assert_eq!(w.git(&["tag"]), "v0.1.0\nv0.1.1");
+    assert!(w.ok(&["release"]).contains("made before"));
+    let o = w.push_release(&["release", "--push"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(w.remote(&["rev-parse", "main"]), ready);
+    assert_eq!(w.remote(&["rev-parse", "v0.1.1^{commit}"]), ready);
+}
+
+#[test]
+fn l5_approval_is_for_this_version_and_these_notes() {
+    let w = World::released();
+    w.no(&["release", "--push"]);
+    w.approve(&w.app());
+    assert!(w
+        .no(&["release", "--push", "--version", "0.9.0"])
+        .contains("needs the user"));
+    assert_eq!(w.remote(&["tag"]), "v0.1.0");
+}

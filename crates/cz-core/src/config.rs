@@ -35,6 +35,7 @@ pub struct Config {
     /// What runs on a server that is not known by its name.
     pub hosts: BTreeMap<String, host::Kind>,
     pub branch: Branch,
+    pub release: Release,
     /// Who commits where: `owner/repo`, `owner` or `*`.
     pub identity: BTreeMap<String, Person>,
     pub rules: Rules,
@@ -179,6 +180,13 @@ pub struct Branch {
     pub types: Vec<String>,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Release {
+    /// More files that hold the version, each exactly once.
+    pub files: Vec<String>,
+}
+
 impl Config {
     /// Strict mode leaves AI credit alone: some projects require it, so a person decides.
     pub fn strips_ai(&self) -> bool {
@@ -222,6 +230,9 @@ max_lines = 1000
 [branch]
 base = ""
 types = ["feat", "fix", "hotfix", "release", "chore", "feature", "bugfix", "ai", "claude", "codex", "copilot", "cursor"]
+
+[release]
+files = []
 
 [types]
 feat = "A new feature"

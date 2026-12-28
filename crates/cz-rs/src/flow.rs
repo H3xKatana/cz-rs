@@ -1,7 +1,8 @@
-//! Commands for branches, worktrees and undo.
+//! Commands for branches, worktrees, undo and releases.
 
+use crate::github;
 use clap::{Args, Subcommand};
-use cz_core::{config, flow, undo, Error, Repo};
+use cz_core::{changelog, config, flow, release, undo, Error, Repo};
 use std::path::PathBuf;
 
 #[derive(Subcommand)]
@@ -33,6 +34,24 @@ pub enum Cmd {
     Finish(Finish),
     /// Reverse the last commit, start, sync or finish made here
     Undo,
+    /// Show changelog entries for everything since the last release
+    Changelog {
+        /// Add the new ones to CHANGELOG.md, as drafts to edit
+        #[arg(long)]
+        write: bool,
+    },
+    /// Show the next release. Changes nothing without --push or --branch
+    Release {
+        /// Use this version instead of the one the commits lead to
+        #[arg(long)]
+        version: Option<String>,
+        /// Commit, tag and push, after the user approved it
+        #[arg(long, conflicts_with = "branch")]
+        push: bool,
+        /// Only commit, on a local release branch for a pull request
+        #[arg(long)]
+        branch: bool,
+    },
 }
 
 #[derive(Args)]
@@ -88,6 +107,12 @@ pub fn run(repo: &Repo, command: Cmd) -> Result<i32, Error> {
             Ok(0)
         }
         Cmd::Finish(args) => finish(repo, args),
+        Cmd::Changelog { write } => changelog(repo, write),
+        Cmd::Release {
+            version,
+            push,
+            branch,
+        } => release(repo, version.as_deref(), push, branch),
         Cmd::Undo => {
             println!("ok {}", undo::undo(repo)?);
             Ok(0)
@@ -139,4 +164,46 @@ fn finish(repo: &Repo, args: Finish) -> Result<i32, Error> {
         println!("Your folder is gone. Next: cd '{}'", path.display());
     }
     Ok(i32::from(kept > 0 && !args.all))
+}
+
+fn changelog(repo: &Repo, write: bool) -> Result<i32, Error> {
+    if write {
+        match release::write_draft(repo)? {
+            0 => println!("ok nothing new for {}", changelog::FILE),
+            n => println!("ok {n} drafts added to {}. Edit them", changelog::FILE),
+        }
+        return Ok(0);
+    }
+    let history = release::draft(repo)?;
+    match history.entries.is_empty() {
+        true => println!("ok nothing users would notice since the last release"),
+        false => println!("{}", changelog::render(&history.entries)),
+    }
+    if history.unclear > 0 {
+        eprintln!(
+            "warning: {} commits have no conventional message",
+            history.unclear
+        );
+    }
+    Ok(0)
+}
+
+fn release(repo: &Repo, version: Option<&str>, push: bool, branch: bool) -> Result<i32, Error> {
+    let config = config::load(repo)?;
+    let plan = release::plan(repo, &config, version)?;
+    if push {
+        release::publish(repo, &config, &plan, github::person())?;
+        println!("ok pushed {}", plan.tag);
+        return Ok(0);
+    }
+    if branch {
+        let name = release::branch(repo, &config, &plan, github::person())?;
+        println!("ok {name}. Open a pull request, and after the merge run: cz-rs release --push");
+        return Ok(0);
+    }
+    println!("{plan}");
+    for blocker in &plan.blockers {
+        eprintln!("not ready: {blocker}");
+    }
+    Ok(i32::from(!plan.blockers.is_empty()))
 }

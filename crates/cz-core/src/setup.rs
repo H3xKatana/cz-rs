@@ -270,7 +270,7 @@ pub(crate) fn by_hand_line(name: &str, call: &str) -> String {
     }
 }
 
-fn common_dir(repo: &Repo) -> Result<PathBuf, String> {
+pub(crate) fn common_dir(repo: &Repo) -> Result<PathBuf, String> {
     let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
     repo.output(&args).map(PathBuf::from)
 }

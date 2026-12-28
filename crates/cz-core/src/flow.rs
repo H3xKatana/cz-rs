@@ -466,7 +466,7 @@ pub struct Synced {
     pub commits: usize,
 }
 
-fn count(repo: &Repo, from: &str, to: &str) -> Result<usize, String> {
+pub(crate) fn count(repo: &Repo, from: &str, to: &str) -> Result<usize, String> {
     let n = repo.output(&["rev-list", "--count", &format!("{from}..{to}")])?;
     n.parse().map_err(|_| format!("git counted {n:?} commits"))
 }
