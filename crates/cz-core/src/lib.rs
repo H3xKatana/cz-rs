@@ -17,15 +17,21 @@
 //! ```
 
 pub mod approve;
+pub mod brief;
 pub mod commit;
 pub mod config;
+pub mod gh;
 pub mod git;
 pub mod guard;
 pub mod hooks;
 pub mod identity;
+pub mod issue;
 pub mod message;
+pub mod pr;
 pub mod scan;
 pub mod setup;
+mod template;
+pub mod watch;
 
 pub use config::{Config, Level, Mode};
 pub use git::Repo;
@@ -38,6 +44,8 @@ pub enum Error {
     NothingStaged,
     /// Git or one of its hooks refused; holds what they printed.
     Refused(String),
+    /// Nothing was published: a person has to approve it first. Says how.
+    NeedsApproval(String),
     Other(String),
 }
 
@@ -50,7 +58,7 @@ impl std::fmt::Display for Error {
             }
             Self::NothingStaged => f.write_str("nothing is staged. Run: git add <files>"),
             Self::Refused(text) => write!(f, "git refused the commit:\n{text}"),
-            Self::Other(text) => f.write_str(text),
+            Self::NeedsApproval(text) | Self::Other(text) => f.write_str(text),
         }
     }
 }

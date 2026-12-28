@@ -1,6 +1,6 @@
 //! One approval, by a person, for one exact command at one commit.
 
-use crate::{git::at, scan, Config, Error, Finding, Repo};
+use crate::{git::at, scan, Config, Error, Finding, Level, Repo};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -62,6 +62,23 @@ pub fn take(repo: &Repo, command: &str) -> Result<bool, Error> {
         clear(repo)?;
     }
     Ok(valid)
+}
+
+/// Shows a text to the person at the terminal and returns their answer. `None` without one.
+pub type Person<'a> = Option<&'a dyn Fn(&str) -> bool>;
+
+/// Lets an action of `cz-rs` itself go on only when a person agrees to this exact text.
+pub fn require(repo: &Repo, config: &Config, text: &str, person: Person) -> Result<(), Error> {
+    if config.rules.approval == Level::Off || take(repo, text)? {
+        return Ok(());
+    }
+    if let Some(agrees) = person {
+        let refused = || Error::Other("not approved, nothing was published".into());
+        return agrees(text).then_some(()).ok_or_else(refused);
+    }
+    ask(repo, text)?;
+    let next = "nothing was published yet, this needs the user. Ask them to run `cz-rs approve` in a terminal here, then repeat this exact command";
+    Err(Error::NeedsApproval(next.into()))
 }
 
 pub fn clear(repo: &Repo) -> Result<(), Error> {

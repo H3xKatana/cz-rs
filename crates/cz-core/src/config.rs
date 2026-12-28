@@ -24,6 +24,7 @@ pub struct Config {
     pub strip_ai_trailers: bool,
     pub mode: Mode,
     pub scan: Scan,
+    pub pr: Pr,
     /// Who commits where: `owner/repo`, `owner` or `*`.
     pub identity: BTreeMap<String, Person>,
     pub rules: Rules,
@@ -70,6 +71,13 @@ pub struct Scan {
     pub allow_paths: Vec<String>,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pr {
+    /// A larger pull request needs a reason. Generated files do not count.
+    pub max_lines: usize,
+}
+
 impl Config {
     /// Strict mode leaves AI credit alone: some projects require it, so a person decides.
     pub fn strips_ai(&self) -> bool {
@@ -93,6 +101,9 @@ identity = {}
 
 [scan]
 allow_paths = []
+
+[pr]
+max_lines = 1000
 
 [types]
 feat = "A new feature"

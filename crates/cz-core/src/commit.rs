@@ -49,7 +49,7 @@ pub fn check(repo: &Repo, config: &Config, all: bool) -> Result<Vec<Finding>, Er
     sort_out(found)
 }
 
-fn sort_out(found: Vec<Finding>) -> Result<Vec<Finding>, Error> {
+pub(crate) fn sort_out(found: Vec<Finding>) -> Result<Vec<Finding>, Error> {
     let (blocking, warnings): (Vec<_>, Vec<_>) =
         found.into_iter().partition(|f| f.level == Level::Block);
     if blocking.is_empty() {

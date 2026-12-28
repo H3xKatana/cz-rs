@@ -1,5 +1,6 @@
 //! Command line front end for `cz-core`.
 
+mod github;
 mod prompt;
 
 use clap::{Args, Parser, Subcommand};
@@ -42,6 +43,26 @@ enum Cmd {
     Check,
     /// Approve what an agent asked to do. Needs a terminal
     Approve,
+    /// Push the branch if needed, then open or update its pull request
+    Pr(github::PrArgs),
+    /// Open an issue, after looking for the same one
+    #[command(subcommand)]
+    Issue(github::IssueCmd),
+    /// Wait for CI, then show failures and new comments
+    ///
+    /// Exit codes: 0 passed, 1 error, 3 failed, 4 timed out, 5 needs a person.
+    Watch {
+        /// Pull request number [default: the current branch]
+        number: Option<u64>,
+        #[command(flatten)]
+        args: github::WatchArgs,
+    },
+    /// Check, open or update the pull request, then watch
+    ///
+    /// Exit codes as for `watch`.
+    Ship(github::ShipArgs),
+    /// Show a short diff: summary first, without generated files
+    Brief(github::BriefArgs),
     #[command(hide = true)]
     AgentHook,
     #[command(hide = true)]
@@ -97,7 +118,10 @@ pub fn run() -> i32 {
             if matches!(e, Error::Refused(_)) {
                 eprintln!("Fix it, then run: cz-rs commit --retry");
             }
-            1
+            match e {
+                Error::NeedsApproval(_) => github::NEEDS_PERSON,
+                _ => 1,
+            }
         }
     }
 }
@@ -123,6 +147,11 @@ fn start() -> Result<i32, Error> {
         Some(Cmd::Setup { agents, undo }) => setup(&repo, agents, undo),
         Some(Cmd::Check) => check(&repo),
         Some(Cmd::Approve) => approve(&repo),
+        Some(Cmd::Pr(args)) => github::pr(&repo, args),
+        Some(Cmd::Issue(command)) => github::issue(&repo, command),
+        Some(Cmd::Watch { number, args }) => github::watch(&repo, number, None, &args),
+        Some(Cmd::Ship(args)) => github::ship(&repo, args),
+        Some(Cmd::Brief(args)) => github::brief(&repo, &args),
         Some(Cmd::PreCommit) => {
             warn(&hooks::pre_commit(&repo, &config::load(&repo)?)?);
             Ok(0)
@@ -272,7 +301,7 @@ fn approve(repo: &Repo) -> Result<i32, Error> {
     }
     let context = approve::context(repo, &config::load(repo)?)?;
     println!(
-        "An agent wants to run, on branch {}:\n\n  {}\n",
+        "An agent asks to do this, on branch {}:\n\n  {}\n",
         context.branch,
         printable(&request.command)
     );

@@ -50,7 +50,7 @@ fn remote(repo: &Repo) -> Option<(String, String)> {
     parse_remote(&repo.output(&["config", "remote.origin.url"]).ok()?)
 }
 
-fn parse_remote(url: &str) -> Option<(String, String)> {
+pub(crate) fn parse_remote(url: &str) -> Option<(String, String)> {
     let path = url.trim_end_matches('/').trim_end_matches(".git");
     let mut parts = path.rsplit(['/', ':']);
     let project = parts.next().filter(|p| !p.is_empty())?;

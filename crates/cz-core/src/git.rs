@@ -18,6 +18,10 @@ impl Repo {
         Self { dir: dir.into() }
     }
 
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     fn git(&self) -> Command {
         let mut command = Command::new("git");
         command.current_dir(&self.dir);

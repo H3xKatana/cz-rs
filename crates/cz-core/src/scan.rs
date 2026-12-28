@@ -44,10 +44,24 @@ pub fn changes(repo: &Repo, config: &Config, all: bool) -> Result<Vec<Finding>, 
     Ok(report.done())
 }
 
+/// Scans text that is about to be published. `place` names it in the findings.
+pub fn text(repo: &Repo, config: &Config, place: &str, text: &str) -> Vec<Finding> {
+    let mut report = Report::new(repo, config);
+    for (number, line) in text.lines().enumerate() {
+        report.line(place, number + 1, line);
+    }
+    report.done()
+}
+
 /// Scans everything that commits not yet on any remote add.
 pub fn unpushed(repo: &Repo, config: &Config) -> Result<Vec<Finding>, String> {
+    unpushed_from(repo, config, "HEAD")
+}
+
+/// `unpushed`, for the commits that lead to `tip`.
+pub fn unpushed_from(repo: &Repo, config: &Config, tip: &str) -> Result<Vec<Finding>, String> {
     let mut report = Report::new(repo, config);
-    if repo.has_ref("HEAD") {
+    if repo.has_ref(tip) {
         let log = [
             "-c",
             "core.quotePath=false",
@@ -62,7 +76,7 @@ pub fn unpushed(repo: &Repo, config: &Config) -> Result<Vec<Finding>, String> {
             "-U0",
             "--no-prefix",
             "--diff-filter=ACMRT",
-            "HEAD",
+            tip,
             "--not",
             "--remotes",
         ];
@@ -73,7 +87,7 @@ pub fn unpushed(repo: &Repo, config: &Config) -> Result<Vec<Finding>, String> {
             "--name-only",
             "-z",
             "--diff-filter=ACMRT",
-            "HEAD",
+            tip,
             "--not",
             "--remotes",
         ];

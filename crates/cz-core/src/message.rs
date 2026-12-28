@@ -115,7 +115,7 @@ impl Message {
     }
 }
 
-fn is_vague(subject: &str) -> bool {
+pub(crate) fn is_vague(subject: &str) -> bool {
     const FILLER: &[&str] = &[
         "a",
         "the",
