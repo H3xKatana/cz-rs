@@ -23,7 +23,7 @@ These names hide git aliases of the same name. `git <alias>` still runs them.
 - **Dirty:** staged, unstaged or untracked changes, or a merge, rebase, cherry-pick, revert or bisect in progress.
 
 ## Start
-- **F1** The name is `<type>/<words>` as in [Conventional Branch 1.1.0](https://conventionalbranch.org/): lowercase letters, digits, single hyphens and dots. Words are converted, an unknown type is refused.
+- **F1** The name is `<type>/<words>` as in [Conventional Branch 1.1.0](https://conventionalbranch.org/): lowercase letters, digits, single hyphens and dots. The type is any commit type of the config, or one that only branches have, from `[branch] types`. Words are converted, an unknown type is refused.
 - **F2** The base is fetched first. When the remote cannot be reached it stops, and `--offline` uses the last known state. Without a remote it uses the local base.
 - **F3** Many calls at once in one repository all succeed when the names differ. With the same name exactly one succeeds.
 - **F4** Without `--worktree` a dirty tree is refused, so nobody's work moves to another branch by accident. `--carry` takes the changes along.
@@ -62,7 +62,7 @@ Stacks are described in [SPEC-stacks.md](SPEC-stacks.md).
 - **F33** `undo` of a commit or a sync names the branches above that still contain it. `undo` of `start` refuses while a branch is stacked on it. A restack is undone with `stack undo`, and `undo` says so.
 
 ## Branch name rule
-- **F18** `branch-name` (warn) checks the current branch on every commit. `main`, `master`, `develop`, the base and a detached `HEAD` pass. `[branch] types` changes the prefixes. It stays a warning in strict mode, because a fork may have to use a name someone else chose.
+- **F18** `branch-name` (warn) checks the name against F1. The main branches, the base, `release/`, `hotfix/`, `dependabot/`, `renovate/`, names with an issue number (`123-login`, `ABC-123-login`) and a detached `HEAD` pass. It speaks once, at the first commit on a branch, in one line with the rename command. It is silent when the branch is on a remote or came from one, because others may use that name. `block` applies to every commit. Strict mode does not turn the warning into a block.
 
 ## Split
 - **F25** Only on request. It groups changed files into at most three commits: CI, documentation, and everything else, because code, its tests and its dependencies belong together. It prints the commands and changes nothing. The caller runs them or not.

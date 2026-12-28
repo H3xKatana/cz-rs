@@ -16,6 +16,8 @@ use std::{
 };
 
 const TRUNKS: [&str; 3] = ["main", "master", "develop"];
+/// What follows these is a version, or was chosen by a tool.
+const FREE_PREFIXES: [&str; 4] = ["release", "hotfix", "dependabot", "renovate"];
 /// How far back `finish` looks for the commit that merged a branch.
 const MAX_MERGES: &str = "--max-count=200";
 /// Folders a build creates again. `scan` already knows dependency folders and caches.
@@ -240,21 +242,98 @@ fn is_words(text: &str) -> bool {
     })
 }
 
-/// Why a branch name breaks Conventional Branch, and how to rename it.
+/// Commit types and branch names follow one list, with a few prefixes only branches have.
+fn is_type(config: &Config, kind: &str) -> bool {
+    config.types.contains_key(kind) || config.branch.types.iter().any(|t| t == kind)
+}
+
+fn type_list(config: &Config) -> String {
+    let own = config.types.keys().map(String::as_str);
+    let own: Vec<_> = own
+        .chain(config.branch.types.iter().map(String::as_str))
+        .collect();
+    own.join(" ")
+}
+
+/// `123-login`, `issue-12`, `fix/ABC-123-login`: trackers make such names, and they lead back.
+fn has_issue(branch: &str) -> bool {
+    let is_number = |word: &str| {
+        let word = word.trim_start_matches('#');
+        !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit())
+    };
+    let is_tracker = |word: &str| {
+        let known = ["issue", "issues"].contains(&word.to_lowercase().as_str());
+        known || (word.len() > 1 && word.bytes().all(|b| b.is_ascii_uppercase()))
+    };
+    let mut parts = branch.split('/').map(|part| part.split(['-', '_']));
+    parts.any(|words| {
+        let words: Vec<_> = words.collect();
+        is_number(words[0])
+            || words
+                .windows(2)
+                .any(|w| is_tracker(w[0]) && is_number(w[1]))
+    })
+}
+
+/// Whether a commit was made on this branch, as its reflog tells.
+fn has_worked(repo: &Repo, branch: &str) -> bool {
+    let name = format!("refs/heads/{branch}");
+    let log = repo.output(&["reflog", "show", "--format=%gs", &name]);
+    let made = ["commit", "cherry-pick", "am:"];
+    let is_made = |line: &str| made.iter().any(|m| line.starts_with(m));
+    log.is_ok_and(|log| log.lines().any(is_made))
+}
+
+/// Others may already use the name: it is on a remote, or it came from one, such as a fork.
+fn is_shared(repo: &Repo, base: Option<&Base>, branch: &str) -> bool {
+    let copies = format!("refs/remotes/*/{branch}");
+    if repo
+        .output(&["for-each-ref", "--count=1", &copies])
+        .is_ok_and(|found| !found.is_empty())
+    {
+        return true;
+    }
+    let setting = |key| {
+        repo.output(&["config", &format!("branch.{branch}.{key}")])
+            .ok()
+    };
+    // Git also records the branch that a new one started from, usually the base.
+    let from = setting("merge").filter(|_| setting("remote").as_deref() != Some("."));
+    from.is_some_and(|name| !is_trunk(base, name.trim_start_matches("refs/heads/")))
+}
+
+/// Why a branch name breaks Conventional Branch, and how to rename it. `None` also when a
+/// rename would cost more than it gives.
 pub fn name_problem(repo: &Repo, config: &Config, branch: &str) -> Option<String> {
-    if config.rules.branch_name == Level::Off || branch.is_empty() || TRUNKS.contains(&branch) {
+    let level = config.rules.branch_name;
+    let fits = |(kind, words): (&str, &str)| {
+        FREE_PREFIXES.contains(&kind) || (is_type(config, kind) && is_words(words))
+    };
+    let is_fine = branch.is_empty() || branch.split_once('/').is_some_and(fits);
+    if level == Level::Off || is_fine || has_issue(branch) {
         return None;
     }
-    let types = &config.branch.types;
-    let fits = |(kind, words): (&str, &str)| types.iter().any(|t| t == kind) && is_words(words);
-    let is_base = || Base::find(repo, config).is_ok_and(|b| b.branch == branch);
-    if branch.split_once('/').is_some_and(fits) || is_base() {
+    let base = Base::find(repo, config).ok();
+    // A warning is worth one line, at the first commit. A project that blocks wants every one.
+    let said = || level == Level::Warn && has_worked(repo, branch);
+    if is_trunk(base.as_ref(), branch) || said() || is_shared(repo, base.as_ref(), branch) {
         return None;
     }
     let words = to_words(branch.rsplit('/').next().unwrap_or(branch));
+    let all = to_words(branch);
+    // `Fix_login` and `fix/Login` say the type already.
+    let own = all
+        .split_once('-')
+        .filter(|(kind, _)| is_type(config, kind));
+    let known = if is_type(config, "feat") {
+        Some("feat")
+    } else {
+        None
+    };
+    let first = known.or(config.types.keys().next().map(String::as_str));
+    let (kind, words) = own.unwrap_or((first.unwrap_or("feat"), &words));
     Some(format!(
-        "branch {branch:?} is not <type>/<lowercase-words>. Rename it: git branch -m {}/{words}",
-        types.first().map_or("feat", String::as_str)
+        "branch {branch:?} is not <type>/<lowercase-words>. Rename it: git branch -m {kind}/{words}"
     ))
 }
 
@@ -271,11 +350,11 @@ fn to_words(text: &str) -> String {
 }
 
 fn new_name(config: &Config, name: &str, issue: Option<&str>) -> Result<String, String> {
-    let types = config.branch.types.join(" ");
+    let types = type_list(config);
     let (kind, words) = name
         .split_once('/')
         .ok_or_else(|| format!("name it <type>/<what-it-does>, type is one of: {types}"))?;
-    if !config.branch.types.iter().any(|t| t == kind) {
+    if !is_type(config, kind) {
         return Err(format!("unknown branch type {kind:?}, use one of: {types}"));
     }
     let words = match issue {
@@ -717,15 +796,6 @@ pub(crate) fn merge_state(
         return Ok(Merge::No(format!("shares no history with {}", base.name())));
     };
     if fork == tip {
-        let log = [
-            "reflog",
-            "show",
-            "--format=%gs",
-            &format!("refs/heads/{branch}"),
-        ];
-        let log = repo.output(&log).unwrap_or_default();
-        let made = ["commit", "cherry-pick", "am:"];
-        let worked = log.lines().any(|l| made.iter().any(|m| l.starts_with(m)));
         // A merge commit leaves the branch beside the first-parent line of the base.
         let line = [
             "rev-list",
@@ -734,7 +804,7 @@ pub(crate) fn merge_state(
             &format!("^{tip}^@"),
         ];
         let beside = || Ok::<_, String>(!repo.output(&line)?.lines().any(|c| c == tip));
-        return match worked || beside()? {
+        return match has_worked(repo, branch) || beside()? {
             true => Ok(Merge::Into(tip.into())),
             false => Ok(Merge::Unused),
         };

@@ -177,7 +177,7 @@ pub struct Pr {
 pub struct Branch {
     /// What work starts from and returns to. Empty means the remote's default branch.
     pub base: String,
-    /// Prefixes a branch name may have.
+    /// Prefixes a branch name may have besides the commit types.
     pub types: Vec<String>,
 }
 
@@ -239,7 +239,7 @@ max_lines = 1000
 
 [branch]
 base = ""
-types = ["feat", "fix", "hotfix", "release", "chore", "feature", "bugfix", "ai", "claude", "codex", "copilot", "cursor"]
+types = ["feature", "bugfix", "hotfix", "release", "ai", "claude", "codex", "copilot", "cursor"]
 
 [trees]
 copy = []

@@ -163,8 +163,8 @@ fn f1_names_follow_conventional_branch() {
     );
     assert_eq!(text.lines().count(), 1);
     assert!(w
-        .no(&["start", "docs/readme"])
-        .contains("use one of: feat fix"));
+        .no(&["start", "doc/readme"])
+        .contains("use one of: build chore ci docs feat fix"));
     assert!(w.no(&["start", "login"]).contains("<type>/"));
     assert!(w.no(&["start", "feat/!!"]).contains("after the slash"));
     w.ok(&["start", "release/v1.2.0"]);
@@ -706,37 +706,104 @@ fn undo_a_sync_keeps_uncommitted_changes() {
 
 // Branch name rule
 
+impl World {
+    /// Commits something and returns what `cz-rs` said on stderr.
+    fn commit_says(&self) -> String {
+        let n = self.git(&["rev-list", "--count", "HEAD"]);
+        self.stage(&format!("file-{n}"), "x");
+        let o = self.cz(&ADD);
+        assert!(o.status.success(), "{}", err(&o));
+        err(&o)
+    }
+}
+
 #[test]
-fn f18_branch_names_warn_and_can_block() {
+fn f18_a_branch_name_is_questioned_once() {
     let w = World::new();
-    let commit = |name: &str| {
-        write(w.app().join(name), "x");
-        w.git(&["add", name]);
-        w.cz(&ADD)
-    };
-    w.git(&["switch", "-q", "-c", "My_Branch"]);
-    let o = commit("a");
-    assert!(
-        o.status.success() && err(&o).contains("git branch -m feat/my-branch"),
-        "{}",
-        err(&o)
-    );
-    w.git(&["branch", "-m", "fix/issue-3-a.b"]);
-    assert_eq!(err(&commit("b")), "");
-    w.save(
-        &w.app(),
-        "cz.toml",
-        "[branch]\ntypes = ['task']\n[rules]\nbranch-name = 'block'\n",
-        "chore: configure",
-    );
-    let o = commit("c");
-    assert!(
-        !o.status.success() && err(&o).contains("task/issue-3-a.b"),
-        "{}",
-        err(&o)
-    );
+    for (name, better) in [
+        ("My_Branch", "feat/my-branch"),
+        ("Fix_Login", "fix/login"),
+        ("docs/Read_Me", "docs/read-me"),
+        ("someone/new page", "feat/new-page"),
+        ("patch-1", "feat/patch-1"),
+    ] {
+        let name = name.replace(' ', "+");
+        w.git(&["switch", "-q", "-c", &name, "main"]);
+        let wanted = format!("warning: branch {name:?} is not <type>/<lowercase-words>. Rename it: git branch -m {better}");
+        assert_eq!(w.commit_says(), wanted);
+        assert_eq!(w.commit_says(), "", "{name}");
+        // The command works as printed, and then nothing is left to say.
+        w.git(&["switch", "-q", "main"]);
+        w.git(&["branch", "-qD", &name]);
+        w.git(&["switch", "-q", "-c", &name]);
+        w.git(&["branch", "-m", better]);
+        assert_eq!(w.commit_says(), "");
+        w.git(&["switch", "-q", "main"]);
+        w.git(&["branch", "-qD", better]);
+    }
+}
+
+#[test]
+fn f18_every_commit_type_and_the_usual_names_pass() {
+    let w = World::new();
+    for name in [
+        "feat/a",
+        "feature/a",
+        "docs/read-me",
+        "perf/x1.2",
+        "develop",
+        "release/2026_Q1",
+        "hotfix/Now",
+        "dependabot/npm_and_yarn/x-1.2.3",
+        "renovate/Major_x",
+        "123-add-login",
+        "Issue-12",
+        "ann/ABC-123_Login",
+    ] {
+        w.git(&["switch", "-q", "-c", name, "main"]);
+        assert_eq!(w.commit_says(), "", "{name}");
+    }
     w.git(&["switch", "-q", "--detach"]);
-    assert!(commit("d").status.success());
+    assert_eq!(w.commit_says(), "");
+    // `start` takes from the same list.
+    w.git(&["switch", "-q", "main"]);
+    w.ok(&["start", "docs/readme"]);
+}
+
+#[test]
+fn f18_shared_branches_are_left_alone() {
+    let w = World::new();
+    // Published, with and without an upstream, or fetched from a fork.
+    w.git(&["switch", "-q", "-c", "My_Branch"]);
+    w.git(&["push", "-q", "origin", "My_Branch"]);
+    assert_eq!(w.commit_says(), "");
+    let fork = w.0.path().join("other.git");
+    w.git(&["switch", "-q", "-c", "Their_Branch", "main"]);
+    let name = fork.to_str().unwrap();
+    w.git(&["config", "branch.Their_Branch.remote", name]);
+    w.git(&["config", "branch.Their_Branch.merge", "refs/heads/patch-1"]);
+    assert_eq!(w.commit_says(), "");
+    // Starting from the base is not publishing.
+    w.git(&["switch", "-q", "--track", "-c", "Mine", "origin/main"]);
+    assert!(w.commit_says().contains("git branch -m feat/mine"));
+}
+
+#[test]
+fn f18_a_project_can_block_or_ignore_names() {
+    let w = World::new();
+    w.git(&["switch", "-q", "-c", "Bad"]);
+    let config = "[types]\ntask = 'Work'\n[rules]\nbranch-name = 'block'\n";
+    w.save(&w.app(), "cz.toml", config, "chore: configure");
+    // Also on a branch that has commits already.
+    w.stage("a", "x");
+    let task = ["commit", "--type", "task", "--subject", "add a"];
+    assert!(w.no(&task).contains("git branch -m task/bad"));
+    w.git(&["branch", "-m", "task/bad"]);
+    w.ok(&task);
+    w.git(&["switch", "-q", "-c", "Quiet", "main"]);
+    let config = "[rules]\nbranch-name = 'off'\n";
+    write(w.0.path().join("home/.config/cz/config.toml"), config);
+    assert_eq!(w.commit_says(), "");
 }
 
 // Approval
