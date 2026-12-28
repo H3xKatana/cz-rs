@@ -924,3 +924,115 @@ fn q1_q2_q3_q4_a_stack_goes_through_the_queue() {
         "{shown}"
     );
 }
+
+#[test]
+fn f31_finish_keeps_the_parent_of_a_live_stack() {
+    let (w, one) = World::new();
+    stack_on_long_a(&one);
+    squash_a(&w, &one, false);
+    one.cz(&["stack", "create", "b"]);
+    one.git(&["switch", "-q", "main"]);
+    for args in [&["finish", "a"][..], &["trees", "clean", "--apply"]] {
+        one.try_cz(args);
+        assert!(one.git(&["branch"]).contains("a\n"), "{args:?}");
+    }
+    let why = one.refused(&["finish", "a"]);
+    assert!(why.contains("b is stacked on it"), "{why}");
+    // `b` stands on the merged commit, but nobody has worked on it yet.
+    let kept = one.cz(&["finish", "--all"]);
+    assert!(kept.contains("kept b: no commits of its own yet"), "{kept}");
+    // The advice works, and then nothing holds `a` any more.
+    one.git(&["switch", "-q", "b"]);
+    one.commit("b", "b\n");
+    one.cz(&["stack", "restack"]);
+    one.git(&["switch", "-q", "main"]);
+    let done = one.cz(&["finish", "a"]);
+    assert!(done.contains("removed a"), "{done}");
+    assert_eq!(one.titles("origin/main..b"), ["b"]);
+}
+
+#[test]
+fn f31_undo_of_finish_restores_the_place_in_the_stack() {
+    let (_w, one) = World::new();
+    one.cz(&["stack", "create", "a"]);
+    one.commit("a", "a\n");
+    let place = ["config", "branch.a.cz-stack"];
+    let before = one.git(&place);
+    one.git(&["push", "-q", "origin", "a:main"]);
+    one.cz(&["finish"]);
+    assert!(!one
+        .command("git", &place)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    one.cz(&["undo"]);
+    assert_eq!(one.git(&place), before);
+    assert_eq!(one.branch(), "a");
+}
+
+#[test]
+fn f32_sync_does_not_merge_into_the_middle_of_a_stack() {
+    let (w, one) = World::new();
+    one.stack();
+    let two = w.clone_as("two");
+    two.commit("news", "n");
+    two.git(&["push", "-q", "origin", "main"]);
+    for branch in ["a", "b", "c"] {
+        one.git(&["switch", "-q", branch]);
+        let before = one.tip(branch);
+        let why = one.refused(&["sync"]);
+        assert!(why.contains("cz-rs stack restack --latest"), "{why}");
+        assert_eq!(one.tip(branch), before);
+    }
+    one.cz(&["stack", "restack", "--latest"]);
+    assert_eq!(one.titles("origin/main..c"), ["shared", "b", "c"]);
+    // One branch alone has nothing above or below that could be left behind.
+    one.git(&["switch", "-q", "main"]);
+    one.cz(&["sync"]);
+    one.cz(&["stack", "create", "alone"]);
+    one.commit("alone", "x");
+    two.commit("later", "n");
+    two.git(&["push", "-q", "origin", "main"]);
+    one.cz(&["sync"]);
+    assert!(one.cz(&["stack"]).contains("alone: "));
+    assert_eq!(one.read("later"), "n");
+}
+
+#[test]
+fn f33_undo_in_a_stack_says_what_is_left_to_do() {
+    let (_w, one) = World::new();
+    one.cz(&["start", "feat/a"]);
+    one.cz(&["stack", "track", "--parent", "main"]);
+    one.cz(&["stack", "create", "b"]);
+    one.git(&["switch", "-q", "feat/a"]);
+    let why = one.refused(&["undo"]);
+    assert!(why.contains("b is stacked on feat/a"), "{why}");
+    assert_eq!(one.branch(), "feat/a");
+
+    // `b` keeps its own commit and loses the one that was undone below it.
+    one.write("extra", "x");
+    one.git(&["add", "extra"]);
+    one.cz(&["commit", "--type", "feat", "--subject", "add extra"]);
+    one.git(&["switch", "-q", "b"]);
+    one.cz(&["stack", "restack"]);
+    one.commit("b", "b\n");
+    one.git(&["switch", "-q", "feat/a"]);
+    let done = one.cz(&["undo"]);
+    assert!(done.contains("Next: cz-rs stack restack"), "{done}");
+    one.git(&["stash", "push", "-q"]);
+    one.cz(&["stack", "restack"]);
+    assert_eq!(one.titles("main..b"), ["b"]);
+
+    // A restack moved the commit, so it has its own way back.
+    one.git(&["switch", "-q", "b"]);
+    one.write("c", "c");
+    one.git(&["add", "c"]);
+    one.cz(&["commit", "--type", "feat", "--subject", "add c"]);
+    one.git(&["switch", "-q", "feat/a"]);
+    one.commit("more", "m");
+    one.git(&["switch", "-q", "b"]);
+    one.cz(&["stack", "restack"]);
+    let why = one.refused(&["undo"]);
+    assert!(why.contains("cz-rs stack undo"), "{why}");
+}

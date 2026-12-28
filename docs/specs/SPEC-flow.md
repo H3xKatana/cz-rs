@@ -55,6 +55,12 @@ These names hide git aliases of the same name. `git <alias>` still runs them.
 - **F16** It refuses when the commit is published, when anything came after the action, when a started branch has commits or its folder has files git cannot restore, or when the commit is a merge.
 - **F17** The record belongs to the worktree, so one agent cannot undo the action of an agent in another worktree. It holds one action.
 
+## In a stack
+Stacks are described in [SPEC-stacks.md](SPEC-stacks.md).
+- **F31** `finish` and `trees clean` keep a branch that others are stacked on, and name them. After `stack restack` nothing holds it any more. A stacked branch without commits of its own never counts as merged. `undo` of `finish` also restores the place in the stack.
+- **F32** `sync` refuses when other branches are above or below, because a merge in one of them would not reach the rest, and points to `stack restack --latest`. A stack of one branch is synced as usual.
+- **F33** `undo` of a commit or a sync names the branches above that still contain it. `undo` of `start` refuses while a branch is stacked on it. A restack is undone with `stack undo`, and `undo` says so.
+
 ## Branch name rule
 - **F18** `branch-name` (warn) checks the current branch on every commit. `main`, `master`, `develop`, the base and a detached `HEAD` pass. `[branch] types` changes the prefixes. It stays a warning in strict mode, because a fork may have to use a name someone else chose.
 
@@ -63,7 +69,7 @@ These names hide git aliases of the same name. `git <alias>` still runs them.
 - **F26** One group means one commit, and it says so. Staged files are a choice already, so it refuses until they are committed or unstaged.
 
 ## Not included
-- Stacked branches: another module builds them. `start` always starts from the base.
+- `start` on top of another branch. `stack create` does that.
 - Rebase, conflict resolution, stash, and deleting branches on a remote.
 - Undo of a release, of more than one action, or of plain git commands.
 - Splitting the changes inside one file.

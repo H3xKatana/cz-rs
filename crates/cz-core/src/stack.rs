@@ -21,7 +21,7 @@ use std::{
     time::Duration,
 };
 
-const KEY: &str = "cz-stack";
+pub(crate) const KEY: &str = "cz-stack";
 const UNDO_REFS: &str = "refs/worktree/cz-undo";
 
 /// Lines to print. `complete` is false when a branch still needs work somewhere else.
@@ -118,7 +118,7 @@ fn configure(repo: &Repo, args: &[&str]) -> Result<(), String> {
 }
 
 /// `None` takes the branch out of its stack.
-fn write_record(repo: &Repo, name: &str, record: Option<&str>) -> Result<(), String> {
+pub(crate) fn write_record(repo: &Repo, name: &str, record: Option<&str>) -> Result<(), String> {
     let key = format!("branch.{name}.{KEY}");
     match record {
         Some(record) => configure(repo, &["--replace-all", &key, record]),
@@ -137,7 +137,7 @@ fn place(repo: &Repo, name: &str, base: &str, parent: &str) -> Result<(), String
 }
 
 /// Held while a stack changes. The system releases it when the process ends, however it ends.
-fn lock(repo: &Repo) -> Result<File, Error> {
+pub(crate) fn lock(repo: &Repo) -> Result<File, Error> {
     let dir = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
     let path = PathBuf::from(repo.output(&dir)?).join("cz-stack.lock");
     let file = File::create(&path).map_err(|e| at(&path, e))?;
@@ -150,6 +150,18 @@ fn lock(repo: &Repo) -> Result<File, Error> {
     }
     let why = "another cz-rs stack command has been running for 30 seconds. Try again later";
     Err(other(why))
+}
+
+/// For a command that removes branches: keeps new ones from being stacked on them meanwhile.
+pub(crate) fn lock_if_used(repo: &Repo) -> Result<Option<File>, Error> {
+    match Stacks::load(repo)?.branches.is_empty() {
+        true => Ok(None),
+        false => lock(repo).map(Some),
+    }
+}
+
+pub(crate) fn has_restacked(repo: &Repo) -> bool {
+    Journal::path(repo).is_ok_and(|path| path.exists())
 }
 
 fn in_progress(repo: &Repo) -> Result<bool, String> {
@@ -238,6 +250,18 @@ impl<'a> Stacks<'a> {
     fn children(&self, name: &str) -> impl Iterator<Item = &Branch> {
         let name = name.to_string();
         self.branches.values().filter(move |b| b.parent == name)
+    }
+
+    /// The branches directly on top of `name`, if any.
+    pub(crate) fn on_top(&self, name: &str) -> Option<String> {
+        let names: Vec<_> = self.children(name).map(|b| b.name.as_str()).collect();
+        (!names.is_empty()).then(|| names.join(" and "))
+    }
+
+    /// Whether it is in a stack, but has no commit of its own yet.
+    pub(crate) fn is_unused(&self, name: &str) -> bool {
+        let branch = self.branches.get(name);
+        branch.is_some_and(|b| b.base == b.tip)
     }
 
     /// From the bottom of the stack up to `name`.

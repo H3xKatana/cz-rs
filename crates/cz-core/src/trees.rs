@@ -3,6 +3,7 @@
 use crate::{
     flow::{self, Base, FinishOptions, Merge, Worktree},
     git::at,
+    stack::{self, Stacks},
     undo::{self, Action},
     Config, Error, Repo,
 };
@@ -420,11 +421,13 @@ pub fn clean(repo: &Repo, config: &Config, options: &CleanOptions) -> Result<Vec
     let here = repo.root().ok();
     let all = flow::worktrees(repo)?;
     let main = Repo::at(&all[0].path);
+    let _lock = stack::lock_if_used(&main)?;
+    let stacks = Stacks::load(&main)?;
     let (mut report, mut removed) = (Vec::new(), Vec::new());
     for tree in all.iter().filter(|t| !t.main) {
         let result = match here.as_ref() == Some(&tree.path) {
             true => Err("in use here".into()),
-            false => clean_one(&main, &base, config, tree, options, &mut removed),
+            false => clean_one(&main, &base, &stacks, config, tree, options, &mut removed),
         };
         let name = tree.branch.as_deref().unwrap_or(flow::short(&tree.head));
         report.push(Cleaned {
@@ -443,6 +446,7 @@ pub fn clean(repo: &Repo, config: &Config, options: &CleanOptions) -> Result<Vec
 fn clean_one(
     main: &Repo,
     base: &Base,
+    stacks: &Stacks,
     config: &Config,
     tree: &Worktree,
     options: &CleanOptions,
@@ -472,7 +476,7 @@ fn clean_one(
         unused: true,
         ..FinishOptions::default()
     };
-    let found = flow::judge(main, base, config, branch, Some(tree), &finish)?;
+    let found = flow::judge(main, base, stacks, config, branch, Some(tree), &finish)?;
     let why = match &found.merged_in {
         Some(commit) => format!("merged in {} {}", base.name(), flow::short(commit)),
         None => "never used".into(),

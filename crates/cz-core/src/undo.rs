@@ -6,6 +6,7 @@ use crate::{
         self, current_branch, delete_branch, refuse_busy, remove_worktree, short, unsafe_to_remove,
     },
     git::at,
+    stack::{self, Stacks},
     Config, Error, Repo,
 };
 use serde::{Deserialize, Serialize};
@@ -45,6 +46,9 @@ pub struct Removed {
     pub worktree: Option<PathBuf>,
     pub remote: Option<String>,
     pub merge: Option<String>,
+    /// Its place in a stack.
+    #[serde(default)]
+    pub stack: Option<String>,
 }
 
 fn path(repo: &Repo) -> Result<PathBuf, String> {
@@ -82,13 +86,19 @@ pub fn undo(repo: &Repo, config: &Config) -> Result<String, Error> {
             branch,
             before,
             after,
-        } => (undo_commit(repo, &branch, &before, &after)?, None),
+        } => {
+            let done = undo_commit(repo, &branch, &before, &after)?;
+            (done + &restack_hint(repo, &branch)?, None)
+        }
         Action::Start { branch, at, before } => undo_start(repo, config, &branch, &at, before)?,
         Action::Sync {
             branch,
             before,
             after,
-        } => (undo_sync(repo, &branch, &before, &after)?, None),
+        } => {
+            let done = undo_sync(repo, &branch, &before, &after)?;
+            (done + &restack_hint(repo, &branch)?, None)
+        }
         Action::Finish { removed, left } => (undo_finish(repo, &removed, left)?, None),
     };
     // A removed worktree took its record with it.
@@ -100,9 +110,23 @@ pub fn undo(repo: &Repo, config: &Config) -> Result<String, Error> {
 
 fn expect(repo: &Repo, branch: &str, commit: &str) -> Result<(), String> {
     if current_branch(repo)? != branch || repo.head() != commit {
-        return Err("something came after the last action, so undo could lose it".into());
+        let next = match stack::has_restacked(repo) {
+            true => ". If that was a restack, go back with: cz-rs stack undo",
+            false => "",
+        };
+        return Err(format!(
+            "something came after the last action, so undo could lose it{next}"
+        ));
     }
     Ok(())
+}
+
+/// The next step when other branches still contain what was undone.
+fn restack_hint(repo: &Repo, branch: &str) -> Result<String, Error> {
+    let above = Stacks::load(repo)?.on_top(branch);
+    Ok(above.map_or(String::new(), |above| {
+        format!("\n{above} still has it. Next: cz-rs stack restack")
+    }))
 }
 
 fn undo_commit(repo: &Repo, branch: &str, before: &str, after: &str) -> Result<String, String> {
@@ -135,8 +159,13 @@ fn undo_start(
     branch: &str,
     at: &str,
     before: Option<String>,
-) -> Result<(String, Option<PathBuf>), String> {
+) -> Result<(String, Option<PathBuf>), Error> {
     expect(repo, branch, at)?;
+    let _lock = stack::lock_if_used(repo)?;
+    if let Some(above) = Stacks::load(repo)?.on_top(branch) {
+        let why = format!("{above} is stacked on {branch}, so it stays");
+        return Err(Error::Other(why));
+    }
     let main_path = flow::main_worktree(repo)?;
     let main = Repo::at(&main_path);
     let Some(before) = before else {
@@ -187,6 +216,9 @@ fn undo_finish(repo: &Repo, removed: &[Removed], left: Option<String>) -> Result
             if let Some(value) = value {
                 repo.output(&["config", &format!("branch.{}.{key}", old.branch), value])?;
             }
+        }
+        if old.stack.is_some() {
+            stack::write_record(repo, &old.branch, old.stack.as_deref())?;
         }
         if let Some(path) = old.worktree.as_ref().filter(|p| !p.exists()) {
             let text = path.to_str().ok_or("the folder name is not UTF-8")?;

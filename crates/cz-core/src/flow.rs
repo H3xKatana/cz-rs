@@ -2,7 +2,9 @@
 
 use crate::{
     git::at,
-    scan, setup, trees,
+    scan, setup,
+    stack::{self, Stacks},
+    trees,
     undo::{self, Action, Removed},
     Config, Error, Level, Repo,
 };
@@ -587,6 +589,11 @@ pub fn sync(repo: &Repo, config: &Config, offline: bool) -> Result<Synced, Error
         let why = "there are uncommitted changes. Commit them first, then sync";
         return Err(Error::Other(why.into()));
     }
+    let stacks = Stacks::load(repo)?;
+    if stacks.contains(&branch) && stacks.whole(&branch)?.len() > 1 {
+        let why = "is part of a stack, and a merge here would not reach the other branches. Update all of it: cz-rs stack restack --latest\nAdd --merge to replace no commits";
+        return Err(Error::Other(format!("{branch} {why}")));
+    }
     let base = Base::fetch(repo, config, offline)?;
     let from = base.full_ref();
     let before = repo.head();
@@ -787,6 +794,8 @@ pub fn finish(
     let base = Base::fetch(repo, config, options.offline)?;
     let here = repo.root().ok();
     let main = Repo::at(main_worktree(repo)?);
+    let _lock = stack::lock_if_used(&main)?;
+    let stacks = Stacks::load(&main)?;
     let (mut outcomes, mut removed) = (Vec::new(), Vec::new());
     let (mut left, mut go_to) = (None, None);
     for branch in names {
@@ -802,23 +811,24 @@ pub fn finish(
             (true, _) if own || tree.is_some_and(|w| w.main) => Some("in use here".into()),
             (true, path) => path.as_deref().and_then(trees::in_use),
         };
-        let result = judge(&main, &base, config, &branch, tree, options).and_then(|found| {
-            if let Some(why) = in_use(&found) {
-                let next = format!("Remove it anyway: cz-rs finish {branch}");
-                return Err(format!("merged, but {why}. {next}"));
-            }
-            if options.dry_run {
-                return Ok(found);
-            }
-            let kept = remove(&main, &base, config, &branch, tree, &found, options)?;
-            removed.push(kept);
-            if tree.is_some_and(|w| w.main) {
-                left = Some(branch.clone());
-            } else if own {
-                go_to = Some(all[0].path.clone());
-            }
-            Ok(found)
-        });
+        let result =
+            judge(&main, &base, &stacks, config, &branch, tree, options).and_then(|found| {
+                if let Some(why) = in_use(&found) {
+                    let next = format!("Remove it anyway: cz-rs finish {branch}");
+                    return Err(format!("merged, but {why}. {next}"));
+                }
+                if options.dry_run {
+                    return Ok(found);
+                }
+                let kept = remove(&main, &base, config, &branch, tree, &found, options)?;
+                removed.push(kept);
+                if tree.is_some_and(|w| w.main) {
+                    left = Some(branch.clone());
+                } else if own {
+                    go_to = Some(all[0].path.clone());
+                }
+                Ok(found)
+            });
         outcomes.push(Outcome { branch, result });
     }
     if !removed.is_empty() {
@@ -835,6 +845,7 @@ pub fn finish(
 pub(crate) fn judge(
     main: &Repo,
     base: &Base,
+    stacks: &Stacks,
     config: &Config,
     branch: &str,
     tree: Option<&Worktree>,
@@ -848,12 +859,22 @@ pub(crate) fn judge(
         return Err("this is a main branch. Name the branch to finish, or pass --all".into());
     }
     let tip = commit_of(main, &name)?;
-    let merged_in = match merge_state(main, base, branch, &tip)? {
+    let state = match merge_state(main, base, branch, &tip)? {
+        // It stands where its merged parent ended, so it only looks merged.
+        Merge::Into(_) if stacks.is_unused(branch) => Merge::Unused,
+        state => state,
+    };
+    let merged_in = match state {
         Merge::Into(commit) => Some(commit),
         Merge::Unused if options.unused => None,
         Merge::Unused => return Err("no commits of its own yet".into()),
         Merge::No(why) => return Err(why),
     };
+    if let Some(above) = stacks.on_top(branch) {
+        return Err(format!(
+            "{above} is stacked on it. Go to that branch and run: cz-rs stack restack"
+        ));
+    }
     if let Some(tree) = tree {
         if tree.locked.is_some() {
             return Err(format!("{} is locked", tree.path.display()));
@@ -894,6 +915,7 @@ pub(crate) fn remove(
         worktree: found.worktree.clone(),
         remote: setting("remote"),
         merge: setting("merge"),
+        stack: setting(stack::KEY),
     };
     if tree.is_some_and(|t| t.main) {
         main.output(&["switch", "--quiet", &base.branch])?;
