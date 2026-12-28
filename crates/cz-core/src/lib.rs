@@ -1,0 +1,61 @@
+//! Commit rules, the agent guard and git hooks, without any terminal code.
+//! The `cz-rs` command is one front end; an editor or agent plugin can be another.
+//!
+//! ```
+//! use cz_core::{commit, config, guard, Message, Repo};
+//!
+//! # fn main() -> Result<(), cz_core::Error> {
+//! assert!(guard::inspect("git commit -m wip").is_some());
+//!
+//! let repo = Repo::at(".");
+//! let rules = config::load(&repo)?;
+//! let message = Message::parse("fix(api): close the socket on timeout")?;
+//! let (message, warnings) = commit::prepare(&rules, &message)?;
+//! # assert!(warnings.is_empty() && message.kind == "fix");
+//! # Ok(())
+//! # }
+//! ```
+
+pub mod commit;
+pub mod config;
+pub mod git;
+pub mod guard;
+pub mod hooks;
+pub mod message;
+pub mod setup;
+
+pub use config::{Config, Level};
+pub use git::Repo;
+pub use message::{Finding, Message};
+
+#[derive(Debug)]
+pub enum Error {
+    /// The message broke at least one blocking rule.
+    Rejected(Vec<Finding>),
+    NothingStaged,
+    /// Git or one of its hooks refused; holds what they printed.
+    Refused(String),
+    Other(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Rejected(found) => {
+                let lines: Vec<_> = found.iter().map(|x| x.text.as_str()).collect();
+                f.write_str(&lines.join("\nerror: "))
+            }
+            Self::NothingStaged => f.write_str("nothing is staged. Run: git add <files>"),
+            Self::Refused(text) => write!(f, "git refused the commit:\n{text}"),
+            Self::Other(text) => f.write_str(text),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<String> for Error {
+    fn from(text: String) -> Self {
+        Self::Other(text)
+    }
+}

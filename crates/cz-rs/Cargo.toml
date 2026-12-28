@@ -1,0 +1,17 @@
+[package]
+name = "cz-rs"
+description = "Clean git commits, enforced for people and coding agents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cz-core = { path = "../cz-core" }
+clap = { version = "4.6", features = ["derive"] }
+inquire = "0.9"
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile = "3"

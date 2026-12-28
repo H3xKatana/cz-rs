@@ -1,0 +1,104 @@
+use crate::{message, Config, Error, Finding, Level, Message, Repo};
+use serde::{Deserialize, Serialize};
+use std::{fs, path::PathBuf};
+
+pub struct Committed {
+    pub hash: String,
+    pub header: String,
+    pub warnings: Vec<Finding>,
+}
+
+/// What `retry` replays. `head` tells whether the repo has moved on since.
+#[derive(Serialize, Deserialize)]
+struct Attempt {
+    /// Paths in `args` are relative to this directory.
+    dir: PathBuf,
+    head: String,
+    args: Vec<String>,
+    text: String,
+}
+
+fn attempt_path(repo: &Repo) -> Result<PathBuf, String> {
+    repo.git_path("CZ_LAST_ATTEMPT")
+}
+
+/// Call when a new attempt starts, so a later retry can't pick up an older message.
+pub fn forget_attempt(repo: &Repo) -> Result<(), Error> {
+    let _ = fs::remove_file(attempt_path(repo)?);
+    Ok(())
+}
+
+/// Fails early when `git commit` with these options would have nothing to record.
+pub fn ensure_ready(repo: &Repo, git_args: &[String]) -> Result<(), Error> {
+    let staged = ["diff", "--cached", "--quiet", "--ignore-submodules=none"];
+    if git_args.is_empty() && !repo.has_ref("MERGE_HEAD") && repo.output(&staged).is_ok() {
+        return Err(Error::NothingStaged);
+    }
+    Ok(())
+}
+
+/// Cleans a message and checks it. Returns the final message and its warnings.
+pub fn prepare(config: &Config, message: &Message) -> Result<(Message, Vec<Finding>), Error> {
+    let mut message = message.clone();
+    if config.strip_ai_trailers {
+        message = Message::parse(&message::strip_ai(&message.render()))?;
+    }
+    let (blocking, warnings): (Vec<_>, Vec<_>) = message
+        .check(config)
+        .into_iter()
+        .partition(|f| f.level == Level::Block);
+    if !blocking.is_empty() {
+        return Err(Error::Rejected(blocking));
+    }
+    Ok((message, warnings))
+}
+
+pub fn commit(
+    repo: &Repo,
+    config: &Config,
+    message: &Message,
+    git_args: Vec<String>,
+) -> Result<Committed, Error> {
+    ensure_ready(repo, &git_args)?;
+    let (message, warnings) = prepare(config, message)?;
+    let amend = git_args.iter().any(|a| a == "--amend");
+    let prefix = repo.output(&["rev-parse", "--show-prefix"])?;
+    let attempt = Attempt {
+        dir: repo.root()?.join(prefix),
+        head: repo.head(),
+        args: git_args,
+        text: message.render(),
+    };
+    let saved = attempt_path(repo)?;
+    let json = serde_json::to_string(&attempt).expect("strings serialise");
+    fs::write(&saved, json).map_err(|e| crate::git::at(&saved, e))?;
+    repo.commit(&attempt.text, &attempt.args)?;
+    let _ = fs::remove_file(&saved);
+    // An amend within the same second can produce the same hash.
+    if repo.head() == attempt.head && !amend {
+        return Err(Error::Other(
+            "git reported success but made no commit".into(),
+        ));
+    }
+    Ok(Committed {
+        hash: repo.output(&["rev-parse", "--short", "HEAD"])?,
+        header: message.header(),
+        warnings,
+    })
+}
+
+/// Replays the last failed attempt with its own options.
+pub fn retry(repo: &Repo, config: &Config) -> Result<Committed, Error> {
+    let attempt: Attempt = fs::read_to_string(attempt_path(repo)?)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .ok_or_else(|| "no failed commit to retry".to_string())?;
+    if attempt.head != repo.head() {
+        return Err(Error::Other(format!(
+            "HEAD has moved since that attempt, so a retry could commit the wrong thing. Its message was:\n{}",
+            attempt.text.trim_end()
+        )));
+    }
+    let message = Message::parse(&attempt.text)?;
+    commit(&Repo::at(attempt.dir), config, &message, attempt.args)
+}

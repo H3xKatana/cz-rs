@@ -1,0 +1,107 @@
+use crate::Error;
+use std::{
+    ffi::OsString,
+    fs::{self, File},
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+/// Any directory inside a git repository.
+#[derive(Clone, Debug)]
+pub struct Repo {
+    dir: PathBuf,
+}
+
+impl Repo {
+    pub fn at(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+
+    fn git(&self) -> Command {
+        let mut command = Command::new("git");
+        command.current_dir(&self.dir);
+        command
+    }
+
+    pub fn output(&self, args: &[&str]) -> Result<String, String> {
+        let out = self.git().args(args).output().map_err(cannot_run)?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    }
+
+    pub fn has_ref(&self, name: &str) -> bool {
+        self.output(&["rev-parse", "--verify", "--quiet", name])
+            .is_ok()
+    }
+
+    /// The current commit, or an empty string before the first one.
+    pub fn head(&self) -> String {
+        self.output(&["rev-parse", "--verify", "--quiet", "HEAD"])
+            .unwrap_or_default()
+    }
+
+    /// Absolute path of `name` inside this worktree's git directory.
+    pub fn git_path(&self, name: &str) -> Result<PathBuf, String> {
+        self.output(&["rev-parse", "--path-format=absolute", "--git-path", name])
+            .map(PathBuf::from)
+    }
+
+    pub fn root(&self) -> Result<PathBuf, String> {
+        self.output(&["rev-parse", "--show-toplevel"])
+            .map(PathBuf::from)
+    }
+
+    /// Becomes git, so signals, pagers and exit codes behave as they do without cz.
+    #[cfg(unix)]
+    pub fn passthrough(&self, args: &[OsString]) -> Result<i32, String> {
+        use std::os::unix::process::CommandExt;
+        Err(cannot_run(self.git().args(args).exec()))
+    }
+
+    #[cfg(not(unix))]
+    pub fn passthrough(&self, args: &[OsString]) -> Result<i32, String> {
+        let status = self.git().args(args).status().map_err(cannot_run)?;
+        Ok(status.code().unwrap_or(1))
+    }
+
+    /// Output goes to a file: with a pipe, a process a hook leaves running would keep us waiting.
+    pub(crate) fn commit(&self, message: &str, extra: &[String]) -> Result<(), Error> {
+        let path = self.git_path("CZ_COMMIT_OUTPUT")?;
+        let log = File::create(&path).map_err(|e| at(&path, e))?;
+        let log_too = log.try_clone().map_err(|e| at(&path, e))?;
+        let mut child = self
+            .git()
+            .args(["commit", "--quiet", "--file=-"])
+            .args(extra)
+            .stdin(Stdio::piped())
+            .stdout(log)
+            .stderr(log_too)
+            .spawn()
+            .map_err(cannot_run)?;
+        // Git may exit before reading stdin; its own error is the useful one then.
+        let _ = child
+            .stdin
+            .take()
+            .expect("stdin is piped")
+            .write_all(message.as_bytes());
+        let status = child.wait().map_err(cannot_run)?;
+        let text = fs::read(&path).unwrap_or_default();
+        let _ = fs::remove_file(&path);
+        if status.success() {
+            return Ok(());
+        }
+        Err(Error::Refused(String::from_utf8_lossy(&text).trim().into()))
+    }
+}
+
+fn cannot_run(e: std::io::Error) -> String {
+    format!("cannot run git: {e}")
+}
+
+pub(crate) fn at(path: &Path, e: impl std::fmt::Display) -> String {
+    format!("{}: {e}", path.display())
+}
