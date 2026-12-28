@@ -27,19 +27,33 @@ pub fn agent_event(repo: &Repo, input: &str) -> Option<String> {
     };
     let commits = stops.contains(&Stop::Commit);
     let asks_twice = stops.contains(&guard::PUSHES) && stops.contains(&guard::OPENS_PR);
-    let mut asks = Vec::new();
+    // Claude Code and Codex send `agent_id` only for a subagent.
+    let subagent = event["agent_id"].as_str().is_some_and(|id| !id.is_empty());
+    let (mut asks, mut own) = (Vec::new(), Vec::new());
     for stop in stops {
-        if let Stop::Ask(what) = stop {
-            asks.push(what);
+        match stop {
+            Stop::Ask(what) => asks.push(what),
+            Stop::Own(what) if subagent => own.push(what),
+            _ => {}
         }
     }
-    if asks.is_empty() && !commits {
+    if asks.is_empty() && own.is_empty() && !commits {
         return None;
     }
     let config = match config::load(&repo) {
         Ok(config) => config,
         Err(e) => return Some(answer("deny", &short(&e))),
     };
+    if subagent
+        && !(asks.is_empty() && own.is_empty())
+        && config.rules.approval != Level::Off
+        && config.effective(config.rules.subagent_publish) == Level::Block
+    {
+        let what = brief(&[asks, own].concat());
+        let why =
+            format!("A subagent may not publish: this {what}. Ask the main agent to do this.");
+        return Some(answer("deny", &why));
+    }
     if commits {
         // An earlier step of the same command line can be what writes the file.
         let before = command.split("commit").next().unwrap_or_default();
@@ -66,9 +80,13 @@ pub fn agent_event(repo: &Repo, input: &str) -> Option<String> {
     let has_dialog = event["cz_dialog"] == true
         || (event["hook_event_name"] == "PreToolUse" && event.get("turn_id").is_none());
     if has_dialog {
+        let who = match subagent && config.rules.subagent_publish == Level::Warn {
+            true => "a subagent asks, ",
+            false => "",
+        };
         return Some(answer(
             "ask",
-            &format!("cz-rs: this {}.", asks.join(", then ")),
+            &format!("cz-rs: {who}this {}.", asks.join(", then ")),
         ));
     }
     if repo.git_path("HEAD").is_err() {

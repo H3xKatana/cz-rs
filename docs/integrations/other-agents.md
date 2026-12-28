@@ -39,6 +39,7 @@ Have the hook run `cz-rs agent-hook` and send this JSON on stdin:
 | `tool_input.command` | The shell command the agent wants to run |
 | `cwd` | Where it runs. Without it, the folder of the hook process |
 | `cz_dialog` | `true` when your hook can ask the user a yes or no question |
+| `agent_id` | Any text when a subagent runs the command. It may then not publish, see [`subagent-publish`](../rules.md#subagent-publish) |
 
 The exit code is 0 in every case below. Read the output:
 

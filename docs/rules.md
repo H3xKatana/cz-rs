@@ -135,6 +135,20 @@ Default: `block`. An agent wants to run something that other people see, or that
 
 An agent's question lists every action of one command line, for example "commits, then pushes to a remote". `cz-rs pr` and `cz-rs ship` push the branch too, so `git push && cz-rs pr` is refused while this rule is on: it would ask twice.
 
+### `subagent-publish`
+
+Default: `block`. A subagent wants to do something from the table above, or runs a `cz-rs` command that publishes (`pr`, `ship`, `issue`, `stack submit`, `stack land`, `queue add`, `queue remove`). Nobody watches a subagent's chat, so it is told to leave this to the main agent.
+
+| Agent | Can `cz-rs` tell? |
+|---|---|
+| Claude Code | Yes. [Its hook input](https://code.claude.com/docs/en/hooks#common-input-fields) has `agent_id` for a subagent. A teammate that runs in the same process has one too |
+| Codex | Yes, when its hook input has `agent_id`. That field is in [its schema](https://github.com/openai/codex/blob/main/codex-rs/hooks/schema/generated/pre-tool-use.command.input.schema.json), and its manual does not list it for this event |
+| opencode, pi | No. The plugins of `cz-rs` do not say who runs the command, so the rule does nothing there |
+
+With `warn` the question names the subagent. With `off` it is asked like any other. The rule does nothing when `approval` is `off`.
+
+**Turn it off for pipelines:** set `subagent-publish = "off"` in your own file. A repo cannot do it for you.
+
 ## Refusals without a setting
 
 The guard refuses these commands from an agent, also inside chains, `bash -c`, `$(...)` and wrappers such as `timeout`. They cannot be configured. Commands that you type yourself are not affected.

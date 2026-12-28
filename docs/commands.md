@@ -140,6 +140,7 @@ Send one JSON object:
 | `tool_input.command` | The shell command. Without it, everything is allowed |
 | `cwd` | Folder the command runs in. Default: the current folder |
 | `cz_dialog` | `true` when your tool can ask the user itself |
+| `agent_id` | Any text when a subagent runs the command. Leave it out for the main agent. See [`subagent-publish`](rules.md#subagent-publish) |
 
 No output means that the command may run. Otherwise the answer is one line of JSON. Read `permissionDecision` in it: `deny`, or `ask` when your tool said that it has a dialog. `permissionDecisionReason` holds the text for the agent or the user.
 

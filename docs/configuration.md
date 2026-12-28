@@ -19,10 +19,11 @@ Tables merge key by key, so a file that sets one rule keeps the others. `[types]
 
 **The committed `cz.toml` applies, not your edit.** Once `HEAD` contains `cz.toml`, changes to it take effect after you commit them. An agent needs approval for a commit while `cz.toml` differs from `HEAD`. If `HEAD` has no `cz.toml`, a new file applies at once.
 
-Two settings do not follow the order above:
+Three settings do not follow the order above:
 
 - `mode`: strict wins. A repo can turn it on, and cannot turn off yours.
 - `rules.approval`: only your own file can turn it off. It stays on in strict mode, and when the repo's file asks for it.
+- `rules.subagent-publish`: a repo can make it stricter than your own file, never looser.
 
 ## Defaults
 
@@ -66,6 +67,7 @@ large-file = "block"
 ignored-file = "warn"
 wrong-author = "block"
 approval = "block"
+subagent-publish = "block"
 ```
 
 ## Settings

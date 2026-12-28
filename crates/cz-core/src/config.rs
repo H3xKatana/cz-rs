@@ -50,10 +50,12 @@ pub struct Rules {
     pub wrong_author: Level,
     /// Publishing needs a person. Only `block` and `off` make sense here.
     pub approval: Level,
+    /// A subagent may not publish, because nobody watches its chat.
+    pub subagent_publish: Level,
 }
 
 impl Rules {
-    fn levels(&mut self) -> [&mut Level; 13] {
+    fn levels(&mut self) -> [&mut Level; 14] {
         // Naming every field makes the compiler ask about a new one.
         let Self {
             header_length,
@@ -69,6 +71,7 @@ impl Rules {
             ignored_file,
             wrong_author,
             approval,
+            subagent_publish,
         } = self;
         [
             header_length,
@@ -84,6 +87,7 @@ impl Rules {
             ignored_file,
             wrong_author,
             approval,
+            subagent_publish,
         ]
     }
 
@@ -187,6 +191,7 @@ large-file = "block"
 ignored-file = "warn"
 wrong-author = "block"
 approval = "block"
+subagent-publish = "block"
 "#;
 
 /// Tables merge key by key, except `types`, which a later layer replaces whole.
@@ -253,6 +258,8 @@ pub fn load(repo: &Repo) -> Result<Config, String> {
     if own.rules.approval != Level::Off || config.mode == Mode::Strict {
         config.rules.approval = Level::Block;
     }
+    let subagents = &mut config.rules.subagent_publish;
+    *subagents = (*subagents).min(own.rules.subagent_publish);
     if config.mode == Mode::Strict {
         config.rules.keep_strict(own.rules);
     }

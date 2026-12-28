@@ -18,6 +18,7 @@ Nothing private is committed by accident, nothing becomes public without a perso
 - **A2** The person sees the exact command, the branch and commits involved, and the scan result. Approval is for that command at that commit, on that branch and in that folder. It works once, also when several agents ask together, and expires after ten minutes or when the clock is set back. One answer can cover up to five requests made at the same commit, when all are shown in full (ADR 0037).
 - **A3** Where an agent has its own confirmation dialog, that is used. Elsewhere the agent is refused, and the person runs `cz approve` in a terminal.
 - **A4** An agent cannot run `cz approve`.
+- **A7** A subagent does not publish where its agent says that it is one. The user can turn this off, a repo cannot.
 
 ## Author
 - **I1** `[identity]` maps an owner or repo, in any letter case, to the right name and email. The author checked is the one the commit will have, `--author` included. A commit by anyone else is refused, and the message gives the command that fixes it. A cherry-pick keeps its original author.

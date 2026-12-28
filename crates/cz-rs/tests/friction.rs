@@ -463,3 +463,61 @@ fn a_push_before_cz_pr_would_ask_twice() {
     r.user_config("[rules]\napproval = 'off'\n");
     assert_eq!(r.decide("git push && cz-rs pr --tested x", claude()).0, "");
 }
+
+// Subagents
+
+#[test]
+fn a_subagent_leaves_publishing_to_the_main_agent() {
+    let r = Repo::new();
+    let claude =
+        json!({"hook_event_name": "PreToolUse", "agent_id": "a1", "agent_type": "Explore"});
+    let codex = json!({"hook_event_name": "PreToolUse", "turn_id": "t", "agent_id": "a1"});
+    for event in [claude.clone(), codex] {
+        for command in [
+            "git push",
+            "gh issue comment 3 -b x",
+            "cz-rs pr --tested x",
+            "cz-rs issue bug --title x",
+            "cz-rs commit -m 'fix: x y' && git push && cz-rs stack submit",
+        ] {
+            let (decision, reason) = r.decide(command, event.clone());
+            assert_eq!(decision, "deny", "{command}");
+            assert!(
+                reason.ends_with("Ask the main agent to do this."),
+                "{reason}"
+            );
+            assert!(reason.len() <= 200 && !reason.contains('\n'), "{reason}");
+        }
+        for command in [
+            "cz-rs commit -m 'fix: x y'",
+            "gh pr view 3",
+            "cz-rs watch",
+            "ls",
+        ] {
+            assert_eq!(r.decide(command, event.clone()).0, "", "{command}");
+        }
+    }
+    // `claude --agent x` has a type and no id: it is the main agent.
+    let main = json!({"hook_event_name": "PreToolUse", "agent_type": "x"});
+    assert_eq!(r.decide("git push", main).0, "ask");
+    // A repo cannot switch this off, the user can.
+    r.write("cz.toml", "[rules]\nsubagent-publish = 'off'\n");
+    r.git(&["add", "cz.toml"]);
+    r.git(&["commit", "-qm", "chore: add rules"]);
+    assert_eq!(r.decide("git push", claude.clone()).0, "deny");
+    r.user_config("[rules]\nsubagent-publish = 'warn'\n");
+    let (decision, reason) = r.decide("git push", claude.clone());
+    assert!(
+        decision == "ask" && reason.contains("a subagent asks"),
+        "{reason}"
+    );
+    assert_eq!(r.decide("cz-rs pr --tested x", claude.clone()).0, "");
+    r.user_config("[rules]\nsubagent-publish = 'off'\n");
+    let (decision, reason) = r.decide("git push", claude.clone());
+    assert!(
+        decision == "ask" && !reason.contains("subagent"),
+        "{reason}"
+    );
+    r.user_config("[rules]\napproval = 'off'\n");
+    assert_eq!(r.decide("git push", claude).0, "");
+}
