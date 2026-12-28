@@ -5,7 +5,7 @@ mod prompt;
 
 use clap::{Args, Parser, Subcommand};
 use cz_core::setup::Agent;
-use cz_core::{approve, commit, config, doctor, hooks, pr, queue, scan, setup, stack};
+use cz_core::{approve, commit, config, doctor, guard, hooks, pr, queue, scan, setup, stack};
 use cz_core::{Config, Error, Finding, Message, Repo};
 use std::{
     env,
@@ -144,7 +144,7 @@ enum QueueCmd {
 #[derive(Args, Default)]
 struct CommitArgs {
     /// Whole message, as in `git commit -m`; repeat for more paragraphs
-    #[arg(short, long, allow_hyphen_values = true, conflicts_with_all = ["kind", "scope", "subject", "body", "breaking", "closes"])]
+    #[arg(short, long, allow_hyphen_values = true, conflicts_with_all = ["kind", "scope", "subject", "body", "breaking", "closes", "refs"])]
     message: Vec<String>,
     #[arg(long = "type")]
     kind: Option<String>,
@@ -162,8 +162,11 @@ struct CommitArgs {
     /// Issue this closes, repeatable
     #[arg(long)]
     closes: Vec<String>,
-    /// Repeat the last failed commit, with its message and options
-    #[arg(long, exclusive = true)]
+    /// Issue this mentions and leaves open, repeatable
+    #[arg(long)]
+    refs: Vec<String>,
+    /// Repeat the last refused commit. Add --type, --scope, --subject or --body to replace that part
+    #[arg(long, conflicts_with_all = ["message", "breaking", "closes", "refs", "dry_run", "all", "amend", "git_args"])]
     retry: bool,
     /// Print the message without committing
     #[arg(long, conflicts_with_all = ["all", "amend", "git_args"])]
@@ -183,8 +186,14 @@ pub fn run() -> i32 {
         Ok(code) => code,
         Err(e) => {
             eprintln!("error: {e}");
-            if matches!(e, Error::Refused(_)) {
-                eprintln!("Fix it, then run: cz-rs commit --retry");
+            match &e {
+                Error::Retry { with, .. } if !with.is_empty() => {
+                    eprintln!("Send only the correction: cz-rs commit --retry {with}");
+                }
+                Error::Refused(_) | Error::Retry { .. } => {
+                    eprintln!("Fix it, then run: cz-rs commit --retry");
+                }
+                _ => {}
             }
             match e {
                 Error::NeedsApproval(_) => github::NEEDS_PERSON,
@@ -203,8 +212,10 @@ fn start() -> Result<i32, Error> {
     }
     let repo = Repo::at(dir);
     let ours = ["-h", "--help", "-V", "--version"];
-    if let Some(first) = args.first().map(|a| a.to_string_lossy()) {
-        if first.starts_with('-') && !ours.contains(&first.as_ref()) {
+    if let Some(first) = args.first().map(|a| a.to_string_lossy().into_owned()) {
+        if guard::is_commit_option(&first) {
+            args.insert(0, "commit".into());
+        } else if first.starts_with('-') && !ours.contains(&first.as_str()) {
             return Ok(repo.passthrough(&args)?);
         }
     }
@@ -286,10 +297,22 @@ fn warn(findings: &[Finding]) {
 
 fn commit(repo: &Repo, args: CommitArgs) -> Result<i32, Error> {
     let config = config::load(repo)?;
+    if args.subject.as_ref().is_some_and(|s| s.contains('\n')) {
+        let why = "--subject must be one line. Put the rest in --body";
+        return Err(Error::Other(why.into()));
+    }
     let done = if args.retry {
-        commit::retry(repo, &config)?
+        let changes = commit::Changes {
+            kind: args.kind,
+            scope: args.scope,
+            subject: args.subject,
+            body: args.body,
+        };
+        commit::retry(repo, &config, &changes)?
     } else if args.dry_run {
-        let (message, warnings) = commit::prepare(&config, &message(&args, &config)?)?;
+        // Nothing is kept, so there is nothing to retry.
+        let message = message(repo, &args, &config).map_err(|e| Error::Other(e.to_string()))?;
+        let (message, warnings) = commit::prepare(&config, &message)?;
         warn(&warnings);
         print!("{}", message.render());
         return Ok(0);
@@ -305,22 +328,38 @@ fn commit(repo: &Repo, args: CommitArgs) -> Result<i32, Error> {
         git_args.extend(args.git_args.clone());
         commit::forget_attempt(repo)?;
         commit::ensure_ready(repo, &git_args)?;
-        commit::commit(repo, &config, &message(&args, &config)?, git_args)?
+        let message = message(repo, &args, &config).inspect_err(|_| {
+            // Text that could not be read never gets to `commit::commit`, which keeps the rest.
+            if !args.message.is_empty() {
+                let _ = commit::remember(repo, &git_args, &args.message.join("\n\n"));
+            }
+        })?;
+        commit::commit(repo, &config, &message, git_args)?
     };
     warn(&done.warnings);
     println!("ok {} {}", done.hash, done.header);
     Ok(0)
 }
 
-fn message(args: &CommitArgs, config: &Config) -> Result<Message, Error> {
+fn message(repo: &Repo, args: &CommitArgs, config: &Config) -> Result<Message, Error> {
     if !args.message.is_empty() {
-        return Ok(Message::parse(&args.message.join("\n\n"))?);
+        return commit::read(repo, config, &args.message.join("\n\n"));
+    }
+    let parts = [
+        &args.kind,
+        &args.scope,
+        &args.subject,
+        &args.body,
+        &args.breaking,
+    ];
+    let says_nothing =
+        parts.iter().all(|p| p.is_none()) && args.closes.is_empty() && args.refs.is_empty();
+    let no_terminal = !io::stdin().is_terminal() || !io::stderr().is_terminal();
+    if args.amend && says_nothing && no_terminal {
+        let old = repo.output(&["log", "-1", "--format=%B"])?;
+        return commit::read(repo, config, &old);
     }
     let answers = match (&args.kind, &args.subject) {
-        (Some(_), Some(subject)) if subject.contains('\n') => {
-            let why = "--subject must be one line. Put the rest in --body";
-            return Err(Error::Other(why.into()));
-        }
         (Some(kind), Some(subject)) => prompt::Answers {
             kind: kind.clone(),
             scope: args.scope.clone(),
@@ -328,8 +367,9 @@ fn message(args: &CommitArgs, config: &Config) -> Result<Message, Error> {
             body: args.body.clone(),
             breaking: args.breaking.clone(),
             closes: args.closes.clone(),
+            refs: args.refs.clone(),
         },
-        _ if !io::stdin().is_terminal() || !io::stderr().is_terminal() => {
+        _ if no_terminal => {
             let why = "--type and --subject are required without a terminal";
             return Err(Error::Other(why.into()));
         }

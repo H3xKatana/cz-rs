@@ -677,6 +677,8 @@ fn r6_agent_hook_stays_small_on_long_commands() {
         "npm --prefix ",
         "tea actions secrets ",
         "glab mr x; ",
+        "cz -a; git push; cz pr; ",
+        "cz --amend ",
     ] {
         let command = part.repeat(5_000);
         let input = serde_json::json!({ "tool_input": { "command": command } }).to_string();

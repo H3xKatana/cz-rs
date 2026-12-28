@@ -51,6 +51,12 @@ pub enum Error {
     NothingStaged,
     /// Git or one of its hooks refused; holds what they printed.
     Refused(String),
+    /// The commit was refused and its attempt is kept. `with` holds the options that would
+    /// correct the message, empty when it is not at fault.
+    Retry {
+        why: String,
+        with: String,
+    },
     /// Nothing was published: a person has to approve it first. Says how.
     NeedsApproval(String),
     Other(String),
@@ -65,7 +71,9 @@ impl std::fmt::Display for Error {
             }
             Self::NothingStaged => f.write_str("nothing is staged. Run: git add <files>"),
             Self::Refused(text) => write!(f, "git refused the commit:\n{text}"),
-            Self::NeedsApproval(text) | Self::Other(text) => f.write_str(text),
+            Self::Retry { why: text, .. } | Self::NeedsApproval(text) | Self::Other(text) => {
+                f.write_str(text)
+            }
         }
     }
 }

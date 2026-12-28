@@ -10,13 +10,15 @@ A message has the form `type(scope): subject`. The scope is optional, and `!` be
 
 ### `header-length`
 
-Default: `block`. The first line is longer than `max_header`, 72 characters by default.
+Default: `block`. The first line is longer than `max_header`, 72 characters by default. The error shows the part that is too much.
 
-**Fix:** move the reason to `--body`.
+**Fix:** move the reason to `--body`, then run the `--retry` command from the error.
 
 ### `unknown-type`
 
-Default: `block`. The type is not in `[types]`. The error lists the accepted ones.
+Default: `block`. The type is not in `[types]`. The error lists the accepted ones. When the word looks like a scope, as in `ui: align the header`, it shows a corrected header. The type in it is a guess from the first word, so read it.
+
+`release` is not a type. A type says what kind of change this is, and a release commit is maintenance on a part of the project: `chore(release): v1.2.0`. If your project uses `release:`, add it to `[types]`.
 
 **Fix:** use a listed type, or add yours to `[types]`.
 

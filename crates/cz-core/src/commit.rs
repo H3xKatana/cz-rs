@@ -1,4 +1,4 @@
-use crate::{identity, message, scan, Config, Error, Finding, Level, Message, Repo};
+use crate::{identity, message, message::Flaw, scan, Config, Error, Finding, Level, Message, Repo};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
@@ -20,6 +20,22 @@ struct Attempt {
 
 fn attempt_path(repo: &Repo) -> Result<PathBuf, String> {
     repo.own_file("CZ_LAST_ATTEMPT")
+}
+
+/// Keeps an attempt before anything can refuse it, so a correction is all that has to be sent.
+/// Returns the commit it starts from.
+pub fn remember(repo: &Repo, git_args: &[String], text: &str) -> Result<String, Error> {
+    let prefix = repo.output(&["rev-parse", "--show-prefix"])?;
+    let attempt = Attempt {
+        dir: repo.root()?.join(prefix),
+        head: repo.head(),
+        args: git_args.into(),
+        text: text.into(),
+    };
+    let saved = attempt_path(repo)?;
+    let json = serde_json::to_string(&attempt).expect("strings serialise");
+    fs::write(&saved, json).map_err(|e| crate::git::at(&saved, e))?;
+    Ok(attempt.head)
 }
 
 /// Call when a new attempt starts, so a later retry can't pick up an older message.
@@ -66,11 +82,46 @@ pub(crate) fn sort_out(found: Vec<Finding>) -> Result<Vec<Finding>, Error> {
     }
 }
 
+/// Reads a whole message, the same way for `cz-rs commit -m` and the `commit-msg` hook.
+pub fn read(repo: &Repo, config: &Config, text: &str) -> Result<Message, Error> {
+    // A merge has its own wording; a continued pick or revert keeps the original message.
+    let states = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"].map(String::from);
+    if repo.sizes(&states)?.iter().any(Option::is_some) {
+        return Ok(Message::plain(text));
+    }
+    Message::read(text, config).map_err(refusal)
+}
+
+fn refusal(flaws: Vec<Flaw>) -> Error {
+    let blocking = |f: &Flaw| f.finding.level == Level::Block;
+    let mut with: Vec<String> = Vec::new();
+    let mut found = Vec::new();
+    for Flaw { finding, fix } in flaws.into_iter().filter(blocking) {
+        // One option can correct two flaws.
+        let name = fix.split(' ').next().unwrap_or_default();
+        if !with.iter().any(|w| w.starts_with(name)) {
+            with.push(fix);
+        }
+        found.push(finding);
+    }
+    Error::Retry {
+        why: Error::Rejected(found).to_string(),
+        with: with.join(" "),
+    }
+}
+
 /// Cleans a message and checks it. Returns the final message and its warnings.
 pub fn prepare(config: &Config, message: &Message) -> Result<(Message, Vec<Finding>), Error> {
     let mut message = message.clone();
     if config.strips_ai() {
-        message = Message::parse(&message::strip_ai(&message.render()))?;
+        let text = message::strip_ai(&message.render());
+        message = match message.plain {
+            true => Message::plain(&text),
+            false => Message::parse(&text)?,
+        };
+    }
+    if !message.plain {
+        message.body = message::wrap(&message.body);
     }
     let warnings = sort_out(message.check(config))?;
     Ok((message, warnings))
@@ -83,24 +134,24 @@ pub fn commit(
     git_args: Vec<String>,
 ) -> Result<Committed, Error> {
     ensure_ready(repo, &git_args)?;
-    let (message, mut warnings) = prepare(config, message)?;
-    warnings.extend(check(repo, config, &git_args)?);
+    let before = remember(repo, &git_args, &message.render())?;
+    let (message, mut warnings) = prepare(config, message).map_err(|e| match e {
+        Error::Rejected(_) => refusal(message.flaws(config)),
+        e => e,
+    })?;
+    warnings.extend(check(repo, config, &git_args).map_err(|e| match e {
+        Error::Rejected(_) => Error::Retry {
+            why: e.to_string(),
+            with: String::new(),
+        },
+        e => e,
+    })?);
     let amend = git_args.iter().any(|a| a == "--amend");
-    let prefix = repo.output(&["rev-parse", "--show-prefix"])?;
-    let attempt = Attempt {
-        dir: repo.root()?.join(prefix),
-        head: repo.head(),
-        args: git_args,
-        text: message.render(),
-    };
-    let saved = attempt_path(repo)?;
-    let json = serde_json::to_string(&attempt).expect("strings serialise");
-    fs::write(&saved, json).map_err(|e| crate::git::at(&saved, e))?;
-    repo.commit(&attempt.text, &attempt.args)?;
-    let _ = fs::remove_file(&saved);
+    repo.commit(&message.render(), &git_args)?;
+    forget_attempt(repo)?;
     let hash = repo.output(&["rev-parse", "--short", "HEAD"])?;
     // An amend within the same second can produce the same hash.
-    if attempt.head.starts_with(&hash) && !amend {
+    if before.starts_with(&hash) && !amend {
         return Err(Error::Other(
             "git reported success but made no commit".into(),
         ));
@@ -112,8 +163,44 @@ pub fn commit(
     })
 }
 
-/// Replays the last failed attempt with its own options.
-pub fn retry(repo: &Repo, config: &Config) -> Result<Committed, Error> {
+/// The parts of a refused message that a retry replaces.
+#[derive(Default, PartialEq)]
+pub struct Changes {
+    pub kind: Option<String>,
+    pub scope: Option<String>,
+    pub subject: Option<String>,
+    pub body: Option<String>,
+}
+
+impl Changes {
+    fn apply(&self, mut message: Message) -> Message {
+        if let Some(kind) = &self.kind {
+            message.kind = kind.clone();
+            message.plain = false;
+        }
+        if let Some(scope) = &self.scope {
+            message.scope = Some(scope.clone()).filter(|s| !s.is_empty());
+        }
+        if let Some(subject) = &self.subject {
+            message.subject = subject.trim().into();
+        }
+        if let Some(body) = &self.body {
+            let is_footer = |t: &&str| {
+                ["BREAKING CHANGE: ", "Closes ", "Refs "]
+                    .iter()
+                    .any(|f| t.starts_with(f))
+            };
+            let footer = message.body.rsplit("\n\n").next().filter(is_footer);
+            let parts = [Some(body.trim()), footer].into_iter().flatten();
+            let parts: Vec<_> = parts.filter(|p| !p.is_empty()).collect();
+            message.body = parts.join("\n\n");
+        }
+        message
+    }
+}
+
+/// Repeats the last failed attempt with its own options, and with these parts replaced.
+pub fn retry(repo: &Repo, config: &Config, changes: &Changes) -> Result<Committed, Error> {
     let attempt: Attempt = fs::read_to_string(attempt_path(repo)?)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
@@ -131,6 +218,20 @@ pub fn retry(repo: &Repo, config: &Config) -> Result<Committed, Error> {
         );
         return Err(Error::Other(why));
     }
-    let message = Message::parse(&attempt.text)?;
-    commit(&Repo::at(attempt.dir), config, &message, attempt.args)
+    let repo = Repo::at(attempt.dir);
+    let message = match read(&repo, config, &attempt.text) {
+        // With a type given, the text it was missing from is the rest of the message.
+        Err(_) if changes.kind.is_some() => Ok(Message::plain(&attempt.text)),
+        other => other,
+    };
+    let done = message.and_then(|m| commit(&repo, config, &changes.apply(m), attempt.args));
+    done.map_err(|e| match e {
+        Error::Retry { why, with } if *changes == Changes::default() && !with.is_empty() => {
+            let why = format!(
+                "no failed commit to repeat as it was, its message is refused too\nerror: {why}"
+            );
+            Error::Retry { why, with }
+        }
+        e => e,
+    })
 }

@@ -38,11 +38,12 @@ Commits what is staged. In a terminal it asks for whatever the options leave out
 | `--body` | Why it changed |
 | `--breaking` | What breaks for users. Adds `!` to the header and a `BREAKING CHANGE:` footer |
 | `--closes` | Issue that this closes. Repeatable. A number becomes `Closes #12`, other text such as `owner/repo#3` or a URL is kept |
+| `--refs` | Issue that this mentions and leaves open, as `Refs #12`. Repeatable, written like `--closes` |
 | `--message`, `-m` | The whole message. Repeat it for more paragraphs. Not together with the options above |
 | `--all`, `-a` | Stage every tracked change first |
-| `--amend` | Replace the last commit |
+| `--amend` | Replace the last commit. Without a terminal and without a message, it keeps the old message |
 | `--dry-run` | Check and print the message only. It does not scan files or check the author |
-| `--retry` | Repeat the last failed commit with its message and options. Not together with other options |
+| `--retry` | Repeat the last refused commit with its message and options. Only `--type`, `--scope`, `--subject` and `--body` go with it, and each replaces that part |
 | `-- <options>` | More options for `git commit`, for example `-- --signoff` |
 
 ```console
@@ -52,7 +53,27 @@ ok 4614f25 fix(calc): change subtraction to addition in add
 
 The checks run in this order: message, then content and author, then git with the repo's own hooks. Nothing is committed when one of them blocks.
 
-`--retry` works after git or a hook refused the commit. It refuses when `HEAD` has moved since, or when a newer attempt replaced the old one.
+The word `commit` can be left out before any of these options: `cz-rs --amend`, `cz-rs -am "fix: ..."`.
+
+### After a refusal
+
+`--retry` works after `cz-rs`, git or a hook refused the commit. Send only the part that was wrong. The refusal ends with the options to use, and a proposed type is a guess:
+
+```console
+$ cz-rs commit --type ui --subject "align the header" --body "It moved on small screens."
+error: unknown type "ui". Try: fix(ui): align the header (the type is a guess, use one of: build chore ci docs feat fix perf refactor revert style test)
+Send only the correction: cz-rs commit --retry --type fix --scope ui
+```
+
+A new `--body` keeps the `BREAKING CHANGE:`, `Closes` and `Refs` lines. `--retry` refuses when `HEAD` has moved since, or when a newer attempt replaced the old one.
+
+### Long lines in the body
+
+A line of prose over 100 characters is broken at 72. Shorter lines stay as you wrote them. So do code blocks, inline code, indented text, lists, tables, quotes, headings, trailers and URLs. This applies to `cz-rs commit`, not to plain `git commit`.
+
+### Messages that git words
+
+`-m` and the `commit-msg` hook accept the same messages. These need no type: `Merge branch ...` and the other forms git and GitHub write, `Merge <x> into <y>`, `Revert "..."`, `Reapply "..."`, `Squashed commit of the following:`, `fixup!`, `squash!` and `amend!`. While a merge, a cherry-pick or a revert is open, any wording passes. "Merge the two parsers" is an ordinary change and needs a type.
 
 ## `cz-rs check`
 
@@ -106,7 +127,7 @@ These are hidden from `--help`. `cz-rs setup` writes them into the hooks.
 | `cz-rs commit-msg <file>` | git | Removes AI credit lines from the message file, then checks it |
 | `cz-rs agent-hook` | agents | Reads one JSON event on stdin and decides about its shell command |
 
-`commit-msg` accepts messages that git wrote: merges, reverts, squashes and `fixup!`.
+`commit-msg` accepts [messages that git words](#messages-that-git-words).
 
 ### Connect another tool to `agent-hook`
 

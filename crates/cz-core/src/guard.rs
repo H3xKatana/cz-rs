@@ -640,16 +640,43 @@ fn shell_script(args: &[String]) -> Script<'_> {
     }
 }
 
+/// Options of `cz-rs commit` that also work without the word `commit`: `cz-rs --amend`.
+/// None of them is an option of git itself.
+pub fn is_commit_option(arg: &str) -> bool {
+    const LONG: &[&str] = &[
+        "--all",
+        "--amend",
+        "--body",
+        "--breaking",
+        "--closes",
+        "--dry-run",
+        "--message",
+        "--refs",
+        "--retry",
+        "--scope",
+        "--subject",
+        "--type",
+    ];
+    let name = arg.split('=').next().unwrap_or_default();
+    arg.starts_with("-a") || arg.starts_with("-m") || LONG.contains(&name)
+}
+
 fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
     let mut i = 0;
     let mut only_dir = true;
+    let mut named = true;
     while let Some(arg) = args.get(i).filter(|a| a.starts_with('-')) {
+        if ours && only_dir && is_commit_option(arg) {
+            named = false;
+            break;
+        }
         let valued = ["-C", "-c", "--git-dir", "--work-tree", "--namespace"];
         only_dir &= arg == "-C";
         i += if valued.contains(&arg.as_str()) { 2 } else { 1 };
     }
-    let sub = args.get(i)?.as_str();
-    let rest = &args[i + 1..];
+    let sub = if named { args.get(i)? } else { "commit" };
+    let given = &args[i + usize::from(named)..];
+    let rest = given;
     // With other global options, `cz` hands the whole command to git.
     let checked = ours && only_dir && sub == "commit";
     let split = rest.iter().position(|a| a == "--").unwrap_or(rest.len());
@@ -670,7 +697,7 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
         (has_hooks && has("--no-verify")) || (matches!(sub, "commit" | "am") && short('n'));
     match sub {
         "commit" if checked && skips_hooks => Some(KEEP_HOOKS.into()),
-        "commit" if checked => (!harmless(&args[i + 1..])).then_some(Stop::Commit),
+        "commit" if checked => (!harmless(given)).then_some(Stop::Commit),
         "approve" if ours => Some("Only the user can approve. Ask them to run it.".into()),
         "commit" => {
             // Finishing a merge or amending content writes no new message.
@@ -966,6 +993,34 @@ mod tests {
             "npm run publish-docs",
             "cargo test",
             "docker build .",
+        ] {
+            assert_eq!(review(c), None, "{c}");
+        }
+    }
+
+    #[test]
+    fn a_commit_without_its_name_is_read_like_one() {
+        for c in [
+            "cz-rs --amend -- --no-verify",
+            "cz -am 'fix: a b' -- -n",
+            "cz-rs -C . --type fix --subject x -- --no-verify",
+            "cz-rs --message=x -- --no-verify",
+        ] {
+            assert!(inspect(c).is_some(), "{c}");
+        }
+        for c in [
+            "cz-rs -a",
+            "cz-rs --amend",
+            "cz -C . -m 'fix: a b'",
+            "cz-rs --retry",
+        ] {
+            assert_eq!(review(c), Some(Stop::Commit), "{c}");
+        }
+        for c in [
+            "cz-rs --dry-run --type fix",
+            "cz-rs --version",
+            "cz-rs -c a=b log",
+            "git -a",
         ] {
             assert_eq!(review(c), None, "{c}");
         }

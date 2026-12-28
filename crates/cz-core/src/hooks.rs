@@ -1,10 +1,10 @@
 use crate::{
     approve,
-    commit::{check, prepare},
+    commit::{check, prepare, read},
     config,
     git::at,
     guard::{self, Stop},
-    message, Config, Error, Finding, Level, Message, Mode, Repo,
+    message, Config, Error, Finding, Level, Mode, Repo,
 };
 use std::{env, fs, path::Path};
 
@@ -90,24 +90,12 @@ pub fn commit_msg(repo: &Repo, config: &Config, file: &Path) -> Result<Vec<Findi
             raw = clean;
         }
     }
-    // A merge has its own wording; a continued pick or revert keeps the original message.
-    let states = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"].map(String::from);
-    if repo.sizes(&states)?.iter().any(Option::is_some) {
-        return Ok(Vec::new());
-    }
     let text = final_text(repo, &String::from_utf8_lossy(&raw));
-    let generated = [
-        "Merge ",
-        "Revert ",
-        "Squashed commit of the following:",
-        "fixup! ",
-        "squash! ",
-        "amend! ",
-    ];
-    if text.is_empty() || generated.iter().any(|p| text.starts_with(p)) {
+    if text.is_empty() {
         return Ok(Vec::new());
     }
-    prepare(config, &Message::parse(&text)?).map(|(_, warnings)| warnings)
+    let message = read(repo, config, &text).map_err(|e| Error::Other(e.to_string()))?;
+    prepare(config, &message).map(|(_, warnings)| warnings)
 }
 
 /// What git will keep after its own cleanup.

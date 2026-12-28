@@ -133,6 +133,11 @@ impl Config {
         self.strip_ai_trailers && self.mode != Mode::Strict
     }
 
+    pub(crate) fn type_names(&self) -> String {
+        let names: Vec<_> = self.types.keys().map(String::as_str).collect();
+        names.join(" ")
+    }
+
     pub(crate) fn effective(&self, level: Level) -> Level {
         match (level, self.mode) {
             (Level::Warn, Mode::Strict) => Level::Block,
