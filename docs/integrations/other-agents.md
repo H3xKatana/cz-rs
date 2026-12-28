@@ -21,10 +21,10 @@ The `commit-msg` and `pre-commit` hooks run for every commit in this repo, which
 Add a line to the file your agent reads, often `AGENTS.md`:
 
 ```text
-Commit with `cz-rs commit --type <type> --subject "<what changed>"`, not with `git commit`.
+Commit with `cz-rs commit --type <type> --subject "<what changed>"`, never with `git commit` or `--no-verify`.
 ```
 
-This is a request to the model. Nothing enforces it.
+This is a request to the model. Nothing enforces it. Claude Code, Codex, opencode and pi do not need the line, because their hook says the same when it is needed.
 
 ## A hook before shell commands
 
@@ -43,7 +43,7 @@ Have the hook run `cz-rs agent-hook` and send this JSON on stdin:
 
 The exit code is 0 in every case below. Read the output:
 
-- **No output:** let the command run.
+- **No output:** let the command run. `cz-rs` answers within 5 seconds, with `deny` if it could not finish.
 - **`permissionDecision` is `deny`:** block it and give `permissionDecisionReason` to the model. The reason names the command to use instead.
 - **`permissionDecision` is `ask`:** ask the user. It is sent only when `cz_dialog` is `true`. Otherwise the answer is `deny`, and the reason says that the user can run `cz-rs approve`.
 

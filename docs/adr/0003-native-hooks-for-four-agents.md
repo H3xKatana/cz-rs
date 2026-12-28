@@ -1,6 +1,6 @@
 # 0003. Support four agents through their own hooks
 
-- Status: accepted
+- Status: accepted, partly replaced by [0030](0030-agent-integrations.md)
 - Recorded: 2026-12-28, after the code was written
 
 ## Context

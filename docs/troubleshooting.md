@@ -31,7 +31,11 @@ The repo already has a git hook, for example from Husky. Setup never edits it. A
 
 ## `differs from the cz-rs version. Move it away and run setup again`
 
-The opencode or pi plugin was edited, or it comes from another version of `cz-rs`. If you did not edit it, delete it and run setup again.
+The opencode or pi plugin was edited, or it comes from a newer `cz-rs`. If you did not edit it, delete it and run setup again. Setup replaces an unedited plugin from version 0.1.0 without asking.
+
+## `Nothing ran: cz-rs took too long`
+
+The check did not finish in 5 seconds, so the command was refused. Usually `git` hangs, for example on a slow network drive. Run `git status` in the same folder to see it.
 
 ## `ok hooks active in this repo: git`, and no agent is named
 

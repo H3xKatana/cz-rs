@@ -18,6 +18,7 @@ Records 0001 to 0012 were written after the code, from the code, the specs and t
 | [0010](0010-no-built-in-model.md) | No built-in model and no API key |
 | [0011](0011-guardrail-not-security-boundary.md) | The guard prevents mistakes, it is not a security boundary |
 | [0012](0012-unknown-commands-go-to-git.md) | Hand every unknown command to git |
+| [0030](0030-agent-integrations.md) | Native hooks for Claude Code and Codex, TypeScript plugins for opencode and pi |
 | [0032](0032-remote-hosts.md) | Keep what is special about a remote host behind one trait |
 | [0036](0036-upgrades.md) | Upgrade from GitHub releases with `curl` and `tar`, automatically only on request |
 | [0037](0037-one-approval-for-a-listed-set.md) | One approval can cover a set of actions that is listed in full |
