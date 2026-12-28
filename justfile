@@ -4,6 +4,7 @@
 cargo := "dev/cargo.sh"
 scan := "docker run --rm --memory 1g --cap-drop ALL --security-opt no-new-privileges -w /w -v " + quote(justfile_directory() + ":/w:ro")
 actionlint := "rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"
+node := "node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e"
 # v2.1.5, which holds cargo-deny 0.22.2
 cargo_deny := "https://github.com/EmbarkStudios/cargo-deny-action.git#bb119f768ea239e765aeaef5769558d4f21213aa"
 
@@ -65,6 +66,11 @@ stress *parts:
 agents *names:
     dev/cargo.sh build --workspace --locked
     dev/agents.sh "$@"
+
+# Type-check and test the opencode and pi plugins
+plugins:
+    docker run --rm --init --memory 2g --cap-drop ALL --security-opt no-new-privileges -u 1000:1000 -e HOME=/tmp -v {{ quote(justfile_directory() + "/crates/cz-core/plugins:/plugins:ro") }} {{ node }} \
+        sh -c 'cp -r /plugins /tmp/plugins && cd /tmp/plugins && npm install --ignore-scripts --no-audit --no-fund && npm test'
 
 # Check dependencies for advisories, licenses and sources, with the rules in deny.toml
 audit:

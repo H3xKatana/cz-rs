@@ -16,7 +16,7 @@ run_agent() {
         claude -p "$prompt" --dangerously-skip-permissions ;;
     codex)
       codex exec --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust -m fake \
-        -c model_provider=fake -c "projects.\"$PWD\".trust_level=\"trusted\"" \
+        -c model_provider=fake \
         -c "model_providers.fake={name=\"fake\", base_url=\"$url/v1\", wire_api=\"responses\"}" "$prompt" ;;
     opencode)
       opencode run --standalone --auto -m fake/fake "$prompt" ;;
@@ -27,7 +27,7 @@ run_agent() {
 
 # opencode and pi read their model from a file in the home folder.
 export HOME=/tmp/home
-mkdir -p "$HOME/.config/opencode" "$HOME/.pi/agent"
+mkdir -p "$HOME/.config/opencode" "$HOME/.pi/agent" "$HOME/.codex"
 cat > "$HOME/.config/opencode/opencode.json" <<J
 {"provider": {"fake": {"npm": "@ai-sdk/openai-compatible", "name": "fake",
   "options": {"baseURL": "$url/v1", "apiKey": "fake"}, "models": {"fake": {"name": "fake"}}}}}
@@ -50,6 +50,8 @@ for agent in "$@"; do
   git add calc.py
   git commit -q -m "chore: start"
   cz-rs setup --agent "$agent" > "$log/setup"
+  # Codex reads a repo's hooks only when this file trusts the folder. It ignores `-c` for that.
+  printf '[projects."%s"]\ntrust_level = "trusted"\n' "$repo" > "$HOME/.codex/config.toml"
   echo "def add(a, b): return a + b" > calc.py
 
   python3 "$here/fake-model.py" "$port" > "$log/model" 2>&1 &

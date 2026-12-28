@@ -16,9 +16,27 @@ fn hook_text(call: &str) -> String {
     format!("#!/bin/sh\n# installed by cz-rs\nexec {call}\n")
 }
 const AGENT_COMMAND: &str = "cz-rs agent-hook";
+/// Codex runs the user's hook and the repo's hook for one command, so they need different names.
+pub(crate) const GLOBAL_COMMAND: &str = "cz-rs agent-hook --global";
+
+/// The plugins, then what version 0.1.0 installed.
+const OPENCODE: [&str; 2] = [
+    include_str!("../plugins/opencode.ts"),
+    include_str!("../plugins/opencode-0.1.0.js"),
+];
+const PI: [&str; 2] = [
+    include_str!("../plugins/pi.ts"),
+    include_str!("../plugins/pi-0.1.0.ts"),
+];
+
+/// One file to install: the shared part, then the plugin without its import of that part.
+fn plugin(source: &str) -> String {
+    let own = source.split_once('\n').map_or("", |(_, own)| own);
+    format!("{}{own}", include_str!("../plugins/core.ts"))
+}
 
 /// A file to write, or to delete when the content is `None`.
-type Change = Option<(PathBuf, Option<String>)>;
+pub(crate) type Change = Option<(PathBuf, Option<String>)>;
 
 #[derive(Debug, Default)]
 pub struct Report {
@@ -58,17 +76,17 @@ impl Agent {
     }
 
     /// Our plugin file, or the settings file our entry goes in.
-    fn file(self, root: &Path) -> PathBuf {
+    pub(crate) fn file(self, root: &Path) -> PathBuf {
         root.join(match self {
             Self::Claude => ".claude/settings.json",
             Self::Codex => ".codex/hooks.json",
-            Self::Opencode => ".opencode/plugins/cz-rs.js",
+            Self::Opencode => ".opencode/plugins/cz-rs.ts",
             Self::Pi => ".pi/extensions/cz-rs.ts",
         })
     }
 
     /// The same file in the user's own configuration, which applies to every repo.
-    fn user_file(self) -> Option<PathBuf> {
+    pub(crate) fn user_file(self) -> Option<PathBuf> {
         let dir = |key: &str| {
             env::var_os(key)
                 .filter(|v| !v.is_empty())
@@ -86,20 +104,53 @@ impl Agent {
             }
             Self::Opencode => {
                 let own = dir("XDG_CONFIG_HOME").unwrap_or(home.join(".config"));
-                own.join("opencode/plugins/cz-rs.js")
+                own.join("opencode/plugins/cz-rs.ts")
             }
-            Self::Pi => home.join(".pi/agent/extensions/cz-rs.ts"),
+            Self::Pi => {
+                let own = dir("PI_CODING_AGENT_DIR").unwrap_or(home.join(".pi/agent"));
+                own.join("extensions/cz-rs.ts")
+            }
         })
     }
 
-    /// `saved` is where the settings from before setup are kept.
-    fn plan(self, path: &Path, saved: &Path, undo: bool) -> Result<Change, String> {
-        let old_pi = include_str!("../plugins/pi-0.1.0.ts");
-        match self {
-            Self::Claude | Self::Codex => plan_settings(path, saved, undo),
-            Self::Opencode => plan_plugin(path, &[include_str!("../plugins/opencode.js")], undo),
-            Self::Pi => plan_plugin(path, &[include_str!("../plugins/pi.ts"), old_pi], undo),
+    /// The changes that install or remove our part of `path`. `source` says whose file it is,
+    /// `saved` where the settings from before setup are kept.
+    pub(crate) fn plan(
+        self,
+        path: &Path,
+        source: Source,
+        saved: &Path,
+        undo: bool,
+    ) -> Result<Vec<(PathBuf, Option<String>)>, String> {
+        let change = match self {
+            Self::Claude => plan_settings(path, saved, AGENT_COMMAND, "Bash|PowerShell", undo)?,
+            Self::Codex if source == Source::User => {
+                plan_settings(path, saved, GLOBAL_COMMAND, "Bash", undo)?
+            }
+            Self::Codex => plan_settings(path, saved, AGENT_COMMAND, "Bash", undo)?,
+            Self::Opencode => plan_plugin(path, &[&plugin(OPENCODE[0])], undo)?,
+            Self::Pi => plan_plugin(path, &[&plugin(PI[0]), PI[1]], undo)?,
+        };
+        let mut changes = Vec::from_iter(change);
+        if self == Self::Opencode {
+            // Version 0.1.0 installed JavaScript. With both files opencode loads only one.
+            let old = path.with_extension("js");
+            changes.extend(plan_plugin(&old, &[OPENCODE[1]], true)?);
+            if changes.iter().all(|(p, _)| *p != old) && old.exists() && !undo {
+                return Err(at(&old, DIFFERS));
+            }
         }
+        Ok(changes)
+    }
+
+    /// Our plugin files that `undo` left, because they were edited.
+    pub(crate) fn left(self, path: &Path) -> Vec<PathBuf> {
+        let files = match self {
+            Self::Claude | Self::Codex => vec![],
+            Self::Opencode => vec![path.into(), path.with_extension("js")],
+            Self::Pi => vec![path.into()],
+        };
+        files.into_iter().filter(|p| p.exists()).collect()
     }
 
     /// The settings file that gets our entry.
@@ -110,11 +161,12 @@ impl Agent {
     /// Where a current hook is installed, if anywhere. Changes nothing.
     pub(crate) fn installed(self, root: &Path) -> Result<Option<Source>, String> {
         let none = Path::new("");
-        if self.plan(&self.file(root), none, false)?.is_none() {
+        let plan = |path: &Path, source| self.plan(path, source, none, false);
+        if plan(&self.file(root), Source::Repo)?.is_empty() {
             return Ok(Some(Source::Repo));
         }
-        let user = self.user_file().map(|path| self.plan(&path, none, false));
-        Ok(matches!(user, Some(Ok(None))).then_some(Source::User))
+        let user = self.user_file().map(|path| plan(&path, Source::User));
+        Ok(matches!(user, Some(Ok(changes)) if changes.is_empty()).then_some(Source::User))
     }
 }
 
@@ -144,17 +196,19 @@ pub fn run(repo: &Repo, agents: &[Agent], undo: bool) -> Result<Report, Error> {
     let root = repo.root()?;
     let (mut plans, mut settings) = (Vec::new(), Vec::new());
     for agent in agents {
+        let path = agent.file(&root);
         let saved = repo.git_path(&format!("CZ_SETTINGS_{}", agent.name()))?;
-        let change = agent.plan(&agent.file(&root), &saved, undo)?;
-        if undo || change.is_some() {
+        let changes = agent.plan(&path, Source::Repo, &saved, undo)?;
+        // Upgrading our entry keeps the copy from before the first setup.
+        if undo || (!changes.is_empty() && !is_ours(&path)) {
             settings.extend(agent.settings(&root).map(|path| (path, saved)));
         }
-        plans.push(change);
+        plans.extend(changes);
     }
     let mut report = Report::default();
     for (name, call) in GIT_HOOKS {
         let (hook, by_hand) = plan_git_hook(repo, name, call, undo)?;
-        plans.push(hook);
+        plans.extend(hook);
         let line = format!("{call} || exit 1");
         report.by_hand.extend(by_hand.map(|path| (path, line)));
     }
@@ -165,7 +219,7 @@ pub fn run(repo: &Repo, agents: &[Agent], undo: bool) -> Result<Report, Error> {
             fs::copy(&path, &saved).map_err(|e| at(&saved, e))?;
         }
     }
-    for (path, content) in plans.into_iter().flatten() {
+    for (path, content) in plans {
         write(&path, content.as_deref()).map_err(|e| at(&path, e))?;
         match content {
             Some(_) => report.wrote.push(path),
@@ -174,10 +228,8 @@ pub fn run(repo: &Repo, agents: &[Agent], undo: bool) -> Result<Report, Error> {
     }
     if undo {
         for agent in agents {
-            let path = agent.file(&root);
-            if matches!(agent, Agent::Opencode | Agent::Pi) && path.exists() {
-                report.kept.push((path, "it was edited"));
-            }
+            let left = agent.left(&agent.file(&root)).into_iter();
+            report.kept.extend(left.map(|path| (path, "it was edited")));
         }
         for (name, call) in GIT_HOOKS
             .iter()
@@ -203,6 +255,8 @@ fn is_linked(repo: &Repo) -> Result<bool, String> {
     Ok(common_dir(repo)? != Path::new(&own))
 }
 
+const DIFFERS: &str = "differs from the cz-rs version. Move it away and run setup again";
+
 /// A file that is entirely ours. `texts` holds this version, then what earlier ones installed.
 /// An edited copy is never overwritten or removed.
 fn plan_plugin(path: &Path, texts: &[&str], undo: bool) -> Result<Change, String> {
@@ -215,10 +269,7 @@ fn plan_plugin(path: &Path, texts: &[&str], undo: bool) -> Result<Change, String
         Some(c) if undo => Ok(is_ours(&c).then(|| (path.into(), None))),
         Some(c) if c == text => Ok(None),
         Some(c) if is_ours(&c) => Ok(Some((path.into(), Some(text)))),
-        Some(_) => Err(at(
-            path,
-            "differs from the cz-rs version. Move it away and run setup again",
-        )),
+        Some(_) => Err(at(path, DIFFERS)),
         None => Ok((!undo).then(|| (path.into(), Some(text)))),
     }
 }
@@ -249,7 +300,7 @@ pub(crate) fn find(program: &str) -> Option<PathBuf> {
     files.find(|f| f.is_file())
 }
 
-fn on_path(program: &str) -> bool {
+pub(crate) fn on_path(program: &str) -> bool {
     find(program).is_some()
 }
 
@@ -302,20 +353,32 @@ pub(crate) fn plan_git_hook(
     Ok((Some((own, Some(hook_text(call)))), None))
 }
 
-fn plan_settings(path: &Path, saved: &Path, undo: bool) -> Result<Change, String> {
+fn plan_settings(
+    path: &Path,
+    saved: &Path,
+    command: &str,
+    tools: &str,
+    undo: bool,
+) -> Result<Change, String> {
     let current = read(path)?;
     if let (true, Some(before)) = (undo, read(saved)?) {
         // Unchanged since setup, so the exact text from before can come back.
-        let installed = edit_settings(path, Some(before.clone()), false)?;
+        let installed = edit_settings(path, Some(before.clone()), command, tools, false)?;
         if installed.is_some_and(|(_, text)| text == current) {
             return Ok(Some((path.into(), Some(before))));
         }
     }
-    edit_settings(path, current, undo)
+    edit_settings(path, current, command, tools, undo)
 }
 
 /// Claude Code and Codex share this format.
-fn edit_settings(path: &Path, current: Option<String>, undo: bool) -> Result<Change, String> {
+fn edit_settings(
+    path: &Path,
+    current: Option<String>,
+    command: &str,
+    tools: &str,
+    undo: bool,
+) -> Result<Change, String> {
     let bad = |why: &str| format!("{}: {why}, left unchanged", path.display());
     let mut settings: Value = match &current {
         Some(text) => serde_json::from_str(text).map_err(|e| bad(&e.to_string()))?,
@@ -334,13 +397,20 @@ fn edit_settings(path: &Path, current: Option<String>, undo: bool) -> Result<Cha
         .or_insert_with(|| json!([]))
         .as_array_mut()
         .ok_or_else(|| bad("PreToolUse is not a list"))?;
-    let is_ours = |h: &Value| h["command"] == AGENT_COMMAND;
+    let is_ours = |h: &Value| h["command"] == command;
     let installed = groups.iter().any(|g| {
         g["hooks"]
             .as_array()
             .is_some_and(|hs| hs.iter().any(is_ours))
     });
-    if undo != installed {
+    // Version 0.1.0 did not know the PowerShell tool of Claude Code.
+    let outdated = |g: &Value| {
+        let hooks = g["hooks"].as_array();
+        let ours = hooks.is_some_and(|hs| !hs.is_empty() && hs.iter().all(is_ours));
+        ours && g["matcher"] == "Bash" && tools != "Bash"
+    };
+    let old = groups.iter().position(outdated).filter(|_| !undo);
+    if undo != installed && old.is_none() {
         return Ok(None);
     }
     if undo {
@@ -358,10 +428,12 @@ fn edit_settings(path: &Path, current: Option<String>, undo: bool) -> Result<Cha
         if hooks.is_empty() {
             object.shift_remove("hooks");
         }
+    } else if let Some(old) = old {
+        groups[old]["matcher"] = tools.into();
     } else {
         groups.push(json!({
-            "matcher": "Bash",
-            "hooks": [{"type": "command", "command": AGENT_COMMAND}],
+            "matcher": tools,
+            "hooks": [{"type": "command", "command": command}],
         }));
     }
     let empty = settings.as_object().is_some_and(|o| o.is_empty());
@@ -384,10 +456,22 @@ fn pretty(value: &Value, like: &str) -> String {
     value
         .serialize(&mut serializer)
         .expect("JSON values serialise");
-    String::from_utf8(out).expect("JSON is UTF-8") + "\n"
+    let end = if like.is_empty() || like.ends_with('\n') {
+        "\n"
+    } else {
+        ""
+    };
+    String::from_utf8(out).expect("JSON is UTF-8") + end
 }
 
-fn read(path: &Path) -> Result<Option<String>, String> {
+/// Whether `path` holds something `cz-rs` installed.
+pub(crate) fn is_ours(path: &Path) -> bool {
+    let marks = ["cz-rs agent-hook", "installed by cz-rs"];
+    let text = read(path).ok().flatten();
+    text.is_some_and(|text| marks.iter().any(|m| text.contains(m)))
+}
+
+pub(crate) fn read(path: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -395,7 +479,7 @@ fn read(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
-fn write(path: &Path, content: Option<&str>) -> std::io::Result<()> {
+pub(crate) fn write(path: &Path, content: Option<&str>) -> std::io::Result<()> {
     let Some(content) = content else {
         return fs::remove_file(path);
     };

@@ -45,7 +45,7 @@ Scan and guard changes also add near misses to `s2_lets_*`, `s3_lets_*` or `allo
 - Findings name the place and kind, never the value. Build fake secrets with `fake` or `token` in tests, or the scanner blocks your commit.
 - Diffs are streamed, never held whole.
 - `--retry` replays the message and `git_args` only, and `--type`, `--scope`, `--subject` or `--body` replace that part. A new `commit` option also goes in `is_commit_option` (`guard.rs`), or `cz-rs --<option> -- --no-verify` passes the guard. Options for git go in `git_args`, before the user's own; options that build the message go in `Answers` (`prompt.rs`) and `conflicts_with_all`.
-- `setup` plans everything before writing and never edits a hook it did not write. It refuses installed plugins that differ from `plugins/`, so editing one breaks setup for current users.
+- `setup` plans everything before writing and never edits a hook it did not write. It refuses installed plugins that differ from `plugins/`. Before you edit one that was released, keep its old text as `plugins/<agent>-<version>` and list it in `setup.rs`, or current users cannot upgrade. Then run `just plugins` and `just agents`.
 - Success is one `ok` line. Denials stay under 200 bytes, chain prefix included. Errors say what to run next.
 
 ## Done when

@@ -545,7 +545,7 @@ fn r13_every_agent_gets_a_hook_and_undo_removes_all() {
     let files = [
         ".claude/settings.json",
         ".codex/hooks.json",
-        ".opencode/plugins/cz-rs.js",
+        ".opencode/plugins/cz-rs.ts",
         ".pi/extensions/cz-rs.ts",
     ];
     let all = ["claude", "codex", "opencode", "pi"]

@@ -57,6 +57,20 @@ jobs:
           rustup toolchain install "$version" --profile minimal
           cargo "+$version" check --workspace --locked
 
+  # The TypeScript that `setup` installs for opencode and pi, against their published types.
+  plugins:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
+        with:
+          tool: just@1.60.0
+          fallback: none
+      - run: just plugins
+
   scripts:
     runs-on: ubuntu-latest
     timeout-minutes: 5

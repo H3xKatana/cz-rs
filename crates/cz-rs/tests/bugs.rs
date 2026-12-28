@@ -517,7 +517,7 @@ fn r9_an_install_from_0_1_0_is_upgraded_or_removed() {
 #[test]
 fn r9_a_plugin_checked_out_with_windows_line_ends_is_still_ours() {
     let r = Repo::started();
-    let plugin = ".opencode/plugins/cz-rs.js";
+    let plugin = ".opencode/plugins/cz-rs.ts";
     r.ok(&["setup", "--agent", "opencode"]);
     r.write(plugin, &r.read(plugin).replace('\n', "\r\n"));
     r.ok(&["setup", "--agent", "opencode"]);
