@@ -27,7 +27,7 @@ Files are in `crates/cz-core/src`, with their unit tests. "CLI" is `crates/cz-rs
 | Scan: other kinds | `personal`, `risky_file`, `junk_file` in `scan.rs` | `s3_*`, `s4_*` |
 | Rule with its own level | also `Rules` and `DEFAULTS` in `config.rs`, README rules | `r8_*` |
 | Guard: git command | `inspect_git` in `guard.rs`, README list | `denies_destructive_*`, `r4_r6_*` |
-| Guard: other program | `inspect_program`, `inspect_gh`; wrappers in `unwrap` | `a1_*`, `follows_wrappers_*` |
+| Guard: other program | `inspect_program`; `gh`, `glab`, `tea` in `HOST_PROGRAMS`; wrappers in `unwrap` | `a1_*`, `follows_wrappers_*` |
 | `commit` option | `CommitArgs` in CLI, and `--retry` below | `retry_*` |
 | New command | `Cmd`, `start` in CLI; logic in `cz-core` | new |
 | Agent integration | `Agent` in `setup.rs`, `plugins/`, CLI `--agent` help, README table | `r13_*` |

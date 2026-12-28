@@ -375,7 +375,11 @@ fn inspect_one(command: &Simple, piped: Option<&str>, depth: usize) -> Option<St
 
 fn inspect_program(words: &[String], heredoc: Option<&str>, depth: usize) -> Option<Stop> {
     let args = &words[1..];
-    match program(&words[0]) {
+    let name = program(&words[0]);
+    if let Some(program) = HOST_PROGRAMS.iter().find(|p| p.name == name) {
+        return inspect_host(program, args);
+    }
+    match name {
         "eval" => inspect_at(&args.join(" "), depth + 1),
         "bash" | "sh" | "zsh" | "dash" | "ksh" => match shell_script(args) {
             Script::Text(text) => inspect_at(text, depth + 1),
@@ -384,7 +388,6 @@ fn inspect_program(words: &[String], heredoc: Option<&str>, depth: usize) -> Opt
         },
         "git" => inspect_git(args, false, depth),
         "cz" | "cz-rs" => inspect_git(args, true, depth),
-        "gh" => inspect_gh(args),
         "npm" | "pnpm" | "yarn" | "bun" | "cargo" | "poetry" | "uv" if publishes(args) => {
             Some(Stop::Ask("publishes a package"))
         }
@@ -413,66 +416,155 @@ fn publishes(args: &[String]) -> bool {
     false
 }
 
-/// Finds `gh` commands that change something other people see.
-fn inspect_gh(args: &[String]) -> Option<Stop> {
+/// How the guard answers a publishing command.
+enum Answer {
+    /// Says what the command does.
+    Ask(&'static str),
+    /// Says what to run instead.
+    Deny(&'static str),
+}
+use Answer::{Ask, Deny};
+
+/// The command line program of a host, and its commands that change something others see.
+struct HostProgram {
+    name: &'static str,
+    /// Options whose value is the next word.
+    valued: &'static [&'static str],
+    /// First words of a command, with `|` between equal ones. The first match counts.
+    commands: &'static [(&'static str, Answer)],
+    /// What a request through its `api` command does, unless it only reads.
+    api: &'static str,
+}
+
+const CLOSES: Answer = Ask("closes or moves it for everyone");
+const POSTS: Answer = Ask("posts publicly under your name");
+const RELEASE: Answer = Ask("changes a public release");
+const REPOSITORY: Answer = Ask("changes a repository");
+const SETTINGS: Answer = Ask("changes repository settings");
+const WORKFLOW: Answer = Ask("starts or changes a workflow");
+
+#[rustfmt::skip]
+const HOST_PROGRAMS: &[HostProgram] = &[
+    HostProgram {
+        name: "gh",
+        valued: &["-R", "--repo", "--hostname"],
+        commands: &[
+            ("pr merge", Ask("merges a pull request")),
+            ("pr|issue close|delete|lock|transfer", CLOSES),
+            ("pr create|new", Deny(PR)),
+            ("issue create|new", Deny(ISSUE)),
+            ("pr|issue comment|edit|review|reopen|ready", POSTS),
+            ("pr revert|update-branch", Ask("changes a pull request")),
+            ("release create|new|edit|delete|upload|delete-asset", RELEASE),
+            ("repo create|new|delete|edit|rename|archive|fork", REPOSITORY),
+            ("gist create|new|edit|delete", Ask("changes a gist")),
+            ("secret|variable set|delete|remove", SETTINGS),
+            ("workflow run|enable|disable", WORKFLOW),
+        ],
+        api: "changes something through the GitHub API",
+    },
+    // https://docs.gitlab.com/cli/
+    HostProgram {
+        name: "glab",
+        valued: &["-R", "--repo", "--hostname"],
+        commands: &[
+            ("mr merge|accept", Ask("merges a merge request")),
+            ("mr|issue|incident close|delete", CLOSES),
+            ("mr|issue|incident create|new|note|comment|update|reopen|approve|revoke|rebase", POSTS),
+            ("release create|delete|upload", RELEASE),
+            ("repo|project create|delete|fork|transfer|archive|update|mirror|publish", REPOSITORY),
+            ("repo|project members add|remove", REPOSITORY),
+            ("snippet create|new", Ask("changes a snippet")),
+            ("variable|var set|new|create|update|delete|import", SETTINGS),
+            ("ci|pipe|pipeline run|create|run-trig|trigger|retry|cancel|delete", WORKFLOW),
+        ],
+        api: "changes something through the GitLab API",
+    },
+    // https://gitea.com/gitea/tea/src/branch/main/docs/CLI.md
+    HostProgram {
+        name: "tea",
+        valued: &["-r", "--repo", "-R", "--remote", "-l", "--login", "-o", "--output"],
+        commands: &[
+            ("pulls|pull|pr merge|m", Ask("merges a pull request")),
+            ("pulls|pull|pr|issues|issue|i close", CLOSES),
+            ("pulls|pull|pr|issues|issue|i create|c|edit|e|reopen|open", POSTS),
+            ("pulls|pull|pr review|approve|lgtm|a|reject|reply|resolve|unresolve", POSTS),
+            ("comments|comment|c add|a|edit|e|delete|rm", POSTS),
+            ("releases|release|r create|c|edit|e|delete|rm", RELEASE),
+            ("releases|release|r assets|asset|a create|c|delete|rm", RELEASE),
+            ("repos|repo create|c|create-from-template|ct|fork|f|migrate|m|edit|e|delete|rm", REPOSITORY),
+            ("branches|branch|b protect|P|unprotect|U|rename|rn", SETTINGS),
+            ("webhooks|webhook|hooks|hook create|c|edit|update|u|delete|rm", SETTINGS),
+            ("actions|action secrets|secret create|add|set|delete|remove|rm", SETTINGS),
+            ("actions|action variables|variable|vars|var set|create|update|delete|remove|rm", SETTINGS),
+            ("actions|action workflows|workflow dispatch|trigger|run|enable|disable", WORKFLOW),
+            ("actions|action runs|run delete|remove|rm|cancel", WORKFLOW),
+            ("wiki create|c|edit|e|delete|rm", REPOSITORY),
+        ],
+        api: "changes something through the Gitea API",
+    },
+];
+
+fn inspect_host(program: &HostProgram, args: &[String]) -> Option<Stop> {
     let mut words = Vec::new();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
-        if arg == "-R" || arg == "--repo" || arg == "--hostname" {
+        if program.valued.contains(&arg.as_str()) {
             rest.next();
         } else if !arg.starts_with('-') {
             words.push(arg.as_str());
         }
     }
-    let has = |long: &str| args.iter().any(|a| a == long);
-    if has("--help") || has("-h") || has("--dry-run") {
+    let harmless = ["--help", "-h", "--dry-run"];
+    if args.iter().any(|a| harmless.contains(&a.as_str())) {
         return None;
     }
-    let what = match (*words.first()?, words.get(1).copied().unwrap_or_default()) {
-        ("pr", "merge") => "merges a pull request",
-        ("pr" | "issue", "close" | "delete" | "lock" | "transfer") => {
-            "closes or moves it for everyone"
-        }
-        ("pr", "create" | "new") => return Some(PR.into()),
-        ("issue", "create" | "new") => return Some(ISSUE.into()),
-        ("pr" | "issue", "comment" | "edit" | "review" | "reopen" | "ready") => {
-            "posts publicly under your name"
-        }
-        ("pr", "revert" | "update-branch") => "changes a pull request",
-        ("release", "create" | "new" | "edit" | "delete" | "upload" | "delete-asset") => {
-            "changes a public release"
-        }
-        ("repo", "create" | "new" | "delete" | "edit" | "rename" | "archive" | "fork") => {
-            "changes a repository"
-        }
-        ("gist", "create" | "new" | "edit" | "delete") => "changes a gist",
-        ("secret" | "variable", "set" | "delete" | "remove") => "changes repository settings",
-        ("workflow", "run" | "enable" | "disable") => "starts or changes a workflow",
-        ("api", _) => {
-            let method = args
-                .iter()
-                .enumerate()
-                .find_map(|(at, a)| match a.as_str() {
-                    "-X" | "--method" => args.get(at + 1).map(String::as_str),
-                    _ => a.strip_prefix("--method=").or_else(|| a.strip_prefix("-X")),
-                });
-            let sends = ["-f", "-F", "--field", "--raw-field", "--input"];
-            // The value can be attached: `-ftitle=x`, `--field=title=x`.
-            let sends = args.iter().any(|a| sends.iter().any(|s| a.starts_with(s)));
-            let query =
-                words.get(1) == Some(&"graphql") && !args.iter().any(|a| a.contains("mutation"));
-            let reads = match method {
-                Some(m) => m.eq_ignore_ascii_case("get") || query,
-                None => !sends || query,
-            };
-            if reads {
-                return None;
-            }
-            "changes something through the GitHub API"
-        }
-        _ => return None,
+    if *words.first()? == "api" {
+        return api_writes(args, &words).then_some(Stop::Ask(program.api));
+    }
+    let matches = |command: &str| {
+        let mut parts = command.split(' ').enumerate();
+        parts.all(|(at, part)| {
+            words
+                .get(at)
+                .is_some_and(|w| part.split('|').any(|p| p == *w))
+        })
     };
-    Some(Stop::Ask(what))
+    let (_, answer) = program.commands.iter().find(|(c, _)| matches(c))?;
+    Some(match answer {
+        Ask(what) => Stop::Ask(what),
+        Deny(instead) => (*instead).into(),
+    })
+}
+
+/// Whether `gh api`, or the same command of another program, sends something.
+fn api_writes(args: &[String], words: &[&str]) -> bool {
+    let method = args
+        .iter()
+        .enumerate()
+        .find_map(|(at, a)| match a.as_str() {
+            "-X" | "--method" => args.get(at + 1).map(String::as_str),
+            _ => a.strip_prefix("--method=").or_else(|| a.strip_prefix("-X")),
+        });
+    // `--form` is from glab; `-d`, `--data` and `--Field` are from tea. The value can be attached:
+    // `-ftitle=x`, `--field=title=x`.
+    let sends = [
+        "-f",
+        "-F",
+        "--field",
+        "--raw-field",
+        "--input",
+        "--form",
+        "-d",
+        "--data",
+        "--Field",
+    ];
+    let sends = args.iter().any(|a| sends.iter().any(|s| a.starts_with(s)));
+    let query = words.get(1) == Some(&"graphql") && !args.iter().any(|a| a.contains("mutation"));
+    match method {
+        Some(m) => !m.eq_ignore_ascii_case("get") && !query,
+        None => sends && !query,
+    }
 }
 
 /// Whether a short option is set, alone or in a cluster such as `-an`.
@@ -892,6 +984,46 @@ mod tests {
             "cz-rs pr --why x --tested y",
             "cz-rs ship",
             "cz-rs watch",
+        ] {
+            assert_eq!(review(c), None, "{c}");
+        }
+    }
+
+    #[test]
+    fn a1_publishing_on_other_hosts_needs_a_person() {
+        for c in [
+            "glab mr create --fill",
+            "glab -R a/b/c mr merge 3",
+            "cd x && glab mr note 3 -m hi",
+            "glab issue new --title x",
+            "glab repo members add --username x",
+            "glab ci run",
+            "glab api projects/1/issues --form title=x",
+            "tea pr create --title x",
+            "tea pr -r a/b merge 3",
+            "tea pulls lgtm 3",
+            "tea actions secrets set A",
+            "tea branch protect main",
+            "tea api repos/a/b/issues -d '{}'",
+            "tea api -X DELETE repos/a/b",
+            "tea api repos/a/b/issues -d{}",
+            "glab api projects/1/issues -ftitle=x",
+        ] {
+            assert!(matches!(review(c), Some(Stop::Ask(_))), "{c}");
+        }
+        for c in [
+            "glab mr list --search create",
+            "glab mr view 3 --comments",
+            "glab mr create --help",
+            "glab ci status",
+            "glab api projects/1/issues",
+            "glab repo members list",
+            "tea pr 3",
+            "tea pr checkout 3",
+            "tea actions runs logs 3",
+            "tea api repos/a/b",
+            "tea",
+            "echo glab mr merge",
         ] {
             assert_eq!(review(c), None, "{c}");
         }
