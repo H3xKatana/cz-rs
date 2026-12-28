@@ -4,10 +4,12 @@ mod flow;
 mod github;
 mod prompt;
 mod protect;
+mod stats;
 mod upgrade;
 
 use clap::{Args, Parser, Subcommand};
 use cz_core::jobs::{self, Hook, Scope, State};
+use cz_core::metrics::{self, Approval, Command, Count, Rule};
 use cz_core::scan::Source;
 use cz_core::setup::Agent;
 use cz_core::{
@@ -22,7 +24,7 @@ use std::{
     io::{self, IsTerminal, Read, Write},
     iter,
     path::PathBuf,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Parser)]
@@ -124,6 +126,8 @@ enum Cmd {
     },
     /// Install the newest release of cz-rs itself
     Upgrade(upgrade::UpgradeArgs),
+    /// Show how often the rules helped or got in the way, counted on this machine
+    Stats(stats::StatsArgs),
     /// Show who owns the changed files, from CODEOWNERS
     Owners {
         /// Changes since this commit, or a range such as main..HEAD [default: this branch]
@@ -272,6 +276,7 @@ pub fn run() -> i32 {
         Ok(code) => code,
         Err(e) => {
             eprintln!("error: {e}");
+            metrics::refused(&e);
             match &e {
                 Error::Retry { with, .. } if !with.is_empty() => {
                     eprintln!("Send only the correction: cz-rs commit --retry {with}");
@@ -290,6 +295,7 @@ pub fn run() -> i32 {
 }
 
 fn start() -> Result<i32, Error> {
+    let started = Instant::now();
     let mut args: Vec<OsString> = env::args_os().skip(1).collect();
     let mut dir = PathBuf::from(".");
     while args.len() >= 2 && args[0] == "-C" {
@@ -302,6 +308,7 @@ fn start() -> Result<i32, Error> {
         if guard::is_commit_option(&first) {
             args.insert(0, "commit".into());
         } else if first.starts_with('-') && !ours.contains(&first.as_str()) {
+            metrics::command(Command::Git);
             return Ok(repo.passthrough(&args)?);
         }
     }
@@ -317,17 +324,31 @@ fn start() -> Result<i32, Error> {
                 | Cmd::Upgrade(_)
         )
     );
-    let code = perform(repo.clone(), command)?;
+    if let Some(command) = counted(command.as_ref()) {
+        metrics::command(command);
+    }
+    // The hooks of a plain `git commit`. Inside `cz-rs commit` both calls do nothing.
+    let checks_commit = matches!(command, Some(Cmd::PreCommit | Cmd::CommitMsg { .. }));
+    let is_last = matches!(command, Some(Cmd::CommitMsg { .. }));
+    let done = perform(repo.clone(), command, started);
+    match &done {
+        Ok(0) if is_last => metrics::commit_made(&repo),
+        Ok(0) => {}
+        _ if checks_commit => metrics::commit_failed(&repo),
+        _ => {}
+    }
+    let code = done?;
     if tells_news {
         upgrade::after_command(&repo);
     }
     Ok(code)
 }
 
-fn perform(repo: Repo, command: Option<Cmd>) -> Result<i32, Error> {
+fn perform(repo: Repo, command: Option<Cmd>, started: Instant) -> Result<i32, Error> {
+    let commit = |args| commit(&repo, args).inspect_err(|_| metrics::commit_failed(&repo));
     match command {
-        None => commit(&repo, CommitArgs::default()),
-        Some(Cmd::Commit(args)) => commit(&repo, args),
+        None => commit(CommitArgs::default()),
+        Some(Cmd::Commit(args)) => commit(args),
         Some(Cmd::Setup {
             agents,
             undo,
@@ -356,13 +377,14 @@ fn perform(repo: Repo, command: Option<Cmd>) -> Result<i32, Error> {
             Some(QueueCmd::Add) => queue::add(&repo, &config::load(&repo)?, github::person()),
             Some(QueueCmd::Remove) => queue::remove(&repo, &config::load(&repo)?, github::person()),
         }?),
+        Some(Cmd::Stats(args)) => stats::run(&args),
         Some(Cmd::Flow(command)) => flow::run(&repo, command),
         Some(Cmd::PreCommit) => {
             let config = config::load(&repo)?;
             warn(&hooks::pre_commit(&repo, &config)?);
             run_hook(&repo, &config, Hook::PreCommit, &Scope::Staged, &[], "")
         }
-        Some(Cmd::AgentHook { global }) => agent_hook(repo, global),
+        Some(Cmd::AgentHook { global }) => agent_hook(repo, global, started),
         Some(Cmd::CommitMsg { file }) => {
             let config = config::load(&repo)?;
             warn(&hooks::commit_msg(&repo, &config, &file)?);
@@ -435,7 +457,49 @@ fn report(report: stack::Report) -> Result<i32, Error> {
     Ok(i32::from(!report.complete))
 }
 
+/// The label to count a command under. Looking at the counts does not change them.
+fn counted(command: Option<&Cmd>) -> Option<Command> {
+    Some(match command {
+        None | Some(Cmd::Commit(_)) => Command::Commit,
+        Some(Cmd::Setup { .. }) => Command::Setup,
+        Some(Cmd::Doctor) => Command::Doctor,
+        Some(Cmd::Check) => Command::Check,
+        Some(Cmd::Approve) => Command::Approve,
+        Some(Cmd::Pr(_)) => Command::Pr,
+        Some(Cmd::Issue(_)) => Command::Issue,
+        Some(Cmd::Watch { .. }) => Command::Watch,
+        Some(Cmd::Ship(_)) => Command::Ship,
+        Some(Cmd::Brief(_)) => Command::Brief,
+        Some(Cmd::Stack { .. }) => Command::Stack,
+        Some(Cmd::Queue { .. }) => Command::Queue,
+        Some(Cmd::Upgrade(_)) => Command::Upgrade,
+        Some(Cmd::Scan { .. }) => Command::Scan,
+        Some(Cmd::Pause { .. }) => Command::Pause,
+        Some(Cmd::Run(_)) => Command::Run,
+        Some(Cmd::Import { .. }) => Command::Import,
+        Some(Cmd::Owners { .. }) => Command::Owners,
+        Some(Cmd::Protect { .. }) => Command::Protect,
+        Some(Cmd::Flow(command)) => match command {
+            flow::Cmd::Start { .. } => Command::Start,
+            flow::Cmd::Sync { .. } => Command::Sync,
+            flow::Cmd::Finish(_) => Command::Finish,
+            flow::Cmd::Trees { .. } => Command::Trees,
+            flow::Cmd::Undo => Command::Undo,
+            flow::Cmd::Split => Command::Split,
+            flow::Cmd::Changelog { .. } => Command::Changelog,
+            flow::Cmd::Release { .. } => Command::Release,
+        },
+        Some(Cmd::PrePush { .. }) => Command::PrePush,
+        Some(Cmd::PreCommit) => Command::PreCommit,
+        Some(Cmd::CommitMsg { .. }) => Command::CommitMsg,
+        Some(Cmd::Git(_)) => Command::Git,
+        // The hook counts its answers instead.
+        Some(Cmd::Stats(_) | Cmd::AgentHook { .. }) => return None,
+    })
+}
+
 fn warn(findings: &[Finding]) {
+    metrics::warned(findings);
     for finding in findings {
         eprintln!("warning: {}", finding.text);
     }
@@ -488,6 +552,7 @@ fn commit(repo: &Repo, args: CommitArgs) -> Result<i32, Error> {
         println!("{line}");
     }
     println!("ok {} {}", done.hash, done.header);
+    metrics::commit_made(repo);
     Ok(0)
 }
 
@@ -527,6 +592,8 @@ fn message(repo: &Repo, args: &CommitArgs, config: &Config) -> Result<Message, E
     };
     Ok(answers.into_message())
 }
+
+const USAGE: &str = "usage is counted on this machine only: cz-rs stats. Stop: cz-rs stats off";
 
 fn setup(repo: &Repo, mut agents: Vec<Agent>, undo: bool) -> Result<i32, Error> {
     if agents.is_empty() {
@@ -578,6 +645,9 @@ fn setup(repo: &Repo, mut agents: Vec<Agent>, undo: bool) -> Result<i32, Error> 
     let waiting = config::load(repo).and_then(|config| jobs::waiting(repo, &config));
     if waiting.is_ok_and(|jobs| !jobs.is_empty()) {
         println!("jobs: this repo wants to run its own, read and accept them with: cz-rs approve");
+    }
+    if metrics::store().is_ok() {
+        println!("{USAGE}");
     }
     println!("next: restart a running agent, then ask it to commit. Check with: cz-rs doctor");
     if !global::is_installed() {
@@ -638,6 +708,9 @@ fn setup_global(mut agents: Vec<Agent>, undo: bool) -> Result<i32, Error> {
     println!("ok hooks active in all your repos: {}", names.join(" "));
     if agents.contains(&Agent::Codex) {
         println!("codex: approve the hook once with /hooks, it stays off until then");
+    }
+    if metrics::store().is_ok() {
+        println!("{USAGE}");
     }
     println!(
         "next: restart a running agent. Repos that do not use cz-rs keep their own commit format"
@@ -760,8 +833,10 @@ fn approve(repo: &Repo) -> Result<i32, Error> {
         println!("\nThe scripts these commands call can change later without a new question.");
         if prompt::confirm("Allow these jobs until they change?") {
             jobs::accept(repo, &jobs)?;
+            metrics::count(Count::Approval(Approval::Granted));
             println!("ok accepted {} jobs", jobs.len());
         } else {
+            metrics::count(Count::Approval(Approval::Declined));
             println!("ok refused. To turn one off for yourself, see `jobs` in the docs");
         }
     }
@@ -811,6 +886,7 @@ fn approve(repo: &Repo) -> Result<i32, Error> {
     }
     if prompt::confirm("Allow this once?") {
         approve::grant(repo, &requests)?;
+        metrics::count(Count::Approval(Approval::Granted));
         let commands = if several {
             "each command"
         } else {
@@ -819,6 +895,7 @@ fn approve(repo: &Repo) -> Result<i32, Error> {
         println!("ok approved for ten minutes. Tell the agent to repeat {commands}");
     } else {
         approve::refuse(repo, &requests)?;
+        metrics::count(Count::Approval(Approval::Declined));
         println!("ok refused");
     }
     Ok(0)
@@ -909,12 +986,16 @@ fn run_hook(
     let list: Vec<_> = config.jobs.iter().filter(|(_, j)| j.on == hook).collect();
     let code = run_jobs(repo, &list, scope)?;
     if code != 0 {
+        metrics::count(Count::Refused(Rule::JobFailed));
         return Ok(code);
     }
     let passed = lefthook::run(repo, hook.name(), args, input, &mut |text| {
         let mut screen = io::stdout();
         let _ = screen.write_all(text).and_then(|()| screen.flush());
     })?;
+    if !passed {
+        metrics::count(Count::Refused(Rule::JobFailed));
+    }
     Ok(i32::from(!passed))
 }
 
@@ -960,15 +1041,36 @@ fn printable(text: &str) -> String {
     text.chars().map(escape).collect()
 }
 
-fn agent_hook(repo: Repo, global: bool) -> Result<i32, Error> {
-    let answer = hooks::answer_within(Duration::from_secs(5), move || {
+fn agent_hook(repo: Repo, global: bool, started: Instant) -> Result<i32, Error> {
+    let review = move |say: &dyn Fn(Option<String>)| {
         let mut input = Vec::new();
         // A failed read leaves partial input, which is then denied as unreadable.
         let _ = io::stdin().read_to_end(&mut input);
-        hooks::agent_event(&repo, &String::from_utf8_lossy(&input), global)
+        let input = String::from_utf8_lossy(&input);
+        let Some(seen) = hooks::agent_event(&repo, &input, global) else {
+            return say(None);
+        };
+        say(seen.answer.clone());
+        metrics::hook(&seen, started.elapsed());
+    };
+    let limit = Duration::from_secs(5);
+    let answered = hooks::answer_within(limit, review, |answer| {
+        if let Some(answer) = answer {
+            println!("{answer}");
+        }
     });
-    if let Some(answer) = answer {
-        println!("{answer}");
+    if !answered {
+        // In a thread of its own again: what stopped the answer can stop this too.
+        let count = move |say: &dyn Fn(Option<String>)| {
+            let failed = hooks::Reviewed {
+                answer: Some(String::new()),
+                refused: Some(Rule::HookFailed),
+                caller: None,
+            };
+            metrics::hook(&failed, started.elapsed());
+            say(None);
+        };
+        hooks::answer_within(Duration::from_millis(500), count, |_| {});
     }
     Ok(0)
 }

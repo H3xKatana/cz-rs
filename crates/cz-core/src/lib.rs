@@ -37,6 +37,7 @@ pub mod issue;
 pub mod jobs;
 pub mod lefthook;
 pub mod message;
+pub mod metrics;
 pub mod owners;
 pub mod pr;
 pub mod protect;
@@ -69,10 +70,22 @@ pub enum Error {
     Retry {
         why: String,
         with: String,
+        rules: Vec<metrics::Rule>,
     },
     /// Nothing was published: a person has to approve it first. Says how.
     NeedsApproval(String),
     Other(String),
+}
+
+impl Error {
+    /// The rules behind a refusal, as far as it names them.
+    pub(crate) fn rules(&self) -> Vec<metrics::Rule> {
+        match self {
+            Self::Rejected(found) => found.iter().map(|f| f.rule).collect(),
+            Self::Retry { rules, .. } => rules.clone(),
+            _ => Vec::new(),
+        }
+    }
 }
 
 impl std::fmt::Display for Error {

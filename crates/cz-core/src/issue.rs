@@ -5,6 +5,7 @@ use crate::{
     commit,
     host::{self, line, Host, To},
     message,
+    metrics::Rule,
     pr::{own_text, Target},
     scan,
     template::{self, Answer},
@@ -74,6 +75,7 @@ pub fn open(repo: &Repo, config: &Config, draft: &Draft, person: Person) -> Resu
         _ => {
             let block = |text| Finding {
                 level: Level::Block,
+                rule: Rule::IssueText,
                 text,
             };
             return Err(Error::Rejected(missing.into_iter().map(block).collect()));

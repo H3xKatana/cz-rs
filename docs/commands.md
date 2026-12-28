@@ -16,6 +16,7 @@
 | [`cz-rs import`](#cz-rs-import) | Print the jobs of a lefthook configuration in our format |
 | [`cz-rs upgrade`](#cz-rs-upgrade) | Install the newest release of `cz-rs` itself |
 | [`cz-rs doctor`](#cz-rs-doctor) | Say what is wrong with the setup and how to fix it |
+| [`cz-rs stats`](#cz-rs-stats) | Show how often the rules helped or got in the way |
 | [`cz-rs start`](#cz-rs-start) | Start a branch, if you want in its own folder |
 | [`cz-rs sync`](#cz-rs-sync) | Merge the base into the current branch |
 | [`cz-rs finish`](#cz-rs-finish) | Remove merged branches and their worktrees |
@@ -226,6 +227,22 @@ next: run cz-rs doctor in each repo you set up, it finds hooks older than this c
 
 `cz-rs` also tells you about a new release after other commands, and can install it by itself. See [Upgrades](configuration.md#upgrades).
 
+## `cz-rs stats`
+
+Shows usage counts, which stay on this machine. [Usage counts](telemetry.md) lists every field.
+
+| Command | Purpose |
+|---|---|
+| `cz-rs stats` | Show the last 13 weeks in a few lines |
+| `cz-rs stats --json` | `--json` prints the exact counts of every week, for export |
+| `cz-rs stats off` | Stop counting and sharing. `on` counts again |
+| `cz-rs stats reset` | Delete every count |
+| `cz-rs stats share` | Show what would be shared, and whether sharing is on |
+| `cz-rs stats share on [address]` | Allow sharing. Asks a person at a terminal |
+| `cz-rs stats share off` | Stop sharing |
+| `cz-rs stats share send` | Send last week's rounded counts to your address, once |
+
+Sharing is off by default and there is no built-in address.
 ## `cz-rs owners`
 
 Groups the changed files by their owners in `CODEOWNERS`. Without an argument it takes everything this branch changed since it left the default branch, with uncommitted and new files. With a commit it takes the changes since then, and with a range such as `main..HEAD` the changes in it.

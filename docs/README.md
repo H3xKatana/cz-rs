@@ -6,6 +6,7 @@
 - [Configuration](configuration.md): every setting, its default, and which file wins
 - [Jobs](jobs.md): run your linters, formatters and tests at git hooks and in CI
 - [Rules](rules.md): what each rule and refusal means, and how to fix or allow it
+- [Usage counts](telemetry.md): what is counted on your machine, and how to see, stop, delete or share it
 - [Troubleshooting](troubleshooting.md): messages that surprise people
 - [Integrations](integrations/): setup for each agent
 

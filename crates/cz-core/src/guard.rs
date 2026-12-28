@@ -1,6 +1,7 @@
 //! Decides whether a shell command an agent is about to run may touch git directly.
 //! This is a guardrail: a script or alias can still call git, which the commit-msg hook covers.
 
+use crate::metrics::Rule;
 use std::{
     collections::HashMap,
     iter::Peekable,
@@ -115,6 +116,28 @@ impl Stop {
             || self.has(&UNDOES)
             || self.has(&EVERYWHERE)
     }
+}
+
+/// Names the rule behind a refusal, for the usage counts.
+pub fn rule(reason: &str) -> Rule {
+    let reason = reason.strip_prefix(NOTHING_RAN).unwrap_or(reason);
+    let starts = [
+        ("Commit through cz-rs", Rule::RawCommit),
+        (PR, Rule::RawPr),
+        (ISSUE, Rule::RawIssue),
+        ("Hooks cannot be skipped", Rule::SkippedHooks),
+        ("Force-push", Rule::ForcePush),
+        ("reset --hard", Rule::ResetHard),
+        ("clean -f", Rule::CleanForce),
+        ("Only the user", Rule::NeedsPerson),
+        ("This command is nested", Rule::TooNested),
+        ("This also deletes ignored files", Rule::WorktreeRemove),
+        ("branch -D", Rule::BranchDelete),
+        ("This deletes saved work", Rule::StashDrop),
+        ("--trust is for CI", Rule::JobsTrust),
+    ];
+    let known = starts.iter().find(|(start, _)| reason.starts_with(start));
+    known.map_or(Rule::Other, |(_, rule)| *rule)
 }
 
 /// The refusal, or else each different thing once.
@@ -1529,6 +1552,12 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
                 _ => None,
             }
         }
+        "stats" if ours && !help && has("share") && has("on") => {
+            Some(format!("{ONLY_USER}stats share on").into())
+        }
+        "stats" if ours && !help && has("share") && has("send") => {
+            Some(format!("{ONLY_USER}stats share send").into())
+        }
         "approve" | "pause" | "setup" if ours && help => None,
         "approve" | "pause" if ours => Some(format!("{ONLY_USER}{sub}").into()),
         "run" if ours && has("--trust") => {
@@ -1724,6 +1753,41 @@ mod tests {
             "cz-rs commit -m x -- -- src",
         ] {
             assert!(!plan(c).takes_rules, "{c}");
+        }
+    }
+
+    #[test]
+    fn u4_every_refusal_has_a_rule() {
+        for (command, expected) in [
+            ("git commit -m x", Rule::RawCommit),
+            ("git add a && git commit -m x", Rule::RawCommit),
+            ("gh pr create -t x", Rule::RawPr),
+            ("gh issue create", Rule::RawIssue),
+            ("git push --no-verify", Rule::SkippedHooks),
+            ("git push -f", Rule::ForcePush),
+            ("git reset --hard", Rule::ResetHard),
+            ("git clean -fd", Rule::CleanForce),
+            ("git commit -nm x", Rule::SkippedHooks),
+            ("git worktree remove x", Rule::WorktreeRemove),
+            ("git branch -D x", Rule::BranchDelete),
+            ("git stash clear", Rule::StashDrop),
+            ("cz-rs run --trust", Rule::JobsTrust),
+            ("cz-rs approve", Rule::NeedsPerson),
+            ("cz-rs pause", Rule::NeedsPerson),
+            ("cz-rs stats share on", Rule::NeedsPerson),
+            ("cz-rs -C sub stats share send", Rule::NeedsPerson),
+            (&"$(".repeat(30), Rule::TooNested),
+        ] {
+            assert_eq!(rule(&inspect(command).unwrap()), expected, "{command}");
+        }
+        for command in [
+            "cz-rs stats",
+            "cz-rs stats share",
+            "cz-rs stats share off",
+            "cz-rs stats share on --help",
+            "cz-rs stats off",
+        ] {
+            assert_eq!(review(command), None, "{command}");
         }
     }
 

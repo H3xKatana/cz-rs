@@ -6,6 +6,7 @@ use crate::{
     commit, config,
     guard::Push,
     host::{self, count, line, Host, Place, Protection, RuleSet},
+    metrics::Rule,
     owners::{self, matches, some, Owners},
     Config, Error, Finding, Level, Repo,
 };
@@ -270,11 +271,12 @@ pub fn check_push(
             .as_ref()
             .and_then(|r| refusal(repo, r, remote, update))
         {
-            let level = Level::Block;
-            found.push(Finding { level, text });
+            let (level, rule) = (Level::Block, Rule::ProtectedBranch);
+            found.push(Finding { level, rule, text });
         } else if level != Level::Off {
             let text = owned_by_others(repo, rules.is_some(), default.as_deref(), remote, update)?;
-            found.extend(text.map(|text| Finding { level, text }));
+            let rule = Rule::CodeOwner;
+            found.extend(text.map(|text| Finding { level, rule, text }));
         }
     }
     Ok(found)
@@ -381,7 +383,7 @@ pub(crate) fn agent_push(
     known: &Repo,
     config: &Config,
     pushes: &[Push],
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, Finding> {
     let mut warning = None;
     for push in pushes {
         let Some(repo) = base.enter(&push.dir) else {
@@ -389,7 +391,11 @@ pub(crate) fn agent_push(
         };
         let other = match repo.dir() == known.dir() {
             true => None,
-            false => Some(config::load(&repo)?),
+            false => Some(config::load(&repo).map_err(|text| Finding {
+                level: Level::Block,
+                rule: Rule::Other,
+                text,
+            })?),
         };
         let config = other.as_ref().unwrap_or(config);
         if !is_on(config) {
@@ -402,7 +408,7 @@ pub(crate) fn agent_push(
         let found = check_push(&repo, config, &remote, &updates).unwrap_or_default();
         for finding in found {
             match finding.level {
-                Level::Block => return Err(finding.text),
+                Level::Block => return Err(finding),
                 _ => warning = warning.or(Some(finding.text)),
             }
         }

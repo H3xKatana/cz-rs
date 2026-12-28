@@ -1,4 +1,5 @@
 use crate::config::{Config, Level};
+use crate::metrics::Rule;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Message {
@@ -15,6 +16,7 @@ pub struct Message {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Finding {
     pub level: Level,
+    pub rule: Rule,
     pub text: String,
 }
 
@@ -84,6 +86,7 @@ impl Message {
             let mut flaws = vec![Flaw {
                 finding: Finding {
                     level: Level::Block,
+                    rule: Rule::MessageForm,
                     text: format!("{shape}. {advice}"),
                 },
                 fix,
@@ -149,6 +152,7 @@ impl Message {
             flaws.push(Flaw {
                 finding: Finding {
                     level: Level::Block,
+                    rule: Rule::VagueSubject,
                     text: String::new(),
                 },
                 fix: "--subject \"<what changed>\"".into(),
@@ -223,20 +227,26 @@ impl Message {
         if self.plain {
             return found;
         }
-        let mut add = |level: Level, text: String, fix: String| {
+        let mut add = |level: Level, rule: Rule, text: String, fix: String| {
             let level = config.effective(level);
             if level != Level::Off {
-                let finding = Finding { level, text };
+                let finding = Finding { level, rule, text };
                 found.push(Flaw { finding, fix });
             }
         };
         let rules = &config.rules;
         let say_what = || "--subject \"<what changed>\"".to_string();
         if self.subject.is_empty() {
-            add(Level::Block, "subject is empty".into(), say_what());
+            add(
+                Level::Block,
+                Rule::EmptySubject,
+                "subject is empty".into(),
+                say_what(),
+            );
         } else if is_vague(&self.subject) {
             add(
                 rules.vague_subject,
+                Rule::VagueSubject,
                 format!("subject {:?} does not say what changed", self.subject),
                 say_what(),
             );
@@ -263,12 +273,13 @@ impl Message {
                 None => (format!(", use one of: {known}"), "--type <type>".into()),
             };
             let text = format!("unknown type {:?}{advice}", self.kind);
-            add(rules.unknown_type, text, fix);
+            add(rules.unknown_type, Rule::UnknownType, text, fix);
         }
         if let Some(scope) = &self.scope {
             if !config.scopes.is_empty() && !config.scopes.contains(scope) {
                 add(
                     rules.unknown_scope,
+                    Rule::UnknownScope,
                     format!(
                         "unknown scope {scope:?}, use one of: {}",
                         config.scopes.join(" ")
@@ -287,6 +298,7 @@ impl Message {
             let prefix = length - self.subject.chars().count();
             add(
                 rules.header_length,
+                Rule::HeaderLength,
                 format!(
                     "header is {length} characters, limit is {}. Cut {over}, the part from here: {part:?}",
                     config.max_header
@@ -300,6 +312,7 @@ impl Message {
         if self.subject.ends_with('.') {
             add(
                 rules.trailing_period,
+                Rule::TrailingPeriod,
                 "subject ends with a period".into(),
                 say_what(),
             );

@@ -1,6 +1,6 @@
 # 0031. Count usage on the user's machine, share only on request
 
-- Status: proposed
+- Status: accepted
 - Recorded: 2026-12-28
 
 ## Context
@@ -44,7 +44,7 @@ What European rules expect:
 - **Opt-out sharing.** More data, and the wrong promise for a tool that reads secrets.
 - **No sharing at all.** The safest choice, but then the maintainer learns only from issues.
 - **An event log.** One append for each command, but it holds an ordered trace of someone's work and needs compaction.
-- **One file with all counts.** Needs a lock. A lock can hang, and the standard library has none at our minimum Rust version.
+- **One file with all counts.** Needs a lock. A process that stops while it holds the lock makes every hook wait.
 - **A `[metrics]` table in `config.toml`.** The same parser reads a repo's `cz.toml`, so each key would need a rule that ignores the repo.
 - **Weekly sending in the background.** Possible later. Without a server there is nothing to test it against, and a tool that opens connections by itself needs its own decision.
 
@@ -65,6 +65,7 @@ Recommendation: an own endpoint that accepts only this schema, adds the numbers 
 - A report sent twice, after a lost answer, is counted twice, because nothing links two reports.
 - The server sees an IP address with each request, whatever the payload says. The tool says so before the user agrees.
 - A guard refusal is matched to its rule by the start of its text, in `guard::rule`. A new refusal without an entry there counts as `other`.
+- The agent hook answers first and counts after that, for at most half a second. Agents let a command run when a hook fails, so a home folder that hangs must not hold the answer back.
 
 ## Sources
 

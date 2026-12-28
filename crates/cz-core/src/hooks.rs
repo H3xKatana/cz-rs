@@ -5,7 +5,9 @@ use crate::{
     git::at,
     global,
     guard::{self, Stop},
-    message, protect, scan, Config, Error, Finding, Level, Message, Mode, Repo,
+    message,
+    metrics::{Caller, Rule},
+    protect, scan, Config, Error, Finding, Level, Message, Mode, Repo,
 };
 use std::{
     env, fs,
@@ -15,35 +17,90 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-/// Runs `work` and passes on its answer, or denies when it crashes or takes too long. Claude Code
-/// and Codex let a command run when a hook fails, so the hook must always answer.
+/// What counting may take after the answer is out.
+const COUNTING: Duration = Duration::from_millis(500);
+
+/// Runs `work` and gives `tell` what it says, or a refusal when it crashes or takes too long.
+/// Claude Code and Codex let a command run when a hook fails, so the hook must always answer.
+/// `work` may go on for a moment after it said something: that is where it counts.
+/// Returns whether it said anything.
 pub fn answer_within(
     limit: Duration,
-    work: impl FnOnce() -> Option<String> + Send + 'static,
-) -> Option<String> {
+    work: impl FnOnce(&dyn Fn(Option<String>)) + Send + 'static,
+    tell: impl FnOnce(Option<String>),
+) -> bool {
     let (sender, receiver) = mpsc::channel();
     // As much stack as the main thread has.
     let thread = thread::Builder::new().stack_size(8 << 20);
-    let started = thread.spawn(move || sender.send(work()));
+    let started = thread.spawn(move || {
+        work(&|answer| {
+            let _ = sender.send(answer);
+        })
+    });
     let why = match started.map(|_| receiver.recv_timeout(limit)) {
-        Ok(Ok(answer)) => return answer,
+        Ok(Ok(answer)) => {
+            tell(answer);
+            // Returns as soon as `work` ends.
+            let _ = receiver.recv_timeout(COUNTING);
+            return true;
+        }
         Ok(Err(RecvTimeoutError::Timeout)) => "took too long",
         Ok(Err(RecvTimeoutError::Disconnected)) | Err(_) => "stopped with an error",
     };
     let reason = format!("Nothing ran: cz-rs {why}. Ask the user to run `cz-rs doctor`.");
-    Some(answer("deny", &reason))
+    tell(Some(answer("deny", &reason)));
+    false
 }
 
-/// Answers a PreToolUse event with JSON, or `None` to let the command run.
-/// Unreadable input is denied, never waved through. `global` is set by the user's hook for all repos.
-pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
+/// What the hook decided, for the agent and for the usage counts.
+#[derive(Debug)]
+pub struct Reviewed {
+    /// JSON for the agent, or `None` to let the command run.
+    pub answer: Option<String>,
+    /// The rule behind a refusal. A question for the user has none.
+    pub refused: Option<Rule>,
+    /// The agent, when the event tells.
+    pub caller: Option<Caller>,
+}
+
+/// Decides about a PreToolUse event. Unreadable input is denied, never waved through. `global` is
+/// set by the user's hook for all repos. `None` when that hook answers instead of this one.
+pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<Reviewed> {
     let Ok(event) = serde_json::from_str::<serde_json::Value>(input) else {
-        return Some(answer("deny", "cz-rs could not read the hook input."));
+        return Some(Reviewed {
+            answer: Some(answer("deny", "cz-rs could not read the hook input.")),
+            refused: Some(Rule::Other),
+            caller: None,
+        });
     };
-    let command = event["tool_input"]["command"].as_str()?;
     if !global && event.get("turn_id").is_some() && global::answers_for_codex() {
         return None;
     }
+    let caller = match () {
+        () if event.get("turn_id").is_some() => Some(Caller::Codex),
+        () if event["hook_event_name"] == "PreToolUse" => Some(Caller::Claude),
+        () => None,
+    };
+    let mut refused = None;
+    let answer = review(repo, &event, &mut refused);
+    Some(Reviewed {
+        answer,
+        refused,
+        caller,
+    })
+}
+
+/// The rule to count for an error that becomes a refusal.
+fn first_rule(error: &Error) -> Rule {
+    error.rules().first().copied().unwrap_or(Rule::Other)
+}
+
+fn review(repo: &Repo, event: &serde_json::Value, refused: &mut Option<Rule>) -> Option<String> {
+    let mut deny = |rule: Rule, reason: &str| {
+        *refused = Some(rule);
+        Some(answer("deny", reason))
+    };
+    let command = event["tool_input"]["command"].as_str()?;
     // The agent says where it starts.
     let base = match event["cwd"].as_str() {
         Some(dir) => Repo::at(dir),
@@ -61,24 +118,21 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
         _ => base.clone(),
     };
     let places = known.clone().unwrap_or_else(|| vec![base.clone()]);
-    let refuse = |line: &str| {
-        let reason = plan.refusal(&format!("{}{line}", guard::THROUGH_US));
-        Some(answer("deny", &short(&reason)))
-    };
+    let through_us = |line: &str| short(&plan.refusal(&format!("{}{line}", guard::THROUGH_US)));
     let raw = stop.has_raw();
     let ruled = |place: &&Repo| !global::applies_alone(place);
     let checked = raw && places.iter().any(|place| ruled(&place));
     if checked && stop.has_nested() {
-        return refuse(guard::RECIPE);
+        return deny(Rule::RawCommit, &through_us(guard::RECIPE));
     }
     if checked {
         // Both need no repo, so the common refusal stays fast.
         for message in &plan.messages {
             match message {
-                None => return refuse(guard::RECIPE),
+                None => return deny(Rule::RawCommit, &through_us(guard::RECIPE)),
                 Some(text) => {
                     if let Some(line) = Message::without_type(text) {
-                        return refuse(&line);
+                        return deny(Rule::RawCommit, &through_us(&line));
                     }
                 }
             }
@@ -91,24 +145,24 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
         let mut ours = known.iter().flatten().filter(ruled);
         if known.is_none() || hooks_can_be_off(command) || !ours.all(doctor::has_git_hooks) {
             let reason = "Commit through cz-rs, the git hooks may not run here. Run: cz-rs commit -m \"<same message>\"";
-            return Some(answer("deny", &plan.refusal(reason)));
+            return deny(Rule::RawCommit, &plan.refusal(reason));
         }
         for place in places.iter().filter(ruled) {
             let config = match config::load(place) {
                 Ok(config) => config,
-                Err(e) => return Some(answer("deny", &short(&e))),
+                Err(e) => return deny(Rule::Other, &short(&e)),
             };
             for text in plan.messages.iter().flatten() {
                 match corrected(place, &config, text) {
                     Ok(None) => {}
-                    Ok(Some(line)) => return refuse(&line),
-                    Err(e) => return Some(answer("deny", &short(&e.to_string()))),
+                    Ok(Some(line)) => return deny(Rule::RawCommit, &through_us(&line)),
+                    Err(e) => return deny(first_rule(&e), &short(&e.to_string())),
                 }
             }
         }
     }
     let mut stops = match stop {
-        Stop::Deny(reason) => return Some(answer("deny", &reason)),
+        Stop::Deny(reason) => return deny(guard::rule(&reason), &reason),
         Stop::Several(all) => all,
         one => vec![one],
     };
@@ -147,7 +201,7 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
     }
     let config = match config::load(&repo) {
         Ok(config) => config,
-        Err(e) => return Some(answer("deny", &short(&e))),
+        Err(e) => return deny(Rule::Other, &short(&e)),
     };
     if subagent
         && !(asks.is_empty() && own.is_empty())
@@ -157,7 +211,7 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
         let what = brief(&[asks, own].concat());
         let why =
             format!("A subagent may not publish: this {what}. Ask the main agent to do this.");
-        return Some(answer("deny", &why));
+        return deny(Rule::SubagentPublish, &why);
     }
     if commits {
         let changes_rules = |repo: &Repo| match config::change(repo) {
@@ -178,7 +232,7 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
         return None;
     }
     let note = match protect::agent_push(&base, &repo, &config, &plan.pushes) {
-        Err(reason) => return Some(answer("deny", &reason)),
+        Err(found) => return deny(found.rule, &found.text),
         Ok(warning) => warning.map_or(String::new(), |text| format!(". Note: {text}")),
     };
     let about = || approve::subject(&base, &places, pushes, &plan.files);
@@ -189,7 +243,7 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
     }
     if asks_twice {
         let why = "Nothing ran. `cz-rs pr` and `ship` push the branch too: leave out `git push`, so the user is asked once. Push anything else on its own.";
-        return Some(answer("deny", why));
+        return deny(Rule::DoublePush, why);
     }
     // Claude Code has its own dialog. Codex marks its events with `turn_id` and has none.
     let has_dialog = event["cz_dialog"] == true
@@ -206,10 +260,10 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
     }
     if repo.git_path("HEAD").is_err() {
         let why = "There is no repo here to keep an approval in. Run it inside the repo it is about, or ask the user to run it.";
-        return Some(answer("deny", why));
+        return deny(Rule::NeedsPerson, why);
     }
     if let Err(e) = approve::ask_about(&repo, command, &[], &about()) {
-        return Some(answer("deny", &short(&e.to_string())));
+        return deny(first_rule(&e), &short(&e.to_string()));
     }
     let what = brief(&asks);
     // The request is kept in the repo that the command enters.
@@ -353,7 +407,15 @@ pub fn commit_msg(repo: &Repo, config: &Config, file: &Path) -> Result<Vec<Findi
     if text.is_empty() {
         return Ok(Vec::new());
     }
-    let message = read(repo, config, &text).map_err(|e| Error::Other(e.to_string()))?;
+    let message = read(repo, config, &text).map_err(|e| match e {
+        // Git made this attempt, so `--retry` cannot repeat it.
+        Error::Retry { .. } => Error::Rejected(vec![Finding {
+            level: Level::Block,
+            rule: first_rule(&e),
+            text: e.to_string(),
+        }]),
+        e => e,
+    })?;
     let (_, mut warnings) = prepare(config, &message)?;
     warnings.extend(check_message(repo, config, &text, None)?);
     Ok(warnings)
@@ -398,6 +460,18 @@ mod tests {
 
     #[test]
     fn a_hook_that_crashes_or_hangs_still_answers() {
+        fn answer_within(
+            limit: Duration,
+            work: impl FnOnce() -> Option<String> + Send + 'static,
+        ) -> Option<String> {
+            let mut told = Vec::new();
+            let said = super::answer_within(limit, |say| say(work()), |answer| told.push(answer));
+            assert_eq!(told.len(), 1);
+            let answer = told.remove(0);
+            let failed = answer.as_ref().is_some_and(|a| a.contains("doctor"));
+            assert_eq!(said, !failed);
+            answer
+        }
         let limit = Duration::from_millis(100);
         assert_eq!(answer_within(limit, || None), None);
         assert_eq!(answer_within(limit, || Some("x".into())), Some("x".into()));
@@ -409,5 +483,16 @@ mod tests {
         };
         let hang = answer_within(limit, hang).unwrap();
         assert!(hang.contains("deny") && hang.contains("took too long"));
+        // Counting that hangs does not hold back the answer, or the end.
+        let started = std::time::Instant::now();
+        let slow = |say: &dyn Fn(Option<String>)| {
+            say(None);
+            thread::sleep(Duration::from_secs(5));
+        };
+        super::answer_within(limit, slow, |answer| {
+            assert_eq!(answer, None);
+            assert!(started.elapsed() < COUNTING);
+        });
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 }

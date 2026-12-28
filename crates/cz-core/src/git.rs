@@ -222,6 +222,7 @@ impl Repo {
             .git()
             .args(["commit", "--quiet", "--file=-"])
             .args(extra)
+            .env(crate::metrics::INSIDE, "1")
             .stdin(Stdio::piped())
             .stdout(log)
             .stderr(log_too)

@@ -4,7 +4,9 @@
 mod gitleaks;
 mod secret;
 
-use crate::{guard::has_short, message::is_agent_email, Config, Finding, Level, Repo};
+use crate::{
+    guard::has_short, message::is_agent_email, metrics::Rule, Config, Finding, Level, Repo,
+};
 use gitleaks::Gitleaks;
 use secret::{custom, is_token_char, known_format, secret, Secret};
 use serde::{Deserialize, Serialize};
@@ -281,7 +283,7 @@ fn added<'a>(
                 false => repo.output(&["rev-parse", &staged]),
             };
             report.blob = blob.unwrap_or_default();
-            report.insert(name.into(), Level::Warn, CHANGED.into());
+            report.insert(name.into(), Level::Warn, Rule::ScannerMark, CHANGED.into());
         }
     }
     let diff = [
@@ -538,11 +540,11 @@ impl<'a> Report<'a> {
             .any(|a| path == a || (a.ends_with('/') && path.starts_with(a.as_str())))
     }
 
-    fn add(&mut self, place: String, level: Level, what: &str) {
-        self.insert(place, self.config.effective(level), what.into());
+    fn add(&mut self, place: String, level: Level, rule: Rule, what: &str) {
+        self.insert(place, self.config.effective(level), rule, what.into());
     }
 
-    fn insert(&mut self, place: String, level: Level, what: String) {
+    fn insert(&mut self, place: String, level: Level, rule: Rule, what: String) {
         if level == Level::Off {
             return;
         }
@@ -561,7 +563,8 @@ impl<'a> Report<'a> {
             self.more[usize::from(level != Level::Block)] += 1;
             return;
         }
-        self.found.insert((place, what), Finding { level, text });
+        self.found
+            .insert((place, what), Finding { level, rule, text });
     }
 
     fn file(&mut self, path: &str) {
@@ -570,9 +573,9 @@ impl<'a> Report<'a> {
             self.skipped.insert(path.into());
         } else if self.allowed(path) {
         } else if let Some(what) = risky_file(path) {
-            self.add(path.into(), rules.risky_file, what);
+            self.add(path.into(), rules.risky_file, Rule::RiskyFile, what);
         } else if let Some((what, _)) = junk_file(path) {
-            self.add(path.into(), rules.junk_file, what);
+            self.add(path.into(), rules.junk_file, Rule::JunkFile, what);
         }
     }
 
@@ -594,6 +597,7 @@ impl<'a> Report<'a> {
                 self.add(
                     path.into(),
                     self.config.rules.large_file,
+                    Rule::LargeFile,
                     "larger than 5 MB",
                 );
             }
@@ -612,6 +616,7 @@ impl<'a> Report<'a> {
                 self.add(
                     path.into(),
                     self.config.rules.ignored_file,
+                    Rule::IgnoredFile,
                     "listed in .gitignore",
                 );
             }
@@ -772,7 +777,12 @@ impl<'a> Report<'a> {
         }
         if self.marks_count && self.gitleaks.is_some() && text.contains(MARKS[1]) {
             let what = format!("mark that hides the line from gitleaks{MARKED}");
-            self.insert(format!("{path}:{number}"), Level::Warn, what);
+            self.insert(
+                format!("{path}:{number}"),
+                Level::Warn,
+                Rule::ScannerMark,
+                what,
+            );
         }
         if let Some(what) = personal(text, &self.own_email) {
             let level = self.config.effective(self.config.rules.personal_data);
@@ -783,7 +793,12 @@ impl<'a> Report<'a> {
             } else {
                 (level, "")
             };
-            self.insert(self.place(path, number), level, format!("{what}{end}"));
+            self.insert(
+                self.place(path, number),
+                level,
+                Rule::PersonalData,
+                format!("{what}{end}"),
+            );
         }
     }
 
@@ -875,7 +890,12 @@ impl<'a> Report<'a> {
             _ => (level, ""),
         };
         self.has_secret |= level == Level::Block;
-        self.insert(self.place(path, number), level, format!("{what}{end}"));
+        self.insert(
+            self.place(path, number),
+            level,
+            Rule::Secret,
+            format!("{what}{end}"),
+        );
     }
 
     /// `done`, and after a secret also what to do about it.
@@ -883,8 +903,8 @@ impl<'a> Report<'a> {
         let has_secret = self.has_secret;
         let mut found = self.done();
         if has_secret {
-            let (level, text) = (Level::Block, next.into());
-            found.push(Finding { level, text });
+            let (level, rule, text) = (Level::Block, Rule::Secret, next.into());
+            found.push(Finding { level, rule, text });
         }
         found
     }
@@ -904,12 +924,16 @@ impl<'a> Report<'a> {
         for (more, level) in self.more.into_iter().zip(levels) {
             if more > 0 {
                 let text = format!("and {more} more");
-                found.push(Finding { level, text });
+                // The usage counts hold each rule once, so a rule already listed adds nothing.
+                let listed = found.iter().find(|f| f.level == level);
+                let rule = listed.map_or(Rule::Other, |f| f.rule);
+                found.push(Finding { level, rule, text });
             }
         }
         // Never a reason to stop, also in strict mode: nobody can fix them in this commit.
-        let level = Level::Warn;
-        found.extend(self.notes.into_iter().map(|text| Finding { level, text }));
+        let (level, rule) = (Level::Warn, Rule::NotScanned);
+        let notes = self.notes.into_iter();
+        found.extend(notes.map(|text| Finding { level, rule, text }));
         found
     }
 }

@@ -6,6 +6,7 @@ use cz_core::{
     approve::Person,
     brief, config,
     issue::{self, Draft, Kind},
+    metrics::{self, Approval, Count},
     pr::{self, Details, Done, Merge},
     watch::{self, Options, Outcome},
     Error, Repo,
@@ -202,7 +203,12 @@ pub fn person() -> Person<'static> {
 
 fn agrees(text: &str) -> bool {
     println!("This will:\n\n  {}\n", printable(text));
-    prompt::confirm("Go ahead?")
+    let agreed = prompt::confirm("Go ahead?");
+    metrics::count(Count::Approval(match agreed {
+        true => Approval::Granted,
+        false => Approval::Declined,
+    }));
+    agreed
 }
 
 fn publish(repo: &Repo, args: PrArgs, merge: Option<Merge>) -> Result<Done, Error> {

@@ -1,7 +1,7 @@
 use crate::approve::{self, Person};
 use crate::{
-    flow, identity, message, message::Flaw, scan, undo, Config, Error, Finding, Level, Message,
-    Repo,
+    flow, identity, message, message::Flaw, metrics::Rule, scan, undo, Config, Error, Finding,
+    Level, Message, Repo,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, path::PathBuf};
@@ -73,13 +73,18 @@ pub fn check(repo: &Repo, config: &Config, git_args: &[String]) -> Result<Vec<Fi
     if level != Level::Off {
         let author = identity::problem(repo, config, git_args)?;
         let level = config.effective(level);
-        found.extend(author.map(|text| Finding { level, text }));
+        found.extend(author.map(|text| Finding {
+            level,
+            rule: Rule::WrongAuthor,
+            text,
+        }));
     }
     let branch = repo.output(&["branch", "--show-current"])?;
     if let Some(text) = flow::name_problem(repo, config, &branch) {
         // Not raised by strict mode: a name is no reason to hold up a contribution.
         let level = config.rules.branch_name;
-        found.push(Finding { level, text });
+        let rule = Rule::BranchName;
+        found.push(Finding { level, rule, text });
     }
     found.retain(|f| f.level != Level::Off);
     sort_out(found)
@@ -157,13 +162,13 @@ pub(crate) fn corrected(repo: &Repo, config: &Config, text: &str) -> Result<Opti
 pub fn scan_message(repo: &Repo, config: &Config, text: &str) -> Result<Vec<Finding>, Error> {
     let found = sort_out(scan::message(repo, config, text)?.0);
     found.map_err(|e| {
-        let why = e.to_string();
+        let (why, rules) = (e.to_string(), e.rules());
         let with = match why.starts_with(&format!("{}:1: ", scan::MESSAGE)) {
             true => "--subject \"<without it>\"",
             false => "--body \"<without it>\"",
         };
         let with = with.into();
-        Error::Retry { why, with }
+        Error::Retry { why, with, rules }
     })
 }
 
@@ -210,6 +215,7 @@ fn refusal(flaws: Vec<Flaw>) -> Error {
         found.push(finding);
     }
     Error::Retry {
+        rules: found.iter().map(|f| f.rule).collect(),
         why: Error::Rejected(found).to_string(),
         with: with.join(" "),
     }
@@ -247,8 +253,9 @@ pub fn commit(
         e => e,
     })?;
     let found = check(repo, config, &git_args).map_err(|e| match e {
-        Error::Rejected(_) => Error::Retry {
-            why: e.to_string(),
+        Error::Rejected(found) => Error::Retry {
+            rules: found.iter().map(|f| f.rule).collect(),
+            why: Error::Rejected(found).to_string(),
             with: String::new(),
         },
         e => e,
@@ -354,11 +361,11 @@ pub fn retry(
     };
     let done = message.and_then(|m| commit(&repo, config, &changes.apply(m), attempt.args, person));
     done.map_err(|e| match e {
-        Error::Retry { why, with } if *changes == Changes::default() && !with.is_empty() => {
+        Error::Retry { why, with, rules } if *changes == Changes::default() && !with.is_empty() => {
             let why = format!(
                 "no failed commit to repeat as it was, its message is refused too\nerror: {why}"
             );
-            Error::Retry { why, with }
+            Error::Retry { why, with, rules }
         }
         e => e,
     })

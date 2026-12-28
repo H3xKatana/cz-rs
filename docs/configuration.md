@@ -8,6 +8,8 @@
 
 A misspelled key or a wrong value stops the command, and the error names the file.
 
+[Usage counts](telemetry.md#where-it-is) have a file of their own, `~/.config/cz/metrics.toml`, which no repo can override.
+
 ## Which value wins
 
 Later layers win over earlier ones:

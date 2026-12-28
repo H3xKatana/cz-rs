@@ -5,6 +5,7 @@ use crate::{
     brief, commit,
     host::{self, clean, count, is_network, line, retry, Edit, Host, New, Open, To},
     message,
+    metrics::Rule,
     protect::{self, Update},
     scan,
     template::{self, Answer},
@@ -352,6 +353,7 @@ impl Step {
 fn blocking(text: String) -> Finding {
     Finding {
         level: Level::Block,
+        rule: Rule::PrText,
         text,
     }
 }
@@ -462,8 +464,10 @@ fn plan(
                 Some(message.header())
             }
             Ok(Err(Error::Rejected(why))) => {
-                let why = why.into_iter();
-                found.extend(why.map(|f| blocking(format!("title: {}", f.text))));
+                found.extend(why.into_iter().map(|f| Finding {
+                    rule: f.rule,
+                    ..blocking(format!("title: {}", f.text))
+                }));
                 None
             }
             Ok(Err(e)) => return Err(e),
@@ -697,6 +701,7 @@ pub fn publish(
     if !changes.is_empty() {
         found.push(Finding {
             level: config.effective(Level::Warn),
+            rule: Rule::UncommittedChanges,
             text: "uncommitted changes are not part of the pull request".into(),
         });
     }
