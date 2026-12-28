@@ -568,6 +568,21 @@ fn v11_a_broken_program_never_stops_other_work() {
 }
 
 #[test]
+fn v11_a_hanging_git_stops_only_what_needs_a_check() {
+    let w = World::new();
+    w.program("git", "exec sleep 30");
+    for line in ["ls", "git status", "git add one"] {
+        assert!(matches!(w.guard(line), Guard::Silent), "{line}");
+    }
+    let start = Instant::now();
+    let Guard::Deny(reason) = w.guard("git push") else {
+        panic!("a push went on without a check");
+    };
+    assert!(reason.contains("took too long"), "{reason}");
+    assert!(start.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
 fn v11_a_broken_config_stops_only_commits_and_publishing() {
     let w = World::new();
     fs::create_dir_all(w.at("home/.config/cz")).unwrap();

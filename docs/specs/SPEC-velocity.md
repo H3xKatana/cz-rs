@@ -30,7 +30,7 @@ Rules without a number:
 | Failure | What goes on | What is lost |
 |---|---|---|
 | Missing, or crashes | Every command except commits | The guard: `reset --hard` and force-push pass, and nobody is asked before a push. The git hooks fail, so git makes no commit until `cz-rs` is back or `setup --undo` ran |
-| Hangs | Should be: the agent waits at most 5 seconds, then goes on | The guard for that command |
+| Hangs, for example because git does | Every command the guard has nothing to say about. The others are refused after 5 seconds | Commits and publishing, until git answers again |
 | The configuration is broken | Everything that needs no rules, such as `ls` or `git status` | Commits and publishing, until the named file is fixed |
 
 This fits [ADR 0011](../adr/0011-guardrail-not-security-boundary.md): the guard prevents mistakes. What must never happen belongs on the server.
@@ -43,7 +43,6 @@ This fits [ADR 0011](../adr/0011-guardrail-not-security-boundary.md): the guard 
 | V7 | `git push`, then `cz-rs pr`: two questions for one PR | `inspect_git` in `guard.rs`, `require` in `approve.rs` |
 | V7 | Each commit asks while `cz.toml` has an uncommitted edit, also when the commit leaves it out | `agent_event` in `hooks.rs` |
 | V9 | After an amend or a rebase of published work, the refusal of a force-push has no command that works | `inspect_git` in `guard.rs` |
-| V11 | No hook has a time limit. Claude Code waits [600 seconds](https://code.claude.com/docs/en/hooks) by default. The opencode and pi plugins wait without end | `edit_settings` in `setup.rs`, `plugins/` |
 | V12 | Not built. `setup --undo` is the only way, and nothing turns it on again | none |
 
 ## Tests
