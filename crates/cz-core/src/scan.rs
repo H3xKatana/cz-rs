@@ -559,7 +559,13 @@ fn password_in_url(text: &str) -> bool {
 
 /// `api_key = "..."` anywhere, and the unquoted form in settings files.
 fn assigned_secret(path: &str, text: &str) -> bool {
-    if !text.contains(['=', ':']) {
+    // What `is_secret_value` asks of a value, for the whole word around it.
+    let may_hold = |word: &str| {
+        word.len() >= 12
+            && word.bytes().any(|b| b.is_ascii_digit())
+            && word.bytes().any(|b| b.is_ascii_alphabetic())
+    };
+    if !text.contains(['=', ':']) || !text.split_whitespace().any(may_hold) {
         return false;
     }
     let settings = [
