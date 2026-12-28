@@ -1,4 +1,4 @@
-//! Regressions found by attacking the built binary. Each test failed before its fix.
+//! Regressions and edge cases from attacking the built binary.
 mod common;
 
 use std::{
