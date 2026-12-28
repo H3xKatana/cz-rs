@@ -633,7 +633,7 @@ fn luhn(number: &[u32]) -> bool {
             }
         })
         .sum();
-    sum % 10 == 0 && number.iter().any(|&d| d != number[0])
+    sum.is_multiple_of(10) && number.iter().any(|&d| d != number[0])
 }
 
 fn is_iban(word: &str) -> bool {

@@ -29,8 +29,10 @@ pub mod identity;
 pub mod issue;
 pub mod message;
 pub mod pr;
+pub mod queue;
 pub mod scan;
 pub mod setup;
+pub mod stack;
 mod template;
 pub mod watch;
 

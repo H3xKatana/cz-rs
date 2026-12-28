@@ -5,7 +5,7 @@ mod prompt;
 
 use clap::{Args, Parser, Subcommand};
 use cz_core::setup::Agent;
-use cz_core::{approve, commit, config, doctor, hooks, scan, setup};
+use cz_core::{approve, commit, config, doctor, hooks, pr, queue, scan, setup, stack};
 use cz_core::{Config, Error, Finding, Message, Repo};
 use std::{
     env,
@@ -66,6 +66,18 @@ enum Cmd {
     Ship(github::ShipArgs),
     /// Show a short diff: summary first, without generated files
     Brief(github::BriefArgs),
+    /// Work on a chain of small branches, each with its own PR
+    #[command(after_help = "Without a command it shows the stack.")]
+    Stack {
+        #[command(subcommand)]
+        action: Option<StackCmd>,
+    },
+    /// Follow PRs through GitHub's merge queue
+    #[command(after_help = "Without a command it shows the queue state of the stack.")]
+    Queue {
+        #[command(subcommand)]
+        action: Option<QueueCmd>,
+    },
     #[command(hide = true)]
     AgentHook,
     #[command(hide = true)]
@@ -74,6 +86,59 @@ enum Cmd {
     CommitMsg { file: PathBuf },
     #[command(external_subcommand)]
     Git(Vec<OsString>),
+}
+
+#[derive(Subcommand)]
+enum StackCmd {
+    /// Start a branch on top of the current one
+    Create { name: String },
+    /// Say which branch the current one is based on, or read it from the open PRs
+    Track {
+        #[arg(long, value_name = "BRANCH", required_unless_present = "from_prs")]
+        parent: Option<String>,
+        /// Rebuild the whole stack from the open PRs, as in a new clone
+        #[arg(long, conflicts_with = "parent")]
+        from_prs: bool,
+    },
+    /// Put every branch back on top of its parent, or go on after a conflict
+    Restack {
+        /// Update with merge commits, so no published commit is replaced
+        #[arg(long)]
+        merge: bool,
+        /// Also move the stack onto the newest trunk
+        #[arg(long)]
+        latest: bool,
+    },
+    /// Go back to the state before the last restack
+    Undo,
+    /// Push the stack and open or update its PRs. Needs approval
+    Submit {
+        /// How it was tested, for each new PR: the command and its result
+        #[arg(long, allow_hyphen_values = true)]
+        tested: Option<String>,
+        /// Why the change is needed, for each new PR [default: the commit bodies]
+        #[arg(long, allow_hyphen_values = true)]
+        why: Option<String>,
+        /// Why a new PR is larger than the limit in `cz.toml`
+        #[arg(long, value_name = "REASON", allow_hyphen_values = true)]
+        size_reason: Option<String>,
+        /// Open new PRs as drafts
+        #[arg(long)]
+        draft: bool,
+    },
+    /// Merge the lowest PR once it is tested on the newest trunk. Needs approval
+    Land {
+        #[arg(long, default_value = "squash", value_parser = ["squash", "merge", "rebase"])]
+        method: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum QueueCmd {
+    /// Add the current PR and those below it. Needs approval
+    Add,
+    /// Take the current PR out. Needs approval
+    Remove,
 }
 
 #[derive(Args, Default)]
@@ -156,6 +221,12 @@ fn start() -> Result<i32, Error> {
         Some(Cmd::Watch { number, args }) => github::watch(&repo, number, None, &args),
         Some(Cmd::Ship(args)) => github::ship(&repo, args),
         Some(Cmd::Brief(args)) => github::brief(&repo, &args),
+        Some(Cmd::Stack { action }) => stack(&repo, action),
+        Some(Cmd::Queue { action }) => report(match action {
+            None => queue::status(&repo),
+            Some(QueueCmd::Add) => queue::add(&repo, &config::load(&repo)?, None),
+            Some(QueueCmd::Remove) => queue::remove(&repo, &config::load(&repo)?, None),
+        }?),
         Some(Cmd::PreCommit) => {
             warn(&hooks::pre_commit(&repo, &config::load(&repo)?)?);
             Ok(0)
@@ -167,6 +238,42 @@ fn start() -> Result<i32, Error> {
         }
         Some(Cmd::Git(args)) => Ok(repo.passthrough(&args)?),
     }
+}
+
+fn stack(repo: &Repo, action: Option<StackCmd>) -> Result<i32, Error> {
+    report(match action {
+        None => stack::show(repo),
+        Some(StackCmd::Create { name }) => stack::create(repo, &name),
+        Some(StackCmd::Track { parent, .. }) => match parent {
+            Some(parent) => stack::track(repo, &parent),
+            None => stack::track_from_prs(repo),
+        },
+        Some(StackCmd::Restack { merge, latest }) => stack::restack(repo, merge, latest),
+        Some(StackCmd::Undo) => stack::undo(repo),
+        Some(StackCmd::Submit {
+            tested,
+            why,
+            size_reason,
+            draft,
+        }) => {
+            let new = pr::Details {
+                tested,
+                why,
+                size_reason,
+                draft,
+                ..pr::Details::default()
+            };
+            stack::submit(repo, &config::load(repo)?, &new, None)
+        }
+        Some(StackCmd::Land { method }) => stack::land(repo, &config::load(repo)?, &method, None),
+    }?)
+}
+
+fn report(report: stack::Report) -> Result<i32, Error> {
+    for line in &report.lines {
+        println!("{line}");
+    }
+    Ok(i32::from(!report.complete))
 }
 
 fn warn(findings: &[Finding]) {
