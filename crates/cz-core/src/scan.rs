@@ -496,17 +496,18 @@ fn secret(path: &str, text: &str) -> Option<&'static str> {
         ("AKIA", 16, "AWS key"),
         ("ASIA", 16, "AWS key"),
     ];
+    // Few lines have a word this long, and no token is shorter.
+    let words = text.split(|c| !is_token_char(c)).filter(|w| w.len() >= 20);
+    let words: Vec<_> = words.collect();
     for (prefix, least, what) in TOKENS {
-        for (at, _) in text.match_indices(prefix) {
-            let starts = !text[..at].ends_with(is_token_char);
-            let rest = &text[at + prefix.len()..];
+        for rest in words.iter().filter_map(|w| w.strip_prefix(prefix)) {
             let aws = *what == "AWS key";
             // These hold no `_` or `-`, unlike names such as `npm_config_x` and `ASIA_PACIFIC`.
             let solid = aws || ["npm_", "hf_"].contains(prefix);
             let part = |c: char| c.is_ascii_alphanumeric() || (!solid && is_token_char(c));
             let token = &rest[..rest.find(|c| !part(c)).unwrap_or(rest.len())];
             let fits = token.len() >= *least && !(aws && token.len() > *least);
-            if starts && fits && !is_placeholder(token) {
+            if fits && !is_placeholder(token) {
                 return Some(what);
             }
         }
@@ -684,6 +685,9 @@ fn personal(text: &str, own_email: &str) -> Option<&'static str> {
     for run in text.split(|c| !digits(c)) {
         let (before, after) = (&text[..start], &text[start + run.len()..]);
         start += run.len() + after.chars().next().map_or(0, char::len_utf8);
+        if run.len() < 15 {
+            continue;
+        }
         // Part of a longer value: a fraction such as 0.4111, or a hash.
         let digit = |c: char| c.is_ascii_digit();
         let joined = |c: char| c == '.' || c.is_ascii_alphanumeric();
