@@ -34,6 +34,7 @@ pub struct Config {
     pub pr: Pr,
     /// What runs on a server that is not known by its name.
     pub hosts: BTreeMap<String, host::Kind>,
+    pub branch: Branch,
     /// Who commits where: `owner/repo`, `owner` or `*`.
     pub identity: BTreeMap<String, Person>,
     pub rules: Rules,
@@ -61,6 +62,7 @@ pub struct Rules {
     pub wrong_author: Level,
     /// A direct push of files that belong to someone else.
     pub code_owner: Level,
+    pub branch_name: Level,
     /// Publishing needs a person. Only `block` and `off` make sense here.
     pub approval: Level,
     /// A subagent may not publish, because nobody watches its chat.
@@ -68,7 +70,7 @@ pub struct Rules {
 }
 
 impl Rules {
-    fn levels(&mut self) -> [&mut Level; 15] {
+    fn levels(&mut self) -> [&mut Level; 16] {
         // Naming every field makes the compiler ask about a new one.
         let Self {
             header_length,
@@ -84,6 +86,7 @@ impl Rules {
             ignored_file,
             wrong_author,
             code_owner,
+            branch_name,
             approval,
             subagent_publish,
         } = self;
@@ -101,6 +104,7 @@ impl Rules {
             ignored_file,
             wrong_author,
             code_owner,
+            branch_name,
             approval,
             subagent_publish,
         ]
@@ -166,6 +170,15 @@ pub struct Pr {
     pub max_lines: usize,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Branch {
+    /// What work starts from and returns to. Empty means the remote's default branch.
+    pub base: String,
+    /// Prefixes a branch name may have.
+    pub types: Vec<String>,
+}
+
 impl Config {
     /// Strict mode leaves AI credit alone: some projects require it, so a person decides.
     pub fn strips_ai(&self) -> bool {
@@ -206,6 +219,10 @@ tokens = {}
 [pr]
 max_lines = 1000
 
+[branch]
+base = ""
+types = ["feat", "fix", "hotfix", "release", "chore", "feature", "bugfix", "ai", "claude", "codex", "copilot", "cursor"]
+
 [types]
 feat = "A new feature"
 fix = "A bug fix"
@@ -233,6 +250,7 @@ large-file = "block"
 ignored-file = "warn"
 wrong-author = "block"
 code-owner = "off"
+branch-name = "warn"
 approval = "block"
 subagent-publish = "block"
 "#;

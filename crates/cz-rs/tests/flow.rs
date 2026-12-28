@@ -1,0 +1,701 @@
+//! Branches, worktrees, undo and releases in real repositories with a local bare remote.
+//! Test names start with the requirement in SPEC-flow.md or SPEC-release.md.
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+};
+use tempfile::TempDir;
+
+/// A folder with `origin.git` and one clone, `app`.
+struct World(TempDir);
+
+fn out(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+fn err(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).trim().to_string()
+}
+fn write(path: impl AsRef<Path>, text: &str) {
+    let path = path.as_ref();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+impl World {
+    /// Without a remote.
+    fn local() -> Self {
+        let w = World(TempDir::new().unwrap());
+        w.run(w.0.path(), "git", &["init", "-q", "-b", "main", "app"]);
+        w.git(&["config", "user.name", "T"]);
+        w.git(&["config", "user.email", "t@example.com"]);
+        w.save(&w.app(), "base", "one\ntwo\nthree\n", "chore: start");
+        w
+    }
+    fn new() -> Self {
+        let w = Self::local();
+        w.run(
+            w.0.path(),
+            "git",
+            &["init", "-q", "--bare", "-b", "main", "origin.git"],
+        );
+        let origin = w.0.path().join("origin.git");
+        w.git(&["remote", "add", "origin", origin.to_str().unwrap()]);
+        w.git(&["push", "-q", "-u", "origin", "main"]);
+        w
+    }
+    fn app(&self) -> PathBuf {
+        self.0.path().join("app")
+    }
+    fn tree(&self, name: &str) -> PathBuf {
+        self.0.path().join("app-worktrees").join(name)
+    }
+    fn command(&self, dir: &Path, program: &str, args: &[&str]) -> Command {
+        let bin = Path::new(env!("CARGO_BIN_EXE_cz-rs")).parent().unwrap();
+        let path = std::env::var("PATH").unwrap();
+        let mut c = Command::new(program);
+        c.args(args)
+            .current_dir(dir)
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}:{path}",
+                    self.0.path().join("bin").display(),
+                    bin.display()
+                ),
+            )
+            .env("HOME", self.0.path().join("home"))
+            .env_remove("XDG_CONFIG_HOME")
+            .stdin(Stdio::null());
+        c
+    }
+    fn run(&self, dir: &Path, program: &str, args: &[&str]) -> Output {
+        self.command(dir, program, args).output().unwrap()
+    }
+    fn cz_in(&self, dir: &Path, args: &[&str]) -> Output {
+        self.run(dir, env!("CARGO_BIN_EXE_cz-rs"), args)
+    }
+    fn cz(&self, args: &[&str]) -> Output {
+        self.cz_in(&self.app(), args)
+    }
+    /// Runs `cz-rs`, expects success and returns what it printed.
+    fn ok_in(&self, dir: &Path, args: &[&str]) -> String {
+        let o = self.cz_in(dir, args);
+        assert!(o.status.success(), "{args:?}: {} {}", out(&o), err(&o));
+        out(&o)
+    }
+    fn ok(&self, args: &[&str]) -> String {
+        self.ok_in(&self.app(), args)
+    }
+    /// Runs `cz-rs`, expects it to refuse and returns everything it printed.
+    fn no_in(&self, dir: &Path, args: &[&str]) -> String {
+        let o = self.cz_in(dir, args);
+        assert_eq!(
+            o.status.code(),
+            Some(1),
+            "{args:?}: {} {}",
+            out(&o),
+            err(&o)
+        );
+        format!("{}\n{}", out(&o), err(&o))
+    }
+    fn no(&self, args: &[&str]) -> String {
+        self.no_in(&self.app(), args)
+    }
+    fn git_in(&self, dir: &Path, args: &[&str]) -> String {
+        let o = self.run(dir, "git", args);
+        assert!(o.status.success(), "git {args:?}: {}", err(&o));
+        out(&o)
+    }
+    fn git(&self, args: &[&str]) -> String {
+        self.git_in(&self.app(), args)
+    }
+    /// Writes a file and commits it with plain git.
+    fn save(&self, dir: &Path, name: &str, text: &str, message: &str) {
+        write(dir.join(name), text);
+        self.git_in(dir, &["add", name]);
+        self.git_in(dir, &["commit", "-qm", message]);
+    }
+    fn branches(&self) -> String {
+        self.git(&["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"])
+            .replace('\n', " ")
+    }
+    /// Someone else squash-merges a branch into the remote's main.
+    fn squash(&self, branch: &str) {
+        let other = self.0.path().join("other");
+        if !other.exists() {
+            self.git_in(self.0.path(), &["clone", "-q", "origin.git", "other"]);
+            self.git_in(&other, &["config", "user.name", "O"]);
+            self.git_in(&other, &["config", "user.email", "o@example.com"]);
+        }
+        self.git_in(&other, &["pull", "-q"]);
+        self.git_in(&other, &["fetch", "-q", "../app", branch]);
+        self.git_in(&other, &["merge", "-q", "--squash", "FETCH_HEAD"]);
+        self.git_in(
+            &other,
+            &["commit", "-qm", &format!("feat: squash {branch}")],
+        );
+        self.git_in(&other, &["push", "-q"]);
+    }
+    /// Someone else commits to the remote's main.
+    fn upstream(&self, name: &str, text: &str) {
+        let other = self.0.path().join("other");
+        if !other.exists() {
+            self.git_in(self.0.path(), &["clone", "-q", "origin.git", "other"]);
+            self.git_in(&other, &["config", "user.name", "O"]);
+            self.git_in(&other, &["config", "user.email", "o@example.com"]);
+        }
+        self.git_in(&other, &["pull", "-q"]);
+        self.save(&other, name, text, "feat: upstream work");
+        self.git_in(&other, &["push", "-q"]);
+    }
+}
+
+// Start
+
+#[test]
+fn f1_names_follow_conventional_branch() {
+    let w = World::new();
+    let text = w.ok(&["start", "feat/Add  Login_page!", "--issue", "12"]);
+    assert!(
+        text.starts_with("ok feat/issue-12-add-login-page from origin/main "),
+        "{text}"
+    );
+    assert_eq!(text.lines().count(), 1);
+    assert!(w
+        .no(&["start", "docs/readme"])
+        .contains("use one of: feat fix"));
+    assert!(w.no(&["start", "login"]).contains("<type>/"));
+    assert!(w.no(&["start", "feat/!!"]).contains("after the slash"));
+    w.ok(&["start", "release/v1.2.0"]);
+}
+
+#[test]
+fn f2_f5_starts_from_the_fetched_base_without_upstream() {
+    let w = World::new();
+    w.upstream("new", "x");
+    w.ok(&["start", "feat/a"]);
+    assert!(w.app().join("new").exists());
+    assert!(!w
+        .run(&w.app(), "git", &["rev-parse", "@{u}"])
+        .status
+        .success());
+}
+
+#[test]
+fn f2_an_unreachable_remote_stops_unless_offline() {
+    let w = World::new();
+    fs::rename(w.0.path().join("origin.git"), w.0.path().join("gone")).unwrap();
+    let text = w.no(&["start", "feat/a"]);
+    assert!(
+        text.contains("could not fetch origin/main") && text.contains("--offline"),
+        "{text}"
+    );
+    assert_eq!(w.branches(), "main");
+    w.ok(&["start", "feat/a", "--offline"]);
+}
+
+#[test]
+fn f2_works_without_a_remote_and_with_an_empty_one() {
+    let w = World::local();
+    assert!(w.ok(&["start", "feat/a"]).contains("from main "));
+    w.run(w.0.path(), "git", &["init", "-q", "--bare", "empty.git"]);
+    w.git(&["remote", "add", "origin", "../empty.git"]);
+    assert!(w.ok(&["start", "feat/b"]).contains("from main "));
+}
+
+#[test]
+fn f2_the_base_can_be_configured() {
+    let w = World::new();
+    w.git(&["branch", "next"]);
+    w.git(&["push", "-q", "origin", "next"]);
+    w.save(
+        &w.app(),
+        "cz.toml",
+        "[branch]\nbase = 'next'\n",
+        "chore: configure",
+    );
+    assert!(w.ok(&["start", "feat/a"]).contains("from origin/next "));
+}
+
+#[test]
+fn f3_many_agents_start_at_once() {
+    let w = World::new();
+    w.upstream("new", "x");
+    let start = |name: &str| {
+        let mut c = w.command(
+            &w.app(),
+            env!("CARGO_BIN_EXE_cz-rs"),
+            &["start", name, "-w"],
+        );
+        c.stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let names: Vec<_> = (0..16).map(|n| format!("feat/task-{n}")).collect();
+    let running: Vec<_> = names.iter().map(|n| start(n)).collect();
+    for child in running {
+        let o = child.wait_with_output().unwrap();
+        assert!(o.status.success(), "{}", err(&o));
+    }
+    for n in 0..16 {
+        let dir = w.tree(&format!("feat-task-{n}"));
+        assert_eq!(
+            w.git_in(&dir, &["branch", "--show-current"]),
+            format!("feat/task-{n}")
+        );
+        assert!(dir.join("new").exists());
+        assert_eq!(w.git_in(&dir, &["status", "--porcelain"]), "");
+    }
+    assert_eq!(w.git(&["branch", "--show-current"]), "main");
+
+    let running: Vec<_> = (0..8).map(|_| start("fix/same")).collect();
+    let won = running
+        .into_iter()
+        .filter_map(|c| c.wait_with_output().ok());
+    assert_eq!(won.filter(|o| o.status.success()).count(), 1);
+    assert_eq!(
+        w.git_in(&w.tree("fix-same"), &["branch", "--show-current"]),
+        "fix/same"
+    );
+}
+
+#[test]
+fn f4_a_dirty_tree_stays_unless_carried() {
+    let w = World::new();
+    write(w.app().join("draft"), "x");
+    let text = w.no(&["start", "feat/a"]);
+    assert!(
+        text.contains("--worktree") && text.contains("--carry"),
+        "{text}"
+    );
+    w.ok(&["start", "feat/a", "--worktree"]);
+    assert!(!w.tree("feat-a").join("draft").exists());
+    w.ok(&["start", "feat/b", "--carry"]);
+    assert!(w.app().join("draft").exists());
+}
+
+#[test]
+fn f6_a_failed_start_leaves_nothing() {
+    let w = World::new();
+    write(w.app().join("../taken/file"), "x");
+    w.no(&["start", "feat/a", "--worktree=../taken"]);
+    assert_eq!(w.branches(), "main");
+    // An uncommitted change that the new branch would overwrite.
+    w.upstream("base", "theirs\n");
+    write(w.app().join("base"), "mine\n");
+    w.no(&["start", "feat/a", "--carry"]);
+    assert_eq!(w.branches(), "main");
+    assert_eq!(fs::read_to_string(w.app().join("base")).unwrap(), "mine\n");
+}
+
+#[test]
+fn f6_a_failing_or_killed_start_can_be_cleaned_up() {
+    let w = World::new();
+    let hook = w.app().join(".git/hooks/post-checkout");
+    write(&hook, "#!/bin/sh\necho broken >&2; exit 1\n");
+    w.run(&w.app(), "chmod", &["+x", hook.to_str().unwrap()]);
+    assert!(w.no(&["start", "feat/a", "-w"]).contains("broken"));
+    assert!(w.branches() == "main" && !w.tree("feat-a").exists());
+
+    // The hook kills cz-rs, its grandparent, once the folder exists.
+    write(
+        &hook,
+        "#!/bin/sh\nkill -9 $(cut -d' ' -f4 /proc/$PPID/stat)\n",
+    );
+    assert_eq!(w.cz(&["start", "feat/a", "-w"]).status.code(), None);
+    fs::remove_file(&hook).unwrap();
+    let text = w.no(&["start", "feat/a", "-w"]);
+    assert!(text.contains(w.tree("feat-a").to_str().unwrap()), "{text}");
+    w.ok(&["start", "feat/b", "-w"]);
+    assert!(w
+        .no(&["finish", "feat/a"])
+        .contains("no commits of its own"));
+}
+
+#[test]
+fn start_from_a_linked_worktree_or_a_detached_head() {
+    let w = World::new();
+    w.ok(&["start", "feat/a", "-w"]);
+    w.ok_in(&w.tree("feat-a"), &["start", "feat/b", "-w"]);
+    assert!(w.tree("feat-b").exists());
+    w.git(&["switch", "-q", "--detach"]);
+    w.ok(&["start", "feat/c"]);
+    assert!(w.ok(&["undo"]).contains("removed feat/c"));
+    assert_eq!(w.git(&["branch", "--show-current"]), "");
+}
+
+// Sync
+
+#[test]
+fn f7_sync_merges_and_keeps_every_commit() {
+    let w = World::new();
+    w.ok(&["start", "feat/a"]);
+    w.save(&w.app(), "a", "a", "feat: add a");
+    w.git(&["push", "-q", "-u", "origin", "feat/a"]);
+    let own = w.git(&["rev-parse", "HEAD"]);
+    assert!(w.ok(&["sync"]).contains("already has all"));
+    w.upstream("new", "x");
+    assert!(w.ok(&["sync"]).contains("1 new commits from origin/main"));
+    assert_eq!(w.git(&["rev-parse", "HEAD^1"]), own);
+    w.git(&["push", "-q"]);
+    assert!(w.no(&["undo"]).contains("already pushed"));
+}
+
+#[test]
+fn f7_the_base_only_fast_forwards() {
+    let w = World::new();
+    w.upstream("new", "x");
+    w.ok(&["sync"]);
+    assert!(w.app().join("new").exists());
+    w.save(&w.app(), "mine", "x", "feat: on main by mistake");
+    w.upstream("newer", "x");
+    assert!(w.no(&["sync"]).contains("git switch -c"));
+    assert!(!w.app().join("newer").exists());
+}
+
+#[test]
+fn f8_sync_refuses_before_it_changes_anything() {
+    let w = World::new();
+    w.ok(&["start", "feat/a"]);
+    w.upstream("new", "x");
+    write(w.app().join("base"), "mine\n");
+    assert!(w.no(&["sync"]).contains("Commit them first"));
+    w.git(&["checkout", "-q", "base"]);
+    w.git(&["switch", "-q", "--detach"]);
+    assert!(w.no(&["sync"]).contains("detached"));
+    assert!(!w.app().join("new").exists());
+}
+
+#[test]
+fn f9_a_conflict_names_the_files_and_both_ways_out() {
+    let w = World::new();
+    w.ok(&["start", "feat/a"]);
+    w.save(&w.app(), "base", "mine\n", "feat: change base");
+    w.upstream("base", "theirs\n");
+    let text = w.no(&["sync"]);
+    assert!(text.contains("conflicts in: base"), "{text}");
+    assert!(
+        text.contains("git commit --no-edit") && text.contains("git merge --abort"),
+        "{text}"
+    );
+    assert!(w.no(&["sync"]).contains("a merge is in progress"));
+    assert!(w.no(&["undo"]).contains("git merge --abort"));
+    w.git(&["merge", "--abort"]);
+    assert_eq!(fs::read_to_string(w.app().join("base")).unwrap(), "mine\n");
+}
+
+// Finish
+
+#[test]
+fn f10_f13_finish_removes_a_squash_merged_branch_and_undo_restores_it() {
+    let w = World::new();
+    w.ok(&["start", "feat/a", "-w"]);
+    let dir = w.tree("feat-a");
+    w.save(&dir, "a", "a\n", "feat: add a");
+    w.save(&dir, "base", "ONE\ntwo\nthree\n", "feat: change base");
+    let tip = w.git_in(&dir, &["rev-parse", "HEAD"]);
+    assert!(w
+        .no(&["finish", "feat/a"])
+        .contains("2 commits are not merged"));
+    w.squash("feat/a");
+    // The base moves on and changes the same line again.
+    w.upstream("base", "One!\ntwo\nthree\n");
+    write(dir.join("target/debug/app"), "x");
+    write(w.app().join(".git/info/exclude"), "target/\n");
+    assert!(w
+        .ok(&["finish", "--all", "--dry-run"])
+        .contains("would remove feat/a"));
+    assert!(dir.exists());
+    let text = w.ok(&["finish", "feat/a"]);
+    assert!(
+        text.contains(&format!("git branch feat/a {}", &tip[..9])),
+        "{text}"
+    );
+    assert!(!dir.exists() && !dir.parent().unwrap().exists());
+    assert_eq!(w.branches(), "main");
+    assert_eq!(w.ok(&["undo"]), "ok restored feat/a");
+    assert_eq!(w.git_in(&dir, &["rev-parse", "HEAD"]), tip);
+}
+
+#[test]
+fn f10_only_proven_merges_count() {
+    let w = World::new();
+    let app = w.app();
+    // Fresh, and fresh after a sync: another agent may be about to use it.
+    w.ok(&["start", "feat/fresh", "-w"]);
+    w.upstream("new", "x");
+    w.ok_in(&w.tree("feat-fresh"), &["sync"]);
+    // Squash-merged, then one more commit.
+    w.ok(&["start", "feat/more"]);
+    w.save(&app, "m", "m\n", "feat: add m");
+    w.squash("feat/more");
+    w.save(&app, "m2", "m\n", "feat: add m2");
+    // Commits that cancel each other out.
+    w.ok(&["start", "feat/zero"]);
+    w.save(&app, "z", "z\n", "feat: add z");
+    w.git(&["rm", "-q", "z"]);
+    w.git(&["commit", "-qm", "fix: remove z"]);
+    // Same lines, other indentation.
+    w.ok(&["start", "fix/indent"]);
+    w.save(&app, "py", "if a:\n    b()\n    c()\n", "fix: add py");
+    w.upstream("py", "if a:\n    b()\nc()\n");
+    w.git(&["switch", "-q", "main"]);
+    let text = w.ok(&["finish", "--all"]);
+    for kept in [
+        "kept feat/fresh: no commits of its own",
+        "kept feat/more: 2 commits are not merged",
+        "kept feat/zero: its commits change nothing",
+        "kept fix/indent: 1 commits are not merged",
+    ] {
+        assert!(text.contains(kept), "{kept}: {text}");
+    }
+    assert!(!text.contains("removed"), "{text}");
+}
+
+#[test]
+fn f10_merge_commits_rebases_and_fast_forwards_count() {
+    let w = World::new();
+    let app = w.app();
+    for (name, how) in [("merge", "--no-ff"), ("fast", "--ff-only")] {
+        w.ok(&["start", &format!("feat/{name}")]);
+        w.save(&app, name, name, "feat: add it");
+        w.git(&["switch", "-q", "main"]);
+        w.git(&["pull", "-q"]);
+        w.git(&["merge", "-q", "--no-edit", how, &format!("feat/{name}")]);
+        w.git(&["push", "-q"]);
+    }
+    w.ok(&["start", "feat/rebase"]);
+    w.save(&app, "r1", "1", "feat: add r1");
+    w.save(&app, "r2", "2", "feat: add r2");
+    w.upstream("new", "x");
+    w.git(&["fetch", "-q"]);
+    w.git(&["switch", "-q", "main"]);
+    w.git(&["pull", "-q"]);
+    w.git(&["cherry-pick", "feat/rebase~1", "feat/rebase"]);
+    w.git(&["push", "-q"]);
+    let text = w.ok(&["finish", "--all"]);
+    assert_eq!(text.matches("removed ").count(), 3, "{text}");
+    assert_eq!(w.branches(), "main");
+}
+
+#[test]
+fn f11_f12_f14_finish_keeps_what_cannot_be_restored() {
+    let w = World::new();
+    w.ok(&["start", "feat/a", "-w"]);
+    let dir = w.tree("feat-a");
+    w.save(&dir, "a", "a\n", "feat: add a");
+    w.save(&dir, ".gitignore", ".env\nnode_modules/\n", "chore: ignore");
+    w.squash("feat/a");
+    let finish = ["finish", "feat/a"];
+    write(dir.join("notes"), "x");
+    assert!(w.no(&finish).contains("uncommitted or untracked"));
+    fs::remove_file(dir.join("notes")).unwrap();
+    write(dir.join("a"), "changed\n");
+    assert!(w.no(&finish).contains("uncommitted or untracked"));
+    w.git_in(&dir, &["update-index", "--skip-worktree", "a"]);
+    assert!(w.no(&finish).contains("a is hidden from git status"));
+    w.git_in(&dir, &["update-index", "--no-skip-worktree", "a"]);
+    w.git_in(&dir, &["checkout", "-q", "a"]);
+    w.git(&["worktree", "lock", dir.to_str().unwrap()]);
+    assert!(w.no(&finish).contains("is locked"));
+    w.git(&["worktree", "unlock", dir.to_str().unwrap()]);
+    write(dir.join("node_modules/x/index.js"), "x");
+    write(dir.join(".env"), "x");
+    let text = w.no(&finish);
+    assert!(
+        text.contains("(.env)") && text.contains("--discard-ignored"),
+        "{text}"
+    );
+    assert!(dir.join("node_modules/x/index.js").exists());
+    w.ok(&["finish", "feat/a", "--discard-ignored"]);
+    assert!(!dir.exists());
+}
+
+#[test]
+fn f11_an_operation_in_progress_keeps_the_worktree() {
+    let w = World::new();
+    w.ok(&["start", "feat/a", "-w"]);
+    let dir = w.tree("feat-a");
+    w.save(&dir, "a", "a\n", "feat: add a");
+    w.squash("feat/a");
+    w.git_in(&dir, &["bisect", "start"]);
+    assert!(w
+        .no(&["finish", "feat/a"])
+        .contains("bisect is in progress"));
+    assert!(dir.exists());
+}
+
+#[test]
+fn finish_the_current_branch() {
+    let w = World::new();
+    assert!(w.no(&["finish"]).contains("main branch"));
+    w.ok(&["start", "feat/a"]);
+    w.save(&w.app(), "a", "a\n", "feat: add a");
+    w.squash("feat/a");
+    assert!(w.ok(&["finish", "--all"]).contains("in use"));
+    w.ok(&["finish"]);
+    assert_eq!(w.git(&["branch", "--show-current"]), "main");
+    w.ok(&["undo"]);
+    assert_eq!(w.git(&["branch", "--show-current"]), "feat/a");
+
+    w.ok(&["start", "feat/b", "-w"]);
+    let dir = w.tree("feat-b");
+    w.save(&dir, "b", "b\n", "feat: add b");
+    w.squash("feat/b");
+    let text = w.ok_in(&dir, &["finish"]);
+    assert!(
+        text.contains(&format!("cd '{}'", w.app().display())),
+        "{text}"
+    );
+    assert!(!dir.exists());
+    w.ok(&["undo"]);
+    assert!(dir.join("b").exists());
+}
+
+#[test]
+fn finish_a_branch_whose_folder_was_deleted_by_hand() {
+    let w = World::new();
+    w.ok(&["start", "feat/a", "-w"]);
+    w.save(&w.tree("feat-a"), "a", "a\n", "feat: add a");
+    w.squash("feat/a");
+    fs::remove_dir_all(w.tree("feat-a")).unwrap();
+    w.ok(&["finish", "feat/a"]);
+    assert_eq!(w.branches(), "main");
+}
+
+// Undo
+
+const ADD: [&str; 5] = ["commit", "--type", "feat", "--subject", "add a"];
+
+#[test]
+fn f15_undo_a_commit_keeps_its_changes_staged() {
+    let w = World::new();
+    w.ok(&["start", "feat/a"]);
+    let before = w.git(&["rev-parse", "HEAD"]);
+    write(w.app().join("a"), "a");
+    w.git(&["add", "a"]);
+    w.ok(&ADD);
+    write(w.app().join("a"), "edited later");
+    assert!(w.ok(&["undo"]).contains("changes are staged"));
+    assert_eq!(w.git(&["rev-parse", "HEAD"]), before);
+    assert_eq!(w.git(&["show", ":a"]), "a");
+    assert_eq!(
+        fs::read_to_string(w.app().join("a")).unwrap(),
+        "edited later"
+    );
+    assert!(w.no(&["undo"]).contains("nothing to undo"));
+}
+
+#[test]
+fn f15_undo_the_first_commit_and_an_amend() {
+    let w = World(TempDir::new().unwrap());
+    w.run(w.0.path(), "git", &["init", "-q", "-b", "main", "app"]);
+    w.git(&["config", "user.name", "T"]);
+    w.git(&["config", "user.email", "t@example.com"]);
+    write(w.app().join("a"), "a");
+    w.git(&["add", "a"]);
+    w.ok(&ADD);
+    w.ok(&["undo"]);
+    assert_eq!(w.git(&["status", "--porcelain"]), "A  a");
+    w.ok(&ADD);
+    let first = w.git(&["rev-parse", "HEAD"]);
+    w.ok(&[
+        "commit",
+        "--type",
+        "fix",
+        "--subject",
+        "correct a",
+        "--amend",
+    ]);
+    w.ok(&["undo"]);
+    assert_eq!(w.git(&["rev-parse", "HEAD"]), first);
+}
+
+#[test]
+fn f16_undo_refuses_published_or_later_work() {
+    let w = World::new();
+    w.ok(&["start", "feat/a"]);
+    write(w.app().join("a"), "a");
+    w.git(&["add", "a"]);
+    w.ok(&ADD);
+    w.git(&["push", "-q", "origin", "feat/a"]);
+    let text = w.no(&["undo"]);
+    assert!(
+        text.contains("published") && text.contains("git revert"),
+        "{text}"
+    );
+    w.save(&w.app(), "b", "b", "feat: add b");
+    assert!(w.no(&["undo"]).contains("came after"));
+
+    w.ok(&["start", "feat/b", "-w"]);
+    let dir = w.tree("feat-b");
+    write(dir.join("draft"), "x");
+    assert!(w.no_in(&dir, &["undo"]).contains("untracked"));
+    fs::remove_file(dir.join("draft")).unwrap();
+    w.save(&dir, "b", "b", "feat: add b");
+    assert!(w.no_in(&dir, &["undo"]).contains("came after"));
+}
+
+#[test]
+fn f17_undo_a_start_only_in_its_own_worktree() {
+    let w = World::new();
+    w.ok(&["start", "feat/a", "-w"]);
+    w.ok(&["start", "feat/b", "-w"]);
+    assert!(w.no(&["undo"]).contains("nothing to undo in this worktree"));
+    assert!(w
+        .ok_in(&w.tree("feat-a"), &["undo"])
+        .contains("removed feat/a"));
+    assert_eq!(w.branches(), "feat/b main");
+    assert!(!w.tree("feat-a").exists() && w.tree("feat-b").exists());
+}
+
+#[test]
+fn undo_a_sync_keeps_uncommitted_changes() {
+    let w = World::new();
+    w.ok(&["start", "feat/a"]);
+    w.save(&w.app(), "a", "a", "feat: add a");
+    let before = w.git(&["rev-parse", "HEAD"]);
+    w.upstream("new", "x");
+    w.ok(&["sync"]);
+    write(w.app().join("a"), "edited");
+    w.ok(&["undo"]);
+    assert_eq!(w.git(&["rev-parse", "HEAD"]), before);
+    assert_eq!(fs::read_to_string(w.app().join("a")).unwrap(), "edited");
+}
+
+// Branch name rule
+
+#[test]
+fn f18_branch_names_warn_and_can_block() {
+    let w = World::new();
+    let commit = |name: &str| {
+        write(w.app().join(name), "x");
+        w.git(&["add", name]);
+        w.cz(&ADD)
+    };
+    w.git(&["switch", "-q", "-c", "My_Branch"]);
+    let o = commit("a");
+    assert!(
+        o.status.success() && err(&o).contains("git branch -m feat/my-branch"),
+        "{}",
+        err(&o)
+    );
+    w.git(&["branch", "-m", "fix/issue-3-a.b"]);
+    assert_eq!(err(&commit("b")), "");
+    w.save(
+        &w.app(),
+        "cz.toml",
+        "[branch]\ntypes = ['task']\n[rules]\nbranch-name = 'block'\n",
+        "chore: configure",
+    );
+    let o = commit("c");
+    assert!(
+        !o.status.success() && err(&o).contains("task/issue-3-a.b"),
+        "{}",
+        err(&o)
+    );
+    w.git(&["switch", "-q", "--detach"]);
+    assert!(commit("d").status.success());
+}

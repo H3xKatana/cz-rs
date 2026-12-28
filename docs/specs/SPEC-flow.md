@@ -1,0 +1,61 @@
+# Spec: flow (branches, worktrees, undo, split)
+
+## Objective
+Several agents and people work in one repository at the same time, each on a clean branch, and nobody loses work. Releases are in [SPEC-release.md](SPEC-release.md).
+
+## Commands
+| Command | Behaviour |
+|---|---|
+| `cz start feat/add-login` | New branch from the up-to-date base. `--worktree[=<path>]` gives it its own folder. `--issue 12` names it `feat/issue-12-add-login`. |
+| `cz sync` | Merges the base into the current branch. |
+| `cz finish [<branch>...]` | Removes merged branches and their worktrees. Without a name: the current branch. `--all`: every merged branch. `--dry-run` only lists. |
+| `cz undo` | Reverses the last `commit`, `start`, `sync` or `finish` made here. |
+| `cz split` | Proposes how to split a mixed tree into few commits. |
+
+These names hide git aliases of the same name. `git <alias>` still runs them.
+
+## Definitions
+- **Base:** the branch work starts from and returns to. `[branch] base` in `cz.toml` names it. Without it: the default branch of `upstream`, else of `origin`, else of the only remote, else a local `main`, `master` or `develop`.
+- **Published:** a remote-tracking branch contains the commit.
+- **Dirty:** staged, unstaged or untracked changes, or a merge, rebase, cherry-pick, revert or bisect in progress.
+
+## Start
+- **F1** The name is `<type>/<words>` as in [Conventional Branch 1.1.0](https://conventionalbranch.org/): lowercase letters, digits, single hyphens and dots. Words are converted, an unknown type is refused.
+- **F2** The base is fetched first. When the remote cannot be reached it stops, and `--offline` uses the last known state. Without a remote it uses the local base.
+- **F3** Many calls at once in one repository all succeed when the names differ. With the same name exactly one succeeds.
+- **F4** Without `--worktree` a dirty tree is refused, so nobody's work moves to another branch by accident. `--carry` takes the changes along.
+- **F5** The branch has no upstream, so a plain `git push` cannot reach the base.
+- **F6** A failed start leaves no branch and no folder behind.
+
+## Sync
+- **F7** It merges and never rebases, so no commit that exists is ever rewritten. On the base branch it only fast-forwards.
+- **F8** Tracked changes, a detached `HEAD` or an operation in progress are refused before anything changes.
+- **F9** On conflict it exits 1, names the files, and gives the command to continue and the command to go back.
+
+## Finish
+- **F10** A branch is merged only when that is proven: its last commit is in the base, or the base at some commit already contained every change of the branch. The second covers squash and rebase merges. A branch without commits of its own is kept: an agent may just have started it.
+- **F11** Kept with the reason: a dirty worktree, a locked worktree, commits that are not in the base, the base itself, and edits hidden with `skip-worktree` or `assume-unchanged`.
+- **F12** Ignored files are lost with a worktree, so they keep it, except dependency and build folders, caches and logs. `--discard-ignored` removes them too.
+- **F13** Each removal prints the commit and the commands that restore it. Nothing on a remote is deleted.
+- **F14** A named branch that is kept makes the command exit 1.
+
+## Undo
+- **F15** A commit is undone by moving the branch back. Its changes stay staged.
+- **F16** It refuses when the commit is published, when anything came after the action, when a started branch has commits or its folder has files git cannot restore, or when the commit is a merge.
+- **F17** The record belongs to the worktree, so one agent cannot undo the action of an agent in another worktree. It holds one action.
+
+## Branch name rule
+- **F18** `branch-name` (warn) checks the current branch on every commit. `main`, `master`, `develop`, the base and a detached `HEAD` pass. `[branch] types` changes the prefixes. In strict mode it blocks, as every warning does.
+
+## Split
+- **F25** Only on request. It groups changed files into at most four commits (dependencies and build, CI, documentation, everything else), because code and its tests belong together. It prints the commands and changes nothing. The caller runs them or not.
+- **F26** One group means one commit, and it says so.
+
+## Not included
+- Stacked branches: another module builds them. `start` always starts from the base.
+- Rebase, conflict resolution, stash, and deleting branches on a remote.
+- Undo of a release, of more than one action, or of plain git commands.
+- Splitting the changes inside one file.
+
+## Testing
+`crates/cz-rs/tests/flow.rs` runs the real binary in real repositories, with a local bare repository as the remote. Test names start with the requirement.

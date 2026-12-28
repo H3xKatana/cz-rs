@@ -1,0 +1,200 @@
+//! Reverses the last action. The record is kept per worktree, so agents in other worktrees
+//! never undo each other's work.
+
+use crate::{
+    flow::{
+        self, current_branch, delete_branch, refuse_busy, remove_worktree, short, unsafe_to_remove,
+    },
+    git::at,
+    Error, Repo,
+};
+use serde::{Deserialize, Serialize};
+use std::{fs, path::PathBuf};
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Action {
+    Commit {
+        branch: String,
+        /// Empty for the first commit of a repository.
+        before: String,
+        after: String,
+    },
+    Start {
+        branch: String,
+        at: String,
+        /// The branch or commit to go back to. `None` when the branch has its own worktree.
+        before: Option<String>,
+    },
+    Sync {
+        branch: String,
+        before: String,
+        after: String,
+    },
+    Finish {
+        removed: Vec<Removed>,
+        /// The branch the main worktree was on.
+        left: Option<String>,
+    },
+}
+
+/// A removed branch, with all it takes to bring it back.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Removed {
+    pub branch: String,
+    pub tip: String,
+    pub worktree: Option<PathBuf>,
+    pub remote: Option<String>,
+    pub merge: Option<String>,
+}
+
+fn path(repo: &Repo) -> Result<PathBuf, String> {
+    repo.git_path("CZ_LAST_ACTION")
+}
+
+pub(crate) fn remember(repo: &Repo, action: &Action) -> Result<(), String> {
+    let path = path(repo)?;
+    let json = serde_json::to_string(action).map_err(|e| e.to_string())?;
+    fs::write(&path, json).map_err(|e| at(&path, e))
+}
+
+pub(crate) fn remember_commit(repo: &Repo, before: &str) -> Result<(), String> {
+    let action = Action::Commit {
+        branch: current_branch(repo)?,
+        before: before.into(),
+        after: repo.head(),
+    };
+    remember(repo, &action)
+}
+
+pub(crate) fn forget(repo: &Repo) -> Result<(), String> {
+    let _ = fs::remove_file(path(repo)?);
+    Ok(())
+}
+
+/// Undoes the last action and says what is different now.
+pub fn undo(repo: &Repo) -> Result<String, Error> {
+    refuse_busy(repo)?;
+    let action = fs::read_to_string(path(repo)?).ok();
+    let action = action.and_then(|text| serde_json::from_str(&text).ok());
+    let action = action.ok_or_else(|| "nothing to undo in this worktree".to_string())?;
+    let (done, home) = match action {
+        Action::Commit {
+            branch,
+            before,
+            after,
+        } => (undo_commit(repo, &branch, &before, &after)?, None),
+        Action::Start { branch, at, before } => undo_start(repo, &branch, &at, before)?,
+        Action::Sync {
+            branch,
+            before,
+            after,
+        } => (undo_sync(repo, &branch, &before, &after)?, None),
+        Action::Finish { removed, left } => (undo_finish(repo, &removed, left)?, None),
+    };
+    // A removed worktree took its record with it.
+    if home.is_none() {
+        forget(repo)?;
+    }
+    Ok(done)
+}
+
+fn expect(repo: &Repo, branch: &str, commit: &str) -> Result<(), String> {
+    if current_branch(repo)? != branch || repo.head() != commit {
+        return Err("something came after the last action, so undo could lose it".into());
+    }
+    Ok(())
+}
+
+fn undo_commit(repo: &Repo, branch: &str, before: &str, after: &str) -> Result<String, String> {
+    expect(repo, branch, after)?;
+    let unpublished = repo.output(&["rev-list", "-n1", after, "--not", "--remotes"])?;
+    if unpublished.is_empty() {
+        return Err(format!(
+            "the commit is published. Add one that reverses it: git revert {}",
+            short(after)
+        ));
+    }
+    if repo.has_ref(&format!("{after}^2")) {
+        return Err("the commit is a merge, and undo would lose its second parent".into());
+    }
+    // Moves the branch only if it is still at `after`. Index and files are not touched.
+    let update = ["update-ref", "-m", "cz-rs undo", "HEAD", before, after];
+    match before {
+        "" => repo.output(&["update-ref", "-d", "HEAD", after])?,
+        _ => repo.output(&update)?,
+    };
+    Ok(format!(
+        "commit {} undone, its changes are staged",
+        short(after)
+    ))
+}
+
+fn undo_start(
+    repo: &Repo,
+    branch: &str,
+    at: &str,
+    before: Option<String>,
+) -> Result<(String, Option<PathBuf>), String> {
+    expect(repo, branch, at)?;
+    let main_path = flow::main_worktree(repo)?;
+    let main = Repo::at(&main_path);
+    let Some(before) = before else {
+        let path = repo.root()?;
+        unsafe_to_remove(&path, false).map_err(|e| e.replace(", or pass --discard-ignored", ""))?;
+        remove_worktree(&main, &path)?;
+        delete_branch(&main, branch, at)?;
+        let done = format!(
+            "removed {branch} and {}. Next: cd {}",
+            path.display(),
+            main_path.display()
+        );
+        return Ok((done, Some(main_path)));
+    };
+    match repo.has_ref(&format!("refs/heads/{before}")) {
+        true => repo.output(&["switch", "--quiet", &before])?,
+        false => repo.output(&["switch", "--quiet", "--detach", &before])?,
+    };
+    delete_branch(repo, branch, at)?;
+    Ok((format!("removed {branch}, back on {before}"), None))
+}
+
+fn undo_sync(repo: &Repo, branch: &str, before: &str, after: &str) -> Result<String, String> {
+    expect(repo, branch, after)?;
+    let own = format!("refs/remotes/*/{branch}");
+    let published = ["for-each-ref", "--contains", after, "--format=x", &own];
+    if !repo.output(&published)?.is_empty() {
+        return Err(format!("the merge is already pushed to {branch}"));
+    }
+    // Unlike --hard, --keep refuses when it would overwrite an uncommitted change.
+    repo.output(&["reset", "--quiet", "--keep", before])?;
+    Ok(format!("{branch} is back at {}", short(before)))
+}
+
+fn undo_finish(repo: &Repo, removed: &[Removed], left: Option<String>) -> Result<String, String> {
+    for old in removed {
+        let name = format!("refs/heads/{}", old.branch);
+        match repo.output(&["rev-parse", "--verify", "--quiet", &name]) {
+            // An interrupted undo already brought it back.
+            Ok(tip) if tip == old.tip => {}
+            Ok(_) => return Err(format!("there is a new branch {} now", old.branch)),
+            Err(_) => {
+                repo.output(&["branch", "--no-track", &old.branch, &old.tip])?;
+            }
+        }
+        for (key, value) in [("remote", &old.remote), ("merge", &old.merge)] {
+            if let Some(value) = value {
+                repo.output(&["config", &format!("branch.{}.{key}", old.branch), value])?;
+            }
+        }
+        if let Some(path) = old.worktree.as_ref().filter(|p| !p.exists()) {
+            let text = path.to_str().ok_or("the folder name is not UTF-8")?;
+            repo.output(&["worktree", "add", "--quiet", "--", text, &old.branch])?;
+        }
+    }
+    if let Some(branch) = left {
+        let main = Repo::at(flow::main_worktree(repo)?);
+        main.output(&["switch", "--quiet", &branch])?;
+    }
+    let names: Vec<_> = removed.iter().map(|r| r.branch.as_str()).collect();
+    Ok(format!("restored {}", names.join(" ")))
+}

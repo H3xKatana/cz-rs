@@ -1,0 +1,775 @@
+//! Branches and worktrees: start one, keep it up to date, remove it once it is merged.
+
+use crate::{
+    scan,
+    undo::{self, Action, Removed},
+    Config, Error, Level, Repo,
+};
+use std::{
+    path::{Path, PathBuf},
+    thread,
+    time::Duration,
+};
+
+const TRUNKS: [&str; 3] = ["main", "master", "develop"];
+/// How far back `finish` looks for the commit that merged a branch.
+const MAX_MERGES: &str = "--max-count=200";
+/// Folders a build creates again. `scan` already knows dependency folders and caches.
+const BUILD_FOLDERS: [&str; 4] = ["target", "dist", "build", "coverage"];
+
+/// The branch that work starts from and returns to.
+#[derive(Clone, Debug)]
+pub struct Base {
+    pub remote: Option<String>,
+    pub branch: String,
+}
+
+impl Base {
+    pub fn find(repo: &Repo, config: &Config) -> Result<Self, String> {
+        let remotes = repo.output(&["remote"])?;
+        let remotes: Vec<&str> = remotes.lines().collect();
+        let known = ["upstream", "origin"];
+        let remote = match known.into_iter().find(|r| remotes.contains(r)) {
+            None if remotes.len() == 1 => Some(remotes[0]),
+            found => found,
+        };
+        let exists = |name: &str| repo.has_ref(&format!("refs/{name}"));
+        let mut branch = config.branch.base.clone();
+        if let (true, Some(remote)) = (branch.is_empty(), remote) {
+            let head = format!("refs/remotes/{remote}/HEAD");
+            let head = repo.output(&["symbolic-ref", "--quiet", &head]);
+            let prefix = format!("refs/remotes/{remote}/");
+            branch = match head
+                .ok()
+                .and_then(|h| h.strip_prefix(&prefix).map(String::from))
+            {
+                Some(name) => name,
+                None => {
+                    let found = |t: &&&str| exists(&format!("remotes/{remote}/{t}"));
+                    TRUNKS.iter().find(found).copied().unwrap_or("").into()
+                }
+            };
+        }
+        if branch.is_empty() {
+            let found = |t: &&&str| exists(&format!("heads/{t}"));
+            branch = TRUNKS.iter().find(found).copied().unwrap_or("").into();
+        }
+        if branch.is_empty() {
+            return Err(
+                "no base branch found. Name it in cz.toml: [branch] base = \"<name>\"".into(),
+            );
+        }
+        Ok(Self {
+            remote: remote.map(String::from),
+            branch,
+        })
+    }
+
+    /// As people write it: `origin/main`, or `main` without a remote.
+    pub fn name(&self) -> String {
+        match &self.remote {
+            Some(remote) => format!("{remote}/{}", self.branch),
+            None => self.branch.clone(),
+        }
+    }
+
+    pub(crate) fn full_ref(&self) -> String {
+        match &self.remote {
+            Some(remote) => format!("refs/remotes/{remote}/{}", self.branch),
+            None => format!("refs/heads/{}", self.branch),
+        }
+    }
+
+    /// Finds the base and brings its remote state up to date.
+    pub fn fetch(repo: &Repo, config: &Config, offline: bool) -> Result<Self, String> {
+        let mut base = Self::find(repo, config)?;
+        let Some(remote) = base.remote.clone() else {
+            return base.check(repo);
+        };
+        if !offline {
+            let branch = format!("refs/heads/{}", base.branch);
+            let spec = format!("+{branch}:{}", base.full_ref());
+            let fetch = ["fetch", "--quiet", "--no-tags", &remote, &spec];
+            if let Err(e) = retry_locked(|| repo.output(&fetch)) {
+                let there = repo.output(&["ls-remote", &remote, &branch]);
+                if there.as_deref() != Ok("") {
+                    return Err(format!(
+                        "could not fetch {}: {e}\nTry again, or use the last known state with --offline",
+                        base.name()
+                    ));
+                }
+                // The remote answers but has no base yet, as in a new project.
+                base.remote = None;
+            }
+        }
+        if base.remote.is_some() && !repo.has_ref(&base.full_ref()) {
+            base.remote = None;
+        }
+        base.check(repo)
+    }
+
+    fn check(self, repo: &Repo) -> Result<Self, String> {
+        match repo.has_ref(&self.full_ref()) {
+            true => Ok(self),
+            false => Err(format!("base branch {:?} has no commits here", self.name())),
+        }
+    }
+}
+
+/// Parallel calls compete for git's lock files, and git reads worktrees that another call is
+/// still writing. The loser only has to try again.
+fn retry_locked(mut run: impl FnMut() -> Result<String, String>) -> Result<String, String> {
+    // Git's messages may be translated, but they always name the ref or the file.
+    let signs = ["'refs/", ".lock", " worktrees/", "/worktrees/"];
+    let mut left = 50;
+    loop {
+        match run() {
+            Err(e) if left > 0 && signs.iter().any(|s| e.contains(s)) => {
+                left -= 1;
+                thread::sleep(Duration::from_millis(40));
+            }
+            done => return done,
+        }
+    }
+}
+
+pub(crate) fn current_branch(repo: &Repo) -> Result<String, String> {
+    repo.output(&["branch", "--show-current"])
+}
+
+fn commit_of(repo: &Repo, name: &str) -> Result<String, String> {
+    repo.output(&["rev-parse", "--verify", &format!("{name}^{{commit}}")])
+}
+
+pub fn short(id: &str) -> &str {
+    id.get(..9).unwrap_or(id)
+}
+
+/// The operation git is in the middle of, if any.
+pub(crate) fn busy(repo: &Repo) -> Result<Option<&'static str>, String> {
+    for (file, what) in [
+        ("MERGE_HEAD", "merge"),
+        ("rebase-merge", "rebase"),
+        ("rebase-apply", "rebase"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+        ("BISECT_LOG", "bisect"),
+    ] {
+        if repo.git_path(file)?.exists() {
+            return Ok(Some(what));
+        }
+    }
+    Ok(None)
+}
+
+pub(crate) fn refuse_busy(repo: &Repo) -> Result<(), String> {
+    match busy(repo)? {
+        Some("bisect") => Err("a bisect is in progress. End it: git bisect reset".into()),
+        Some(what) => Err(format!(
+            "a {what} is in progress. Finish it, or go back: git {what} --abort"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Changed files, with untracked ones unless `tracked_only`.
+fn changes(repo: &Repo, tracked_only: bool) -> Result<usize, String> {
+    let untracked = match tracked_only {
+        true => "--untracked-files=no",
+        false => "--untracked-files=normal",
+    };
+    let list = repo.output(&["status", "--porcelain", untracked])?;
+    Ok(list.lines().count())
+}
+
+// Branch names
+
+fn is_words(text: &str) -> bool {
+    let separator = |c: char| c == '-' || c == '.';
+    text.split(separator).all(|word| {
+        !word.is_empty()
+            && word
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    })
+}
+
+/// Why a branch name breaks Conventional Branch, and how to rename it.
+pub fn name_problem(repo: &Repo, config: &Config, branch: &str) -> Option<String> {
+    if config.rules.branch_name == Level::Off || branch.is_empty() || TRUNKS.contains(&branch) {
+        return None;
+    }
+    let types = &config.branch.types;
+    let fits = |(kind, words): (&str, &str)| types.iter().any(|t| t == kind) && is_words(words);
+    let is_base = || Base::find(repo, config).is_ok_and(|b| b.branch == branch);
+    if branch.split_once('/').is_some_and(fits) || is_base() {
+        return None;
+    }
+    let words = to_words(branch.rsplit('/').next().unwrap_or(branch));
+    Some(format!(
+        "branch {branch:?} is not <type>/<lowercase-words>. Rename it: git branch -m {}/{words}",
+        types.first().map_or("feat", String::as_str)
+    ))
+}
+
+fn to_words(text: &str) -> String {
+    let mut words = String::new();
+    for c in text.chars().map(|c| c.to_ascii_lowercase()) {
+        if c.is_ascii_alphanumeric() {
+            words.push(c);
+        } else if !words.is_empty() && !words.ends_with(['-', '.']) {
+            words.push(if c == '.' { '.' } else { '-' });
+        }
+    }
+    words.trim_end_matches(['-', '.']).into()
+}
+
+fn new_name(config: &Config, name: &str, issue: Option<&str>) -> Result<String, String> {
+    let types = config.branch.types.join(" ");
+    let (kind, words) = name
+        .split_once('/')
+        .ok_or_else(|| format!("name it <type>/<what-it-does>, type is one of: {types}"))?;
+    if !config.branch.types.iter().any(|t| t == kind) {
+        return Err(format!("unknown branch type {kind:?}, use one of: {types}"));
+    }
+    let words = match issue {
+        Some(issue) => to_words(&format!("issue {issue} {words}")),
+        None => to_words(words),
+    };
+    if words.is_empty() {
+        return Err("say what the branch does after the slash".into());
+    }
+    Ok(format!("{kind}/{words}"))
+}
+
+// Worktrees
+
+#[derive(Debug)]
+pub(crate) struct Worktree {
+    pub path: PathBuf,
+    pub branch: Option<String>,
+    locked: bool,
+    main: bool,
+}
+
+pub(crate) fn worktrees(repo: &Repo) -> Result<Vec<Worktree>, String> {
+    let list = retry_locked(|| repo.output(&["worktree", "list", "--porcelain", "-z"]))?;
+    let mut found: Vec<Worktree> = Vec::new();
+    for line in list.split('\0') {
+        if let Some(path) = line.strip_prefix("worktree ") {
+            found.push(Worktree {
+                path: path.into(),
+                branch: None,
+                locked: false,
+                main: found.is_empty(),
+            });
+        } else if let Some(last) = found.last_mut() {
+            if let Some(branch) = line.strip_prefix("branch refs/heads/") {
+                last.branch = Some(branch.into());
+            }
+            last.locked |= line == "locked" || line.starts_with("locked ");
+        }
+    }
+    Ok(found)
+}
+
+fn find_worktree(repo: &Repo, branch: &str) -> Result<Option<Worktree>, String> {
+    let mut all = worktrees(repo)?.into_iter();
+    Ok(all.find(|w| w.branch.as_deref() == Some(branch)))
+}
+
+/// The first worktree. It outlives the linked ones.
+pub(crate) fn main_worktree(repo: &Repo) -> Result<PathBuf, String> {
+    let mut all = worktrees(repo)?.into_iter();
+    all.next()
+        .map(|w| w.path)
+        .ok_or("git lists no worktree".into())
+}
+
+/// Why removing this linked worktree would lose something.
+pub(crate) fn unsafe_to_remove(path: &Path, discard_ignored: bool) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let repo = Repo::at(path);
+    if let Some(what) = busy(&repo)? {
+        return Err(format!("a {what} is in progress in {}", path.display()));
+    }
+    let mode = match discard_ignored {
+        true => "--ignored=no",
+        false => "--ignored=matching",
+    };
+    let list = [
+        "status",
+        "--porcelain",
+        "-z",
+        "--untracked-files=normal",
+        mode,
+    ];
+    let list = repo.output(&list)?;
+    let is_junk = |file: &str| {
+        let mut folders = file.split('/').rev().skip(1);
+        scan::junk_file(file).is_some() || folders.any(|f| BUILD_FOLDERS.contains(&f))
+    };
+    let mut ignored = Vec::new();
+    for entry in list.split('\0').filter(|e| !e.is_empty()) {
+        match entry.strip_prefix("!! ") {
+            None => {
+                return Err(format!(
+                    "uncommitted or untracked files in {}",
+                    path.display()
+                ))
+            }
+            Some(file) if !is_junk(file) => ignored.push(file),
+            Some(_) => {}
+        }
+    }
+    if let Some(first) = ignored.first() {
+        return Err(format!(
+            "{} has ignored files git cannot restore ({first}{}). Save them, or pass --discard-ignored",
+            path.display(),
+            if ignored.len() > 1 { ", ..." } else { "" }
+        ));
+    }
+    // `git status` does not show edits to files marked skip-worktree or assume-unchanged.
+    let marked = repo.output(&["ls-files", "-v", "-z"])?;
+    let hidden = marked
+        .split('\0')
+        .filter_map(|line| line.split_once(' '))
+        .find(|(mark, file)| {
+            (*mark == "S" || mark.starts_with(|c: char| c.is_ascii_lowercase()))
+                && path.join(file).exists()
+        });
+    match hidden {
+        Some((_, file)) => Err(format!(
+            "{file} is hidden from git status, check it by hand"
+        )),
+        None => Ok(()),
+    }
+}
+
+// Start
+
+#[derive(Debug, Default)]
+pub struct StartOptions {
+    pub issue: Option<String>,
+    /// `Some(None)` picks the folder: next to the main worktree.
+    pub worktree: Option<Option<PathBuf>>,
+    /// Take uncommitted changes along to the new branch.
+    pub carry: bool,
+    pub offline: bool,
+}
+
+pub struct Started {
+    pub branch: String,
+    pub base: String,
+    pub hash: String,
+    pub worktree: Option<PathBuf>,
+}
+
+pub fn start(
+    repo: &Repo,
+    config: &Config,
+    name: &str,
+    options: &StartOptions,
+) -> Result<Started, Error> {
+    let branch = new_name(config, name, options.issue.as_deref())?;
+    if options.worktree.is_none() {
+        refuse_busy(repo)?;
+        if !options.carry && changes(repo, false)? > 0 {
+            let why = "uncommitted changes would move to the new branch. Leave them here with --worktree, or take them along with --carry";
+            return Err(Error::Other(why.into()));
+        }
+    }
+    let base = Base::fetch(repo, config, options.offline)?;
+    let local = format!("refs/heads/{branch}");
+    let on_remote = base.remote.as_ref();
+    let on_remote = on_remote.is_some_and(|r| repo.has_ref(&format!("refs/remotes/{r}/{branch}")));
+    if on_remote || repo.has_ref(&local) {
+        let open = find_worktree(repo, &branch)?.map(|w| w.path);
+        let next = match open {
+            Some(path) => format!("It is open in {}", path.display()),
+            None => format!("Pick another name, or continue it: git switch {branch}"),
+        };
+        return Err(Error::Other(format!(
+            "branch {branch} exists already. {next}"
+        )));
+    }
+    let at = commit_of(repo, &base.full_ref())?;
+    let before = match current_branch(repo)? {
+        name if name.is_empty() => repo.head(),
+        name => name,
+    };
+    let worktree = match &options.worktree {
+        None => {
+            let switch = ["switch", "--quiet", "--no-track", "-c", &branch, &at];
+            repo.output(&switch)?;
+            None
+        }
+        Some(path) => Some(add_worktree(repo, &branch, &at, path.as_deref())?),
+    };
+    let action = Action::Start {
+        branch: branch.clone(),
+        at: at.clone(),
+        before: worktree.is_none().then_some(before),
+    };
+    let home = worktree.as_ref().map_or(repo.clone(), Repo::at);
+    undo::remember(&home, &action)?;
+    Ok(Started {
+        branch,
+        base: base.name(),
+        hash: short(&at).into(),
+        worktree,
+    })
+}
+
+fn add_worktree(
+    repo: &Repo,
+    branch: &str,
+    at: &str,
+    path: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let path = match path {
+        Some(path) => path.to_path_buf(),
+        None => {
+            let main = main_worktree(repo)?;
+            let name = main.file_name().unwrap_or_default().to_string_lossy();
+            let folder = format!("{}-worktrees", name.trim_end_matches(".git"));
+            main.with_file_name(folder).join(branch.replace('/', "-"))
+        }
+    };
+    let text = path.to_str().ok_or("the folder name is not UTF-8")?;
+    // The branch comes first: creating it is atomic, so exactly one of two equal calls wins.
+    retry_locked(|| repo.output(&["branch", "--no-track", branch, at]))?;
+    let add = ["worktree", "add", "--quiet", "--", text, branch];
+    let added = retry_locked(|| repo.output(&add));
+    let made = find_worktree(repo, branch)?.map(|w| w.path);
+    match (added, made) {
+        (Ok(_), Some(path)) => Ok(path),
+        (added, made) => {
+            // A failing checkout hook leaves the folder. The branch is ours, so it is too.
+            if let Some(path) = made.as_ref().and_then(|p| p.to_str()) {
+                repo.output(&["worktree", "remove", "--force", "--", path])?;
+            }
+            repo.output(&["branch", "--quiet", "-D", branch])?;
+            Err(added.err().unwrap_or("git made no worktree".into()))
+        }
+    }
+}
+
+// Sync
+
+pub struct Synced {
+    pub base: String,
+    pub branch: String,
+    /// How many commits came in.
+    pub commits: usize,
+}
+
+fn count(repo: &Repo, from: &str, to: &str) -> Result<usize, String> {
+    let n = repo.output(&["rev-list", "--count", &format!("{from}..{to}")])?;
+    n.parse().map_err(|_| format!("git counted {n:?} commits"))
+}
+
+pub fn sync(repo: &Repo, config: &Config, offline: bool) -> Result<Synced, Error> {
+    let branch = current_branch(repo)?;
+    if branch.is_empty() {
+        let why = "HEAD is detached. Switch to a branch first: git switch <branch>";
+        return Err(Error::Other(why.into()));
+    }
+    refuse_busy(repo)?;
+    if changes(repo, true)? > 0 {
+        let why = "there are uncommitted changes. Commit them first, then sync";
+        return Err(Error::Other(why.into()));
+    }
+    let base = Base::fetch(repo, config, offline)?;
+    let from = base.full_ref();
+    let before = repo.head();
+    let commits = count(repo, "HEAD", &from)?;
+    let done = Synced {
+        base: base.name(),
+        branch: branch.clone(),
+        commits,
+    };
+    if commits == 0 {
+        return Ok(done);
+    }
+    let mode = if branch == base.branch {
+        let own = count(repo, &from, "HEAD")?;
+        if own > 0 {
+            return Err(Error::Other(format!(
+                "{branch} has {own} commits that {} does not have. Move them to a branch: git switch -c feat/<name>",
+                base.name()
+            )));
+        }
+        "--ff-only"
+    } else {
+        "--ff"
+    };
+    undo::forget(repo)?;
+    if let Err(e) = repo.output(&["merge", "--quiet", "--no-edit", mode, &from]) {
+        let conflicts = ["diff", "--name-only", "--diff-filter=U"];
+        let files = repo.output(&conflicts)?;
+        if files.is_empty() && busy(repo)?.is_none() {
+            return Err(Error::Other(e));
+        }
+        let files = match files.is_empty() {
+            true => e,
+            false => format!(
+                "conflicts in: {}",
+                files.lines().collect::<Vec<_>>().join(" ")
+            ),
+        };
+        return Err(Error::Other(format!(
+            "{files}\nResolve them, `git add` them, then run: git commit --no-edit\nOr go back: git merge --abort"
+        )));
+    }
+    let after = repo.head();
+    undo::remember(
+        repo,
+        &Action::Sync {
+            branch,
+            before,
+            after,
+        },
+    )?;
+    Ok(done)
+}
+
+// Finish
+
+#[derive(Debug, Default)]
+pub struct FinishOptions {
+    pub branches: Vec<String>,
+    pub all: bool,
+    pub dry_run: bool,
+    pub discard_ignored: bool,
+    pub offline: bool,
+}
+
+pub struct Outcome {
+    pub branch: String,
+    /// What was removed, or why the branch is kept.
+    pub result: Result<Finished, String>,
+}
+
+pub struct Finished {
+    pub tip: String,
+    pub worktree: Option<PathBuf>,
+    /// The commit in the base that has all of its changes.
+    pub merged_in: String,
+}
+
+pub struct FinishReport {
+    pub base: String,
+    pub outcomes: Vec<Outcome>,
+    /// Where to go when the caller's own worktree was removed.
+    pub go_to: Option<PathBuf>,
+}
+
+/// The commit in the base that proves a branch is merged, or why it is not proven.
+fn merged_in(repo: &Repo, base: &Base, branch: &str, tip: &str) -> Result<String, String> {
+    let base_ref = base.full_ref();
+    let fork = repo.output(&["merge-base", &base_ref, tip]);
+    let fork = fork.map_err(|_| format!("shares no history with {}", base.name()))?;
+    if fork == tip {
+        let log = [
+            "reflog",
+            "show",
+            "--format=%gs",
+            &format!("refs/heads/{branch}"),
+        ];
+        let log = repo.output(&log).unwrap_or_default();
+        let made = ["commit", "cherry-pick", "am:"];
+        let worked = log.lines().any(|l| made.iter().any(|m| l.starts_with(m)));
+        // A merge commit leaves the branch beside the first-parent line of the base.
+        let line = [
+            "rev-list",
+            "--first-parent",
+            &base_ref,
+            &format!("^{tip}^@"),
+        ];
+        let beside = || Ok::<_, String>(!repo.output(&line)?.lines().any(|c| c == tip));
+        return match worked || beside()? {
+            true => Ok(tip.into()),
+            false => Err("no commits of its own yet".into()),
+        };
+    }
+    let not_merged = || {
+        let own = count(repo, &base_ref, tip).unwrap_or_default();
+        format!("{own} commits are not merged into {}", base.name())
+    };
+    let changed = repo.output(&["diff", "--name-only", "-z", "--no-renames", &fork, tip])?;
+    if changed.is_empty() {
+        return Err("its commits change nothing overall, so a merge cannot be proven".into());
+    }
+    let paths = changed.split('\0').filter(|p| !p.is_empty()).take(100);
+    let paths: Vec<_> = paths.map(|p| format!(":(top,literal){p}")).collect();
+    let range = format!("{fork}..{base_ref}");
+    let mut log = vec![
+        "log",
+        "--first-parent",
+        "--format=%H %T",
+        MAX_MERGES,
+        &range,
+        "--",
+    ];
+    log.extend(paths.iter().map(String::as_str));
+    // Later commits in the base may change the same lines, so each state of the base is asked:
+    // when merging the branch into it changes nothing, it already had all of it.
+    for line in repo.output(&log)?.lines() {
+        let (commit, tree) = line.split_once(' ').ok_or_else(not_merged)?;
+        let merged = repo.output(&["merge-tree", "--write-tree", commit, tip]);
+        if merged.is_ok_and(|m| m == tree) {
+            return Ok(commit.into());
+        }
+    }
+    Err(not_merged())
+}
+
+pub fn finish(
+    repo: &Repo,
+    config: &Config,
+    options: &FinishOptions,
+) -> Result<FinishReport, Error> {
+    let current = current_branch(repo)?;
+    let names = match (options.all, options.branches.is_empty()) {
+        (true, _) => {
+            let list = ["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"];
+            let list = repo.output(&list)?;
+            list.lines().map(String::from).collect()
+        }
+        (false, false) => options.branches.clone(),
+        (false, true) if current.is_empty() => {
+            let why = "HEAD is detached. Name a branch, or pass --all";
+            return Err(Error::Other(why.into()));
+        }
+        (false, true) => vec![current.clone()],
+    };
+    let base = Base::fetch(repo, config, options.offline)?;
+    let here = repo.root().ok();
+    let main = Repo::at(main_worktree(repo)?);
+    let (mut outcomes, mut removed) = (Vec::new(), Vec::new());
+    let (mut left, mut go_to) = (None, None);
+    for branch in names {
+        if options.all && (branch == base.branch || TRUNKS.contains(&branch.as_str())) {
+            continue;
+        }
+        let all = worktrees(&main)?;
+        let tree = all.iter().find(|w| w.branch.as_deref() == Some(&branch));
+        let own = tree.is_some_and(|w| Some(&w.path) == here.as_ref());
+        let result = match judge(&main, &base, &branch, tree, options) {
+            Ok(_) if options.all && (own || tree.is_some_and(|w| w.main)) => {
+                Err(format!("merged, but in use. Run: cz-rs finish {branch}"))
+            }
+            Ok(found) if options.dry_run => Ok(found),
+            Ok(found) => remove(&main, &base, &branch, tree, &found, options).map(|kept| {
+                removed.push(kept);
+                if tree.is_some_and(|w| w.main) {
+                    left = Some(branch.clone());
+                } else if own {
+                    go_to = Some(all[0].path.clone());
+                }
+                found
+            }),
+            Err(why) => Err(why),
+        };
+        outcomes.push(Outcome { branch, result });
+    }
+    if !removed.is_empty() {
+        let home = if go_to.is_some() { &main } else { repo };
+        undo::remember(home, &Action::Finish { removed, left })?;
+    }
+    Ok(FinishReport {
+        base: base.name(),
+        outcomes,
+        go_to,
+    })
+}
+
+fn judge(
+    main: &Repo,
+    base: &Base,
+    branch: &str,
+    tree: Option<&Worktree>,
+    options: &FinishOptions,
+) -> Result<Finished, String> {
+    let name = format!("refs/heads/{branch}");
+    if !main.has_ref(&name) {
+        return Err("no such branch".into());
+    }
+    if branch == base.branch || TRUNKS.contains(&branch) {
+        return Err("this is a main branch. Name the branch to finish, or pass --all".into());
+    }
+    let tip = commit_of(main, &name)?;
+    let merged_in = merged_in(main, base, branch, &tip)?;
+    if let Some(tree) = tree {
+        if tree.locked {
+            return Err(format!("{} is locked", tree.path.display()));
+        }
+        if tree.main {
+            refuse_busy(main)?;
+            if changes(main, false)? > 0 {
+                return Err("there are uncommitted or untracked files".into());
+            }
+        } else {
+            unsafe_to_remove(&tree.path, options.discard_ignored)?;
+        }
+    }
+    let worktree = tree.filter(|t| !t.main).map(|t| t.path.clone());
+    Ok(Finished {
+        tip,
+        worktree,
+        merged_in,
+    })
+}
+
+fn remove(
+    main: &Repo,
+    base: &Base,
+    branch: &str,
+    tree: Option<&Worktree>,
+    found: &Finished,
+    options: &FinishOptions,
+) -> Result<Removed, String> {
+    let setting = |key| {
+        main.output(&["config", &format!("branch.{branch}.{key}")])
+            .ok()
+    };
+    let kept = Removed {
+        branch: branch.into(),
+        tip: found.tip.clone(),
+        worktree: found.worktree.clone(),
+        remote: setting("remote"),
+        merge: setting("merge"),
+    };
+    if tree.is_some_and(|t| t.main) {
+        main.output(&["switch", "--quiet", &base.branch])?;
+    }
+    if let Some(path) = &found.worktree {
+        // Looks again right before deleting. Git itself also refuses changed or untracked files.
+        unsafe_to_remove(path, options.discard_ignored)?;
+        remove_worktree(main, path)?;
+    }
+    delete_branch(main, branch, &found.tip)?;
+    Ok(kept)
+}
+
+pub(crate) fn remove_worktree(main: &Repo, path: &Path) -> Result<(), String> {
+    let text = path.to_str().ok_or("the folder name is not UTF-8")?;
+    main.output(&["worktree", "remove", "--", text])?;
+    // Only succeeds when it is empty: the shared folder goes with its last worktree.
+    let is_shared = |p: &&Path| p.to_string_lossy().ends_with("-worktrees");
+    if let Some(folder) = path.parent().filter(is_shared) {
+        let _ = std::fs::remove_dir(folder);
+    }
+    Ok(())
+}
+
+/// Deletes a branch only while it still points at `tip`.
+pub(crate) fn delete_branch(main: &Repo, branch: &str, tip: &str) -> Result<(), String> {
+    if commit_of(main, &format!("refs/heads/{branch}"))? != tip {
+        return Err("it changed in the meantime. Look again".into());
+    }
+    retry_locked(|| main.output(&["branch", "--quiet", "-D", branch])).map(|_| ())
+}

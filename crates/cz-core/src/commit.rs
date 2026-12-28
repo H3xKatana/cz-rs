@@ -1,5 +1,8 @@
 use crate::approve::{self, Person};
-use crate::{identity, message, message::Flaw, scan, Config, Error, Finding, Level, Message, Repo};
+use crate::{
+    flow, identity, message, message::Flaw, scan, undo, Config, Error, Finding, Level, Message,
+    Repo,
+};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
@@ -70,6 +73,12 @@ pub fn check(repo: &Repo, config: &Config, git_args: &[String]) -> Result<Vec<Fi
         let level = config.effective(level);
         found.extend(author.map(|text| Finding { level, text }));
     }
+    let branch = repo.output(&["branch", "--show-current"])?;
+    if let Some(text) = flow::name_problem(repo, config, &branch) {
+        let level = config.effective(config.rules.branch_name);
+        found.push(Finding { level, text });
+    }
+    found.retain(|f| f.level != Level::Off);
     sort_out(found)
 }
 
@@ -198,6 +207,7 @@ pub fn commit(
             "git reported success but made no commit".into(),
         ));
     }
+    undo::remember_commit(repo, &before)?;
     Ok(Committed {
         hash,
         header: message.header(),

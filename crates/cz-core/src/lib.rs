@@ -24,6 +24,7 @@ pub mod brief;
 pub mod commit;
 pub mod config;
 pub mod doctor;
+pub mod flow;
 mod gh;
 pub mod git;
 pub mod global;
@@ -43,6 +44,7 @@ pub mod stack;
 mod template;
 pub mod upgrade;
 pub mod watch;
+pub mod undo;
 
 pub use config::{Config, Level, Mode};
 pub use git::Repo;

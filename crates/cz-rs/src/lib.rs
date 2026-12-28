@@ -1,6 +1,7 @@
 //! Command line front end for `cz-core`.
 
 mod github;
+mod flow;
 mod prompt;
 mod protect;
 mod upgrade;
@@ -115,6 +116,8 @@ enum Cmd {
         #[arg(long)]
         apply: bool,
     },
+    #[command(flatten)]
+    Flow(flow::Cmd),
     #[command(hide = true)]
     AgentHook {
         /// Set by the hook that `setup --global` installs
@@ -310,6 +313,7 @@ fn perform(repo: Repo, command: Option<Cmd>) -> Result<i32, Error> {
             Some(QueueCmd::Add) => queue::add(&repo, &config::load(&repo)?, github::person()),
             Some(QueueCmd::Remove) => queue::remove(&repo, &config::load(&repo)?, github::person()),
         }?),
+        Some(Cmd::Flow(command)) => flow::run(&repo, command),
         Some(Cmd::PreCommit) => {
             warn(&hooks::pre_commit(&repo, &config::load(&repo)?)?);
             Ok(0)

@@ -827,7 +827,7 @@ fn risky_file(path: &str) -> Option<&'static str> {
 }
 
 /// What is wrong with the file, and the `.gitignore` line that covers it.
-fn junk_file(path: &str) -> Option<(&'static str, &'static str)> {
+pub(crate) fn junk_file(path: &str) -> Option<(&'static str, &'static str)> {
     let folders = [
         ("node_modules", "node_modules/"),
         ("__pycache__", "__pycache__/"),
