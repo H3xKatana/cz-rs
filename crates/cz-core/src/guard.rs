@@ -21,9 +21,12 @@ pub enum Stop {
     Ask(&'static str),
     /// Makes a commit, which needs a person only under some rules.
     Commit,
+    /// Makes a commit without cz-rs. Says how to do it through cz-rs. The hook refuses it where
+    /// the repo uses our message rules, and treats it as `Commit` elsewhere.
+    Raw(String),
     /// Publishes through cz-rs, which shows the text and asks by itself.
     Own(&'static str),
-    /// Different ones of the above in one command line, in order. Never a refusal.
+    /// Different ones of the above in one command line, in order. Never a `Deny`.
     Several(Vec<Stop>),
 }
 
@@ -41,10 +44,14 @@ impl From<String> for Stop {
 
 /// Returns the reason to refuse a command outright, phrased as what to do instead.
 pub fn inspect(command: &str) -> Option<String> {
-    match review(command) {
-        Some(Stop::Deny(reason)) => Some(reason),
+    let parts = match review(command)? {
+        Stop::Several(all) => all,
+        one => vec![one],
+    };
+    parts.into_iter().find_map(|stop| match stop {
+        Stop::Deny(reason) | Stop::Raw(reason) => Some(reason),
         _ => None,
-    }
+    })
 }
 
 /// Decides about a whole command line. A refusal outranks a question.
@@ -103,15 +110,20 @@ fn inspect_at(command: &str, depth: usize) -> Option<Stop> {
         let piped = before.replace(command).filter(|c| c.piped);
         inspect_one(command, piped.and_then(|c| c.heredoc.as_deref()), depth)
     }))?;
-    let Stop::Deny(reason) = stop else {
-        return Some(stop);
-    };
     // Agents assume an earlier `git add` in the same chain took effect.
     let chained = depth == 0 && parser.done.iter().filter(|c| c.top).count() > 1;
-    Some(if chained {
-        format!("Nothing ran, redo the other steps. {reason}").into()
-    } else {
-        reason.into()
+    if !chained {
+        return Some(stop);
+    }
+    let full = |reason| format!("Nothing ran, redo the other steps. {reason}");
+    let prefixed = |stop| match stop {
+        Stop::Deny(reason) => Stop::Deny(full(reason)),
+        Stop::Raw(reason) => Stop::Raw(full(reason)),
+        other => other,
+    };
+    Some(match stop {
+        Stop::Several(all) => Stop::Several(all.into_iter().map(prefixed).collect()),
+        one => prefixed(one),
     })
 }
 
@@ -742,15 +754,21 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
         "approve" if ours => {
             Some("Only the user can approve. Ask them to run: cz-rs approve".into())
         }
+        "setup" if ours && has("--undo") => Some(Stop::Ask("removes the cz-rs hooks")),
+        "setup" if ours && has("--global") => {
+            Some(Stop::Ask("changes your settings for all repos"))
+        }
         "commit" => {
             // Finishing a merge or amending content writes no new message.
             let long = |a: &String| a.starts_with("--message") || a.starts_with("--file");
             let writes = rest.iter().any(long) || short('m') || short('F');
             let keeps_message = has("--no-edit") && !writes && !skips_hooks;
+            let reason = format!("Commit through cz-rs. Run: {RECIPE}");
             match keeps_message {
                 _ if harmless(rest) => None,
                 true => Some(Stop::Commit),
-                false => Some(format!("Commit through cz-rs. Run: {RECIPE}").into()),
+                false if skips_hooks => Some(reason.into()),
+                false => Some(Stop::Raw(reason)),
             }
         }
         _ if skips_hooks => Some(KEEP_HOOKS.into()),

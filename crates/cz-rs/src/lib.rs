@@ -6,7 +6,9 @@ mod upgrade;
 
 use clap::{Args, Parser, Subcommand};
 use cz_core::setup::Agent;
-use cz_core::{approve, commit, config, doctor, guard, hooks, pr, queue, scan, setup, stack};
+use cz_core::{
+    approve, commit, config, doctor, global, guard, hooks, pr, queue, scan, setup, stack,
+};
 use cz_core::{Config, Error, Finding, Message, Repo};
 use std::{
     env,
@@ -41,6 +43,9 @@ enum Cmd {
         /// Remove what setup installed
         #[arg(long)]
         undo: bool,
+        /// Change your own agent settings instead, for all your repos
+        #[arg(long)]
+        global: bool,
     },
     /// Say what is wrong with the setup here and how to fix it
     Doctor,
@@ -83,7 +88,11 @@ enum Cmd {
     /// Install the newest release of cz-rs itself
     Upgrade(upgrade::UpgradeArgs),
     #[command(hide = true)]
-    AgentHook,
+    AgentHook {
+        /// Set by the hook that `setup --global` installs
+        #[arg(long)]
+        global: bool,
+    },
     #[command(hide = true)]
     PreCommit,
     #[command(hide = true)]
@@ -228,7 +237,11 @@ fn start() -> Result<i32, Error> {
     let tells_news = !matches!(
         command,
         Some(
-            Cmd::AgentHook | Cmd::PreCommit | Cmd::CommitMsg { .. } | Cmd::Git(_) | Cmd::Upgrade(_)
+            Cmd::AgentHook { .. }
+                | Cmd::PreCommit
+                | Cmd::CommitMsg { .. }
+                | Cmd::Git(_)
+                | Cmd::Upgrade(_)
         )
     );
     let code = perform(repo.clone(), command)?;
@@ -242,7 +255,12 @@ fn perform(repo: Repo, command: Option<Cmd>) -> Result<i32, Error> {
     match command {
         None => commit(&repo, CommitArgs::default()),
         Some(Cmd::Commit(args)) => commit(&repo, args),
-        Some(Cmd::Setup { agents, undo }) => setup(&repo, agents, undo),
+        Some(Cmd::Setup {
+            agents,
+            undo,
+            global: true,
+        }) => setup_global(agents, undo),
+        Some(Cmd::Setup { agents, undo, .. }) => setup(&repo, agents, undo),
         Some(Cmd::Doctor) => Ok(diagnose(&repo)),
         Some(Cmd::Check) => check(&repo),
         Some(Cmd::Approve) => approve(&repo),
@@ -261,7 +279,7 @@ fn perform(repo: Repo, command: Option<Cmd>) -> Result<i32, Error> {
             warn(&hooks::pre_commit(&repo, &config::load(&repo)?)?);
             Ok(0)
         }
-        Some(Cmd::AgentHook) => agent_hook(repo),
+        Some(Cmd::AgentHook { global }) => agent_hook(repo, global),
         Some(Cmd::CommitMsg { file }) => {
             warn(&hooks::commit_msg(&repo, &config::load(&repo)?, &file)?);
             Ok(0)
@@ -454,6 +472,45 @@ fn setup(repo: &Repo, mut agents: Vec<Agent>, undo: bool) -> Result<i32, Error> 
         println!("pi: trust this project when asked, the hook stays off until then");
     }
     println!("next: restart a running agent, then ask it to commit. Check with: cz-rs doctor");
+    if !global::is_installed() {
+        println!("for all your repos: cz-rs setup --global");
+    }
+    Ok(0)
+}
+
+fn setup_global(mut agents: Vec<Agent>, undo: bool) -> Result<i32, Error> {
+    if agents.is_empty() {
+        agents = match undo {
+            true => Agent::ALL.into(),
+            false => global::detect(),
+        };
+    }
+    if agents.is_empty() {
+        let known = Agent::ALL.map(Agent::name).join("|");
+        let fix = format!("Name yours: cz-rs setup --global --agent <{known}>");
+        return Err(Error::Other(format!("no agent found. {fix}")));
+    }
+    let (changes, kept) = global::plan(&agents, undo)?;
+    for (path, content) in &changes {
+        let verb = if content.is_some() { "write" } else { "remove" };
+        println!("will {verb} {}", path.display());
+    }
+    global::apply(&changes)?;
+    for path in kept {
+        println!("kept {}: it was edited", path.display());
+    }
+    if undo {
+        println!("ok your own hooks are removed, repos keep theirs");
+        return Ok(0);
+    }
+    let names: Vec<_> = agents.iter().map(|a| a.name()).collect();
+    println!("ok hooks active in all your repos: {}", names.join(" "));
+    if agents.contains(&Agent::Codex) {
+        println!("codex: approve the hook once with /hooks, it stays off until then");
+    }
+    println!(
+        "next: restart a running agent. Repos that do not use cz-rs keep their own commit format"
+    );
     Ok(0)
 }
 
@@ -558,12 +615,12 @@ fn printable(text: &str) -> String {
     text.chars().map(escape).collect()
 }
 
-fn agent_hook(repo: Repo) -> Result<i32, Error> {
+fn agent_hook(repo: Repo, global: bool) -> Result<i32, Error> {
     let answer = hooks::answer_within(Duration::from_secs(5), move || {
         let mut input = Vec::new();
         // A failed read leaves partial input, which is then denied as unreadable.
         let _ = io::stdin().read_to_end(&mut input);
-        hooks::agent_event(&repo, &String::from_utf8_lossy(&input))
+        hooks::agent_event(&repo, &String::from_utf8_lossy(&input), global)
     });
     if let Some(answer) = answer {
         println!("{answer}");

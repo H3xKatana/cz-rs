@@ -26,6 +26,7 @@ pub mod config;
 pub mod doctor;
 mod gh;
 pub mod git;
+pub mod global;
 pub mod guard;
 pub mod hooks;
 pub mod host;

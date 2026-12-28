@@ -3,6 +3,7 @@ use crate::{
     commit::{check, prepare, read},
     config,
     git::at,
+    global,
     guard::{self, Stop},
     message, Config, Error, Finding, Level, Mode, Repo,
 };
@@ -34,12 +35,15 @@ pub fn answer_within(
 }
 
 /// Answers a PreToolUse event with JSON, or `None` to let the command run.
-/// Unreadable input is denied, never waved through.
-pub fn agent_event(repo: &Repo, input: &str) -> Option<String> {
+/// Unreadable input is denied, never waved through. `global` is set by the user's hook for all repos.
+pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
     let Ok(event) = serde_json::from_str::<serde_json::Value>(input) else {
         return Some(answer("deny", "cz-rs could not read the hook input."));
     };
     let command = event["tool_input"]["command"].as_str()?;
+    if !global && event.get("turn_id").is_some() && global::answers_for_codex() {
+        return None;
+    }
     // The agent says where it runs; a leading `cd` inside the command is not followed.
     let repo = match event["cwd"].as_str() {
         Some(dir) => Repo::at(dir),
@@ -50,7 +54,14 @@ pub fn agent_event(repo: &Repo, input: &str) -> Option<String> {
         Stop::Several(all) => all,
         one => vec![one],
     };
-    let commits = stops.contains(&Stop::Commit);
+    let raw = stops.iter().find_map(|stop| match stop {
+        Stop::Raw(reason) => Some(reason),
+        _ => None,
+    });
+    if let Some(reason) = raw.filter(|_| !global::applies_alone(&repo)) {
+        return Some(answer("deny", reason));
+    }
+    let commits = raw.is_some() || stops.contains(&Stop::Commit);
     let asks_twice = stops.contains(&guard::PUSHES) && stops.contains(&guard::OPENS_PR);
     // Claude Code and Codex send `agent_id` only for a subagent.
     let subagent = event["agent_id"].as_str().is_some_and(|id| !id.is_empty());

@@ -1,4 +1,4 @@
-//! How cz-rs plugs into the agents: upgrades and failures.
+//! How cz-rs plugs into the agents: upgrades, failures and the hooks for all repos.
 //! Every test has its own home folder.
 #![cfg(unix)]
 use serde_json::{json, Value};
@@ -77,6 +77,20 @@ impl Machine {
     }
     fn in_repo(&self, file: &str, text: &str) -> PathBuf {
         write(&self.repo.join(file), text)
+    }
+    /// The decision and reason for a command, or two empty strings when it may run.
+    fn hook(&self, args: &[&str], command: &str, more: Value) -> (String, String) {
+        let mut event = json!({"tool_input": {"command": command}});
+        for (key, value) in more.as_object().unwrap() {
+            event[key] = value.clone();
+        }
+        decide(
+            self.command(env!("CARGO_BIN_EXE_cz-rs"), args),
+            &event.to_string(),
+        )
+    }
+    fn ask(&self, command: &str) -> (String, String) {
+        self.hook(&["agent-hook"], command, json!({"cz_dialog": true}))
     }
 }
 
@@ -184,4 +198,154 @@ fn a_hook_that_hangs_refuses_the_command() {
     assert_eq!(decision, "deny");
     assert!(reason.contains("took too long"), "{reason}");
     assert!(start.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn a_repo_setup_never_writes_to_the_home_folder() {
+    let m = Machine::new();
+    let shown = m.ok(&EVERY);
+    assert_eq!(fs::read_dir(&m.home).unwrap().count(), 0);
+    assert_eq!(shown.matches("--global").count(), 1, "{shown}");
+    m.ok(&["setup", "--global", "--agent", "claude"]);
+    assert!(!m.ok(&EVERY).contains("--global"));
+}
+
+#[test]
+fn global_setup_says_what_it_writes_and_undo_restores_it() {
+    let m = Machine::new();
+    let settings =
+        "{\n  \"env\": {\n    \"KEY\": \"v\"\n  },\n  \"hooks\": {\n    \"Stop\": []\n  }\n}";
+    let claude = m.in_home(USER_FILES[0], settings);
+    let old = m.in_home(".config/opencode/plugins/cz-rs.js", OLD_OPENCODE);
+    let install = [&EVERY[..], &["--global"]].concat();
+    let shown = m.ok(&install);
+    for file in USER_FILES {
+        let path = m.home.join(file);
+        assert!(shown.contains(&format!("will write {}\n", path.display())));
+        assert!(read(path).contains("cz-rs"));
+    }
+    assert!(!old.exists() && shown.contains(&format!("will remove {}\n", old.display())));
+    let now: Value = serde_json::from_str(&read(&claude)).unwrap();
+    assert_eq!(now["env"]["KEY"], "v");
+    assert_eq!(fs::read_dir(&m.repo).unwrap().count(), 1, "only .git");
+    assert!(
+        !m.ok(&install).contains("will "),
+        "a second run changes nothing"
+    );
+    m.ok(&["setup", "--global", "--undo"]);
+    assert_eq!(read(&claude), settings);
+    assert!(USER_FILES[1..].iter().all(|f| !m.home.join(f).exists()));
+}
+
+#[test]
+fn global_undo_keeps_an_edited_plugin() {
+    let m = Machine::new();
+    let pi = m.in_home(USER_FILES[3], "// mine");
+    assert!(m.ok(&["setup", "--global", "--undo"]).contains("kept "));
+    let refused = m.cz(&["setup", "--global", "--agent", "claude", "--agent", "pi"]);
+    assert!(err(&refused).contains("differs"));
+    assert!(!m.home.join(USER_FILES[0]).exists());
+    assert_eq!(read(pi), "// mine");
+}
+
+#[test]
+fn a_failed_global_setup_puts_everything_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let m = Machine::new();
+    let claude = m.in_home(USER_FILES[0], "{\"model\": \"x\"}");
+    let locked = m.home.join(".pi/agent");
+    fs::create_dir_all(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    let failed = m.cz(&[&EVERY[..], &["--global"]].concat());
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!failed.status.success() && err(&failed).contains("cz-rs.ts"));
+    assert_eq!(read(claude), "{\"model\": \"x\"}");
+    assert!(USER_FILES[1..].iter().all(|f| !m.home.join(f).exists()));
+}
+
+#[test]
+fn an_agent_needs_a_person_to_change_or_remove_the_hooks() {
+    let m = Machine::new();
+    for command in [
+        "cz-rs setup --undo",
+        "cz-rs setup --global",
+        "cz setup --global --undo --agent claude",
+        "cd x && cz-rs -C . setup --agent pi --undo",
+    ] {
+        assert_eq!(m.ask(command).0, "ask", "{command}");
+    }
+    assert_eq!(m.ask("cz-rs setup --agent claude").0, "");
+}
+
+#[test]
+fn repos_that_never_chose_cz_rs_keep_their_commit_format() {
+    let m = Machine::new();
+    assert_eq!(m.ask("git commit -m x").0, "deny", "no global setup");
+    m.ok(&["setup", "--global", "--agent", "claude"]);
+    assert_eq!(m.ask("git commit -m x").0, "");
+    assert_eq!(m.ask("git commit -m x --no-verify").0, "deny");
+    assert_eq!(m.ask("git commit -m x && git reset --hard").0, "deny");
+    let (decision, reason) = m.ask("git commit -m x && git push && gh release create v1");
+    assert_eq!(decision, "ask");
+    for what in ["commits", "pushes to a remote", "release"] {
+        assert!(reason.contains(what), "{what} is missing in: {reason}");
+    }
+    let subagent = |command| {
+        m.hook(
+            &["agent-hook"],
+            command,
+            json!({"agent_id": "a", "cz_dialog": true}),
+        )
+    };
+    assert_eq!(subagent("git commit -m x").0, "");
+    let (decision, reason) = subagent("git commit -m x && git push");
+    assert!(
+        decision == "deny" && reason.contains("subagent"),
+        "{reason}"
+    );
+    // Any one sign that the repo uses cz-rs brings the message rules back.
+    for file in ["cz.toml", ".codex/hooks.json"] {
+        let path = m.in_repo(file, "# cz-rs agent-hook\n");
+        fs::write(
+            &path,
+            if file == "cz.toml" {
+                ""
+            } else {
+                "cz-rs agent-hook"
+            },
+        )
+        .unwrap();
+        assert_eq!(m.ask("git commit -m x").0, "deny", "{file}");
+        fs::remove_file(path).unwrap();
+        assert_eq!(m.ask("git commit -m x").0, "");
+    }
+    m.ok(&["setup", "--agent", "claude"]);
+    fs::remove_dir_all(m.repo.join(".claude")).unwrap();
+    assert_eq!(m.ask("git commit -m x").0, "deny", "git hooks");
+}
+
+#[test]
+fn codex_gets_one_answer_from_the_global_hook_once_it_is_trusted() {
+    let m = Machine::new();
+    m.ok(&["setup", "--agent", "codex"]);
+    m.ok(&["setup", "--global", "--agent", "codex"]);
+    let event = json!({"hook_event_name": "PreToolUse", "turn_id": "t"});
+    let repo = || m.hook(&["agent-hook"], "git push -f", event.clone()).0;
+    let global = || {
+        let args = ["agent-hook", "--global"];
+        m.hook(&args, "git push -f", event.clone()).0
+    };
+    assert_eq!((repo().as_str(), global().as_str()), ("deny", "deny"));
+    let hooks = m.home.join(".codex/hooks.json");
+    let state = format!("[hooks.state.\"{}:pre_tool_use:0:0\"]\n", hooks.display());
+    m.in_home(
+        ".codex/config.toml",
+        &format!("{state}trusted_hash = \"sha256:x\"\n"),
+    );
+    assert_eq!((repo().as_str(), global().as_str()), ("", "deny"));
+    let off = format!("{state}trusted_hash = \"sha256:x\"\nenabled = false\n");
+    m.in_home(".codex/config.toml", &off);
+    assert_eq!(repo(), "deny");
+    // Another agent's events carry no turn id and are not affected.
+    assert_eq!(m.ask("git push -f").0, "deny");
 }

@@ -100,8 +100,15 @@ Writes the git hooks `commit-msg` and `pre-commit`, and one hook for each agent 
 |---|---|
 | `--agent` | Install for this agent: `claude`, `codex`, `opencode` or `pi`. Repeatable. Replaces the search |
 | `--undo` | Remove what setup installed. Without `--agent` it covers all four |
+| `--global` | Change your own agent settings instead, for all your repos. Prints each file first. With `--undo` it removes only those |
 
 You can run it again at any time. It keeps other settings and hooks, and never edits a hook it did not write. If one is in the way, it prints the line to add and exits 1. Setup for each agent is described under [Integrations](integrations/).
+
+Without `--global`, setup writes only inside the repo. An agent needs your approval to run it with `--global` or `--undo`. In a repo that does not use `cz-rs`, a global hook still guards pushes and destructive commands, but leaves the commit format alone ([ADR 0030](adr/0030-agent-integrations.md)).
+
+## `cz-rs doctor`
+
+Reads the git hooks, the agent hooks, the configuration, the author and the login state of `gh`. It prints one `error:` line for each problem, with the command that fixes it, and exits 1. Without a problem it prints one `ok` line. It changes nothing.
 
 ## `cz-rs approve`
 
@@ -118,7 +125,7 @@ Requests that an agent makes at the same commit within ten minutes wait together
 | You say no, or press Esc | The requests shown are deleted, exit 0 |
 | No terminal | `error: approval needs a person at a terminal`, exit 1 |
 
-Claude Code, and pi with a user interface, ask in their own dialog. You do not need this command there.
+Claude Code, opencode, and pi with a user interface, ask in their own dialog. You do not need this command there.
 
 ## `cz-rs upgrade`
 
