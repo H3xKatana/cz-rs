@@ -45,6 +45,7 @@ pub mod setup;
 pub mod split;
 pub mod stack;
 mod template;
+pub mod trees;
 pub mod undo;
 pub mod upgrade;
 pub mod versions;

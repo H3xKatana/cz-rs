@@ -9,6 +9,9 @@ Several agents and people work in one repository at the same time, each on a cle
 | `cz start feat/add-login` | New branch from the up-to-date base. `--worktree[=<path>]` gives it its own folder. `--issue 12` names it `feat/issue-12-add-login`. |
 | `cz sync` | Merges the base into the current branch. |
 | `cz finish [<branch>...]` | Removes merged branches and their worktrees. Without a name: the current branch. `--all`: every merged branch. `--dry-run` only lists. |
+| `cz trees [--json]` | One line for every worktree: branch, changes, commits ahead and behind, merged or not, last activity, locked or missing. |
+| `cz trees open feat/x` | Prints the folder of a branch, and makes it first when there is none. |
+| `cz trees clean` | Shows which worktrees can go. `--apply` removes them. |
 | `cz undo` | Reverses the last `commit`, `start`, `sync` or `finish` made here. |
 | `cz split` | Proposes how to split a mixed tree into few commits. |
 
@@ -40,6 +43,12 @@ These names hide git aliases of the same name. `git <alias>` still runs them.
 - **F13** Each removal prints the commit and the commands that restore it. Nothing on a remote is deleted.
 - **F14** A named branch that is kept makes the command exit 1.
 
+## Trees
+- **F27** The overview changes nothing and takes no lock, so it never disturbs a running agent. It compares with the base as last fetched. `--json` has the same facts as an array.
+- **F28** `trees open` prints only the path on stdout, so an agent can use it directly. An existing worktree is reused, one that another agent is creating is waited for, a branch that is only on the remote is fetched, and a folder deleted by hand is made again. Two calls at once get the same folder.
+- **F29** `trees clean` removes a linked worktree and its branch when the branch is merged (F10) or never had a commit, and nothing happened there for a day (`--idle <days>`): an agent may still stand in a worktree that was merged a moment ago. When only the folder is missing, git's record of it goes and the branch stays. F11 to F13 apply. The worktree it runs in, locked ones, those being created, and those without a branch are kept.
+- **F30** `[trees] copy` and `link` name ignored files a new worktree needs, such as `.env` or `node_modules`. Only files inside the repository that git ignores in both places are taken, nothing is overwritten, and their content is never printed. An unchanged copy does not keep a worktree from being removed, a changed one does.
+
 ## Undo
 - **F15** A commit is undone by moving the branch back. Its changes stay staged.
 - **F16** It refuses when the commit is published, when anything came after the action, when a started branch has commits or its folder has files git cannot restore, or when the commit is a merge.
@@ -55,6 +64,7 @@ These names hide git aliases of the same name. `git <alias>` still runs them.
 ## Not included
 - Stacked branches: another module builds them. `start` always starts from the base.
 - Rebase, conflict resolution, stash, and deleting branches on a remote.
+- Knowing whether a program still runs in a worktree. `finish` removes a merged and clean one at once, `trees clean` only after a day.
 - Undo of a release, of more than one action, or of plain git commands.
 - Splitting the changes inside one file.
 

@@ -6,7 +6,7 @@ use crate::{
         self, current_branch, delete_branch, refuse_busy, remove_worktree, short, unsafe_to_remove,
     },
     git::at,
-    Error, Repo,
+    Config, Error, Repo,
 };
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
@@ -72,7 +72,7 @@ pub(crate) fn forget(repo: &Repo) -> Result<(), String> {
 }
 
 /// Undoes the last action and says what is different now.
-pub fn undo(repo: &Repo) -> Result<String, Error> {
+pub fn undo(repo: &Repo, config: &Config) -> Result<String, Error> {
     refuse_busy(repo)?;
     let action = fs::read_to_string(path(repo)?).ok();
     let action = action.and_then(|text| serde_json::from_str(&text).ok());
@@ -83,7 +83,7 @@ pub fn undo(repo: &Repo) -> Result<String, Error> {
             before,
             after,
         } => (undo_commit(repo, &branch, &before, &after)?, None),
-        Action::Start { branch, at, before } => undo_start(repo, &branch, &at, before)?,
+        Action::Start { branch, at, before } => undo_start(repo, config, &branch, &at, before)?,
         Action::Sync {
             branch,
             before,
@@ -131,6 +131,7 @@ fn undo_commit(repo: &Repo, branch: &str, before: &str, after: &str) -> Result<S
 
 fn undo_start(
     repo: &Repo,
+    config: &Config,
     branch: &str,
     at: &str,
     before: Option<String>,
@@ -140,7 +141,8 @@ fn undo_start(
     let main = Repo::at(&main_path);
     let Some(before) = before else {
         let path = repo.root()?;
-        unsafe_to_remove(&path, false).map_err(|e| e.replace(", or pass --discard-ignored", ""))?;
+        unsafe_to_remove(&path, config, false)
+            .map_err(|e| e.replace(", or pass --discard-ignored", ""))?;
         remove_worktree(&main, &path)?;
         delete_branch(&main, branch, at)?;
         let done = format!(

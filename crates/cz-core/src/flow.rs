@@ -2,7 +2,7 @@
 
 use crate::{
     git::at,
-    scan, setup,
+    scan, setup, trees,
     undo::{self, Action, Removed},
     Config, Error, Level, Repo,
 };
@@ -120,7 +120,9 @@ impl Base {
 
 /// Parallel calls compete for git's lock files, and git reads worktrees that another call is
 /// still writing. The loser only has to try again.
-fn retry_locked(mut run: impl FnMut() -> Result<String, String>) -> Result<String, String> {
+pub(crate) fn retry_locked(
+    mut run: impl FnMut() -> Result<String, String>,
+) -> Result<String, String> {
     // Git's messages may be translated, but they always name the ref or the file.
     let signs = ["'refs/", ".lock", " worktrees/", "/worktrees/"];
     let mut left = 50;
@@ -290,8 +292,11 @@ fn new_name(config: &Config, name: &str, issue: Option<&str>) -> Result<String, 
 pub(crate) struct Worktree {
     pub path: PathBuf,
     pub branch: Option<String>,
-    locked: bool,
-    main: bool,
+    pub head: String,
+    /// The reason, which may be empty.
+    pub locked: Option<String>,
+    pub main: bool,
+    pub bare: bool,
 }
 
 pub(crate) fn worktrees(repo: &Repo) -> Result<Vec<Worktree>, String> {
@@ -302,20 +307,28 @@ pub(crate) fn worktrees(repo: &Repo) -> Result<Vec<Worktree>, String> {
             found.push(Worktree {
                 path: path.into(),
                 branch: None,
-                locked: false,
+                head: String::new(),
+                locked: None,
                 main: found.is_empty(),
+                bare: false,
             });
         } else if let Some(last) = found.last_mut() {
             if let Some(branch) = line.strip_prefix("branch refs/heads/") {
                 last.branch = Some(branch.into());
             }
-            last.locked |= line == "locked" || line.starts_with("locked ");
+            if let Some(head) = line.strip_prefix("HEAD ") {
+                last.head = head.into();
+            }
+            if let Some(why) = line.strip_prefix("locked") {
+                last.locked = Some(why.trim().into());
+            }
+            last.bare |= line == "bare";
         }
     }
     Ok(found)
 }
 
-fn find_worktree(repo: &Repo, branch: &str) -> Result<Option<Worktree>, String> {
+pub(crate) fn find_worktree(repo: &Repo, branch: &str) -> Result<Option<Worktree>, String> {
     let mut all = worktrees(repo)?.into_iter();
     Ok(all.find(|w| w.branch.as_deref() == Some(branch)))
 }
@@ -329,7 +342,11 @@ pub(crate) fn main_worktree(repo: &Repo) -> Result<PathBuf, String> {
 }
 
 /// Why removing this linked worktree would lose something.
-pub(crate) fn unsafe_to_remove(path: &Path, discard_ignored: bool) -> Result<(), String> {
+pub(crate) fn unsafe_to_remove(
+    path: &Path,
+    config: &Config,
+    discard_ignored: bool,
+) -> Result<(), String> {
     if !path.exists() {
         return Ok(());
     }
@@ -351,7 +368,10 @@ pub(crate) fn unsafe_to_remove(path: &Path, discard_ignored: bool) -> Result<(),
             scan::junk_file(file).is_some() || folders.any(|f| BUILD_FOLDERS.contains(&f))
         };
         let entries = list.split('\0').filter_map(|e| e.strip_prefix("!! "));
-        ignored.extend(entries.filter(|f| !is_junk(f)).map(String::from));
+        let entries = entries.filter(|f| !is_junk(f));
+        let main = main_worktree(&repo)?;
+        let entries = entries.filter(|f| !trees::is_brought(&main, path, config, f));
+        ignored.extend(entries.map(String::from));
     }
     if let Some(first) = ignored.first() {
         return Err(format!(
@@ -398,17 +418,24 @@ pub struct Started {
     pub notes: Vec<String>,
 }
 
-/// Gives a new worktree what git does not: the agent hooks the other folders have.
-pub(crate) fn equip(repo: &Repo, path: &Path) -> Vec<String> {
+/// Gives a new worktree what git does not: the ignored files the config names, and the agent
+/// hooks the other folders have.
+pub(crate) fn equip(repo: &Repo, config: &Config, path: &Path) -> Vec<String> {
     let from = [main_worktree(repo).ok(), repo.root().ok()];
     let from: Vec<_> = from.into_iter().flatten().collect();
+    let mut notes = match from.first() {
+        Some(main) => trees::bring(main, path, config),
+        None => Vec::new(),
+    };
     match setup::follow(&from, &Repo::at(path)) {
-        Ok(names) if names.is_empty() => Vec::new(),
-        Ok(names) => vec![format!("agent hooks installed there: {}", names.join(" "))],
-        Err(e) => vec![format!(
-            "agent hooks are missing there, agents run unchecked: {e}"
-        )],
+        Ok(names) if names.is_empty() => {}
+        Ok(names) => notes.push(format!("agent hooks installed there: {}", names.join(" "))),
+        Err(e) => {
+            let why = format!("agent hooks are missing there, agents run unchecked: {e}");
+            notes.push(why);
+        }
     }
+    notes
 }
 
 pub fn start(
@@ -459,7 +486,7 @@ pub fn start(
     };
     let home = worktree.as_ref().map_or(repo.clone(), Repo::at);
     undo::remember(&home, &action)?;
-    let notes = worktree.as_ref().map(|path| equip(repo, path));
+    let notes = worktree.as_ref().map(|path| equip(repo, config, path));
     Ok(Started {
         branch,
         base: base.name(),
@@ -475,32 +502,60 @@ fn add_worktree(
     at: &str,
     path: Option<&Path>,
 ) -> Result<PathBuf, String> {
-    let path = match path {
-        Some(path) => path.to_path_buf(),
-        None => {
-            let main = main_worktree(repo)?;
-            let name = main.file_name().unwrap_or_default().to_string_lossy();
-            let folder = format!("{}-worktrees", name.trim_end_matches(".git"));
-            main.with_file_name(folder).join(branch.replace('/', "-"))
+    let chosen = path.map_or_else(|| default_folder(repo, branch), |p| Ok(p.to_path_buf()))?;
+    if path.is_none() {
+        claim(&chosen).map_err(|e| {
+            format!("{e}. Another agent may be creating it. If none is, remove that empty folder")
+        })?;
+    }
+    // Creating a branch is atomic too, so exactly one of two equal calls wins.
+    let made = retry_locked(|| repo.output(&["branch", "--no-track", branch, at]));
+    if let Err(e) = made {
+        let _ = path.is_none().then(|| fs::remove_dir(&chosen));
+        return Err(e);
+    }
+    place_worktree(repo, branch, &chosen).or_else(|e| {
+        // A failing checkout hook leaves the folder. The branch is ours, so it is too.
+        let made = find_worktree(repo, branch)?.map(|w| w.path);
+        if let Some(path) = made.as_ref().and_then(|p| p.to_str()) {
+            repo.output(&["worktree", "remove", "--force", "--", path])?;
+        } else if path.is_none() {
+            let _ = fs::remove_dir(&chosen);
         }
-    };
-    let text = path.to_str().ok_or("the folder name is not UTF-8")?;
-    // The branch comes first: creating it is atomic, so exactly one of two equal calls wins.
-    retry_locked(|| repo.output(&["branch", "--no-track", branch, at]))?;
-    let add = ["worktree", "add", "--quiet", "--", text, branch];
-    let added = retry_locked(|| repo.output(&add));
-    let made = find_worktree(repo, branch)?.map(|w| w.path);
-    match (added, made) {
-        (Ok(_), Some(path)) => Ok(path),
-        (added, made) => {
-            // A failing checkout hook leaves the folder. The branch is ours, so it is too.
-            if let Some(path) = made.as_ref().and_then(|p| p.to_str()) {
-                repo.output(&["worktree", "remove", "--force", "--", path])?;
-            }
-            repo.output(&["branch", "--quiet", "-D", branch])?;
-            Err(added.err().unwrap_or("git made no worktree".into()))
+        repo.output(&["branch", "--quiet", "-D", branch])?;
+        Err(e)
+    })
+}
+
+/// Where a worktree goes by default: next to the main one.
+pub(crate) fn default_folder(repo: &Repo, branch: &str) -> Result<PathBuf, String> {
+    let main = main_worktree(repo)?;
+    let name = main.file_name().unwrap_or_default().to_string_lossy();
+    let folder = format!("{}-worktrees", name.trim_end_matches(".git"));
+    Ok(main.with_file_name(folder).join(branch.replace('/', "-")))
+}
+
+/// Creates the empty folder. That is atomic, so only one agent goes on to fill it.
+pub(crate) fn claim(path: &Path) -> Result<(), String> {
+    loop {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| at(parent, e))?;
+        }
+        match fs::create_dir(path) {
+            // Another agent removed the shared parent with its last worktree. Again.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            done => return done.map_err(|e| at(path, e)),
         }
     }
+}
+
+/// Checks out an existing branch in this folder.
+pub(crate) fn place_worktree(repo: &Repo, branch: &str, path: &Path) -> Result<PathBuf, String> {
+    let text = path.to_str().ok_or("the folder name is not UTF-8")?;
+    let add = ["worktree", "add", "--quiet", "--", text, branch];
+    retry_locked(|| repo.output(&add))?;
+    let made = find_worktree(repo, branch)?.map(|w| w.path);
+    made.ok_or("git made no worktree".into())
 }
 
 // Sync
@@ -590,6 +645,8 @@ pub struct FinishOptions {
     pub all: bool,
     pub dry_run: bool,
     pub discard_ignored: bool,
+    /// Also branches without commits of their own.
+    pub unused: bool,
     pub offline: bool,
 }
 
@@ -602,8 +659,19 @@ pub struct Outcome {
 pub struct Finished {
     pub tip: String,
     pub worktree: Option<PathBuf>,
-    /// The commit in the base that has all of its changes.
-    pub merged_in: String,
+    /// The commit in the base that has all of its changes. `None` when it has no commits.
+    pub merged_in: Option<String>,
+}
+
+impl Finished {
+    /// The commands that bring it back.
+    pub fn restore(&self, branch: &str) -> String {
+        let mut commands = format!("git branch {branch} {}", short(&self.tip));
+        if let Some(path) = &self.worktree {
+            commands += &format!(" && git worktree add '{}' {branch}", path.display());
+        }
+        commands
+    }
 }
 
 pub struct FinishReport {
@@ -613,11 +681,30 @@ pub struct FinishReport {
     pub go_to: Option<PathBuf>,
 }
 
-/// The commit in the base that proves a branch is merged, or why it is not proven.
-fn merged_in(repo: &Repo, base: &Base, branch: &str, tip: &str) -> Result<String, String> {
+pub(crate) enum Merge {
+    /// The commit in the base that proves it.
+    Into(String),
+    /// It never had a commit of its own.
+    Unused,
+    /// Not proven, and why.
+    No(String),
+}
+
+pub(crate) fn is_trunk(base: Option<&Base>, branch: &str) -> bool {
+    TRUNKS.contains(&branch) || base.is_some_and(|b| b.branch == branch)
+}
+
+/// Whether the base has everything of a branch. Only a proof counts as merged.
+pub(crate) fn merge_state(
+    repo: &Repo,
+    base: &Base,
+    branch: &str,
+    tip: &str,
+) -> Result<Merge, String> {
     let base_ref = base.full_ref();
-    let fork = repo.output(&["merge-base", &base_ref, tip]);
-    let fork = fork.map_err(|_| format!("shares no history with {}", base.name()))?;
+    let Ok(fork) = repo.output(&["merge-base", &base_ref, tip]) else {
+        return Ok(Merge::No(format!("shares no history with {}", base.name())));
+    };
     if fork == tip {
         let log = [
             "reflog",
@@ -637,8 +724,8 @@ fn merged_in(repo: &Repo, base: &Base, branch: &str, tip: &str) -> Result<String
         ];
         let beside = || Ok::<_, String>(!repo.output(&line)?.lines().any(|c| c == tip));
         return match worked || beside()? {
-            true => Ok(tip.into()),
-            false => Err("no commits of its own yet".into()),
+            true => Ok(Merge::Into(tip.into())),
+            false => Ok(Merge::Unused),
         };
     }
     let not_merged = || {
@@ -647,7 +734,8 @@ fn merged_in(repo: &Repo, base: &Base, branch: &str, tip: &str) -> Result<String
     };
     let changed = repo.output(&["diff", "--name-only", "-z", "--no-renames", &fork, tip])?;
     if changed.is_empty() {
-        return Err("its commits change nothing overall, so a merge cannot be proven".into());
+        let why = "its commits change nothing overall, so a merge cannot be proven";
+        return Ok(Merge::No(why.into()));
     }
     let paths = changed.split('\0').filter(|p| !p.is_empty()).take(100);
     let paths: Vec<_> = paths.map(|p| format!(":(top,literal){p}")).collect();
@@ -667,10 +755,10 @@ fn merged_in(repo: &Repo, base: &Base, branch: &str, tip: &str) -> Result<String
         let (commit, tree) = line.split_once(' ').ok_or_else(not_merged)?;
         let merged = repo.output(&["merge-tree", "--write-tree", commit, tip]);
         if merged.is_ok_and(|m| m == tree) {
-            return Ok(commit.into());
+            return Ok(Merge::Into(commit.into()));
         }
     }
-    Err(not_merged())
+    Ok(Merge::No(not_merged()))
 }
 
 pub fn finish(
@@ -698,18 +786,18 @@ pub fn finish(
     let (mut outcomes, mut removed) = (Vec::new(), Vec::new());
     let (mut left, mut go_to) = (None, None);
     for branch in names {
-        if options.all && (branch == base.branch || TRUNKS.contains(&branch.as_str())) {
+        if options.all && is_trunk(Some(&base), &branch) {
             continue;
         }
         let all = worktrees(&main)?;
         let tree = all.iter().find(|w| w.branch.as_deref() == Some(&branch));
         let own = tree.is_some_and(|w| Some(&w.path) == here.as_ref());
-        let result = match judge(&main, &base, &branch, tree, options) {
+        let result = match judge(&main, &base, config, &branch, tree, options) {
             Ok(_) if options.all && (own || tree.is_some_and(|w| w.main)) => {
                 Err(format!("merged, but in use. Run: cz-rs finish {branch}"))
             }
             Ok(found) if options.dry_run => Ok(found),
-            Ok(found) => remove(&main, &base, &branch, tree, &found, options).map(|kept| {
+            Ok(found) => remove(&main, &base, config, &branch, tree, &found, options).map(|kept| {
                 removed.push(kept);
                 if tree.is_some_and(|w| w.main) {
                     left = Some(branch.clone());
@@ -733,9 +821,10 @@ pub fn finish(
     })
 }
 
-fn judge(
+pub(crate) fn judge(
     main: &Repo,
     base: &Base,
+    config: &Config,
     branch: &str,
     tree: Option<&Worktree>,
     options: &FinishOptions,
@@ -744,13 +833,18 @@ fn judge(
     if !main.has_ref(&name) {
         return Err("no such branch".into());
     }
-    if branch == base.branch || TRUNKS.contains(&branch) {
+    if is_trunk(Some(base), branch) {
         return Err("this is a main branch. Name the branch to finish, or pass --all".into());
     }
     let tip = commit_of(main, &name)?;
-    let merged_in = merged_in(main, base, branch, &tip)?;
+    let merged_in = match merge_state(main, base, branch, &tip)? {
+        Merge::Into(commit) => Some(commit),
+        Merge::Unused if options.unused => None,
+        Merge::Unused => return Err("no commits of its own yet".into()),
+        Merge::No(why) => return Err(why),
+    };
     if let Some(tree) = tree {
-        if tree.locked {
+        if tree.locked.is_some() {
             return Err(format!("{} is locked", tree.path.display()));
         }
         if tree.main {
@@ -759,7 +853,7 @@ fn judge(
                 return Err("there are uncommitted or untracked files".into());
             }
         } else {
-            unsafe_to_remove(&tree.path, options.discard_ignored)?;
+            unsafe_to_remove(&tree.path, config, options.discard_ignored)?;
         }
     }
     let worktree = tree.filter(|t| !t.main).map(|t| t.path.clone());
@@ -770,9 +864,10 @@ fn judge(
     })
 }
 
-fn remove(
+pub(crate) fn remove(
     main: &Repo,
     base: &Base,
+    config: &Config,
     branch: &str,
     tree: Option<&Worktree>,
     found: &Finished,
@@ -794,7 +889,7 @@ fn remove(
     }
     if let Some(path) = &found.worktree {
         // Looks again right before deleting. Git itself also refuses changed or untracked files.
-        unsafe_to_remove(path, options.discard_ignored)?;
+        unsafe_to_remove(path, config, options.discard_ignored)?;
         remove_worktree(main, path)?;
     }
     delete_branch(main, branch, &found.tip)?;
@@ -815,7 +910,7 @@ pub(crate) fn remove_worktree(main: &Repo, path: &Path) -> Result<(), String> {
     }
     if let Err(e) = main.output(&["worktree", "remove", "--", text]) {
         // It stays in use, so it gets its hooks back.
-        let _ = setup::follow(&[PathBuf::from(&main.root()?)], &repo);
+        let _ = setup::follow(&[main_worktree(main)?], &repo);
         return Err(e);
     }
     // Only succeeds when it is empty: the shared folder goes with its last worktree.

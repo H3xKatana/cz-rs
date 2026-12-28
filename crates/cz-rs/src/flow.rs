@@ -2,7 +2,7 @@
 
 use crate::github;
 use clap::{Args, Subcommand};
-use cz_core::{changelog, config, flow, release, split, undo, Error, Repo};
+use cz_core::{changelog, config, flow, release, split, trees, undo, Error, Repo};
 use std::path::PathBuf;
 
 #[derive(Subcommand)]
@@ -32,6 +32,14 @@ pub enum Cmd {
     },
     /// Remove merged branches and their worktrees
     Finish(Finish),
+    /// List every worktree, open one, or clean up old ones
+    Trees {
+        #[command(subcommand)]
+        command: Option<Trees>,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Reverse the last commit, start, sync or finish made here
     Undo,
     /// Propose how to split changed files into few commits. Changes nothing
@@ -53,6 +61,27 @@ pub enum Cmd {
         /// Only commit, on a local release branch for a pull request
         #[arg(long)]
         branch: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum Trees {
+    /// Print the folder of a branch, and make it first when there is none
+    Open { branch: String },
+    /// Show which worktrees can go: merged, never used, or without a folder
+    Clean {
+        /// Remove them
+        #[arg(long)]
+        apply: bool,
+        /// Days without activity before one can go
+        #[arg(long, value_name = "DAYS", default_value_t = 1)]
+        idle: u64,
+        /// Also those with ignored files that git cannot restore
+        #[arg(long)]
+        discard_ignored: bool,
+        /// Use the last known state of the remote
+        #[arg(long)]
+        offline: bool,
     },
 }
 
@@ -119,8 +148,9 @@ pub fn run(repo: &Repo, command: Cmd) -> Result<i32, Error> {
             push,
             branch,
         } => release(repo, version.as_deref(), push, branch),
+        Cmd::Trees { command, json } => trees(repo, command, json),
         Cmd::Undo => {
-            println!("ok {}", undo::undo(repo)?);
+            println!("ok {}", undo::undo(repo, &config::load(repo)?)?);
             Ok(0)
         }
     }
@@ -132,6 +162,7 @@ fn finish(repo: &Repo, args: Finish) -> Result<i32, Error> {
         all: args.all,
         dry_run: args.dry_run,
         discard_ignored: args.discard_ignored,
+        unused: false,
         offline: args.offline,
     };
     let report = flow::finish(repo, &config::load(repo)?, &options)?;
@@ -151,16 +182,14 @@ fn finish(repo: &Repo, args: Finish) -> Result<i32, Error> {
         } else {
             "removed"
         };
-        let tip = flow::short(&done.tip);
-        let (mut place, mut restore) = (String::new(), format!("git branch {branch} {tip}"));
-        if let Some(path) = &done.worktree {
-            place = format!(" and {}", path.display());
-            restore += &format!(" && git worktree add '{}' {branch}", path.display());
-        }
+        let place = done.worktree.as_ref();
+        let place = place.map(|p| format!(" and {}", p.display()));
         println!(
-            "{word} {branch}{place}: merged in {} {}. Restore: {restore}",
+            "{word} {branch}{}: merged in {} {}. Restore: {}",
+            place.unwrap_or_default(),
             report.base,
-            flow::short(&done.merged_in)
+            flow::short(done.merged_in.as_deref().unwrap_or_default()),
+            done.restore(branch)
         );
     }
     if report.outcomes.is_empty() {
@@ -230,6 +259,61 @@ fn split(repo: &Repo) -> Result<i32, Error> {
         println!("\ngit add -- {}", files.join(" "));
         let kind = group.kind.unwrap_or("<type>");
         println!("cz-rs commit --type {kind} --subject \"<what changed>\"");
+    }
+    Ok(0)
+}
+
+fn trees(repo: &Repo, command: Option<Trees>, json: bool) -> Result<i32, Error> {
+    let config = config::load(repo)?;
+    match command {
+        None => {
+            let all = trees::list(repo, &config)?;
+            if json {
+                println!("{}", trees::json(&all));
+            } else {
+                for tree in all {
+                    println!("{tree}");
+                }
+            }
+        }
+        Some(Trees::Open { branch }) => {
+            let opened = trees::open(repo, &config, &branch)?;
+            // Only the path goes to stdout, for `cd "$(cz-rs trees open <branch>)"`.
+            for note in opened.notes {
+                eprintln!("{note}");
+            }
+            println!("{}", opened.path.display());
+        }
+        Some(Trees::Clean {
+            apply,
+            idle,
+            discard_ignored,
+            offline,
+        }) => {
+            let options = trees::CleanOptions {
+                apply,
+                idle_days: idle,
+                discard_ignored,
+                offline,
+            };
+            let word = if apply { "removed" } else { "would remove" };
+            let mut found = 0;
+            for tree in trees::clean(repo, &config, &options)? {
+                match tree.result {
+                    Err(why) => println!("kept {}: {why}", tree.name),
+                    Ok((why, restore)) => {
+                        found += 1;
+                        let (name, path) = (tree.name, tree.path.display());
+                        println!("{word} {name} and {path}: {why}. Restore: {restore}");
+                    }
+                }
+            }
+            match found {
+                0 => println!("ok nothing to clean up"),
+                n if apply => println!("ok removed {n}. Take it back: cz-rs undo"),
+                n => println!("ok {n} can go. Remove them: cz-rs trees clean --apply"),
+            }
+        }
     }
     Ok(0)
 }

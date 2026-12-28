@@ -35,6 +35,7 @@ pub struct Config {
     /// What runs on a server that is not known by its name.
     pub hosts: BTreeMap<String, host::Kind>,
     pub branch: Branch,
+    pub trees: Trees,
     pub release: Release,
     /// Who commits where: `owner/repo`, `owner` or `*`.
     pub identity: BTreeMap<String, Person>,
@@ -182,6 +183,15 @@ pub struct Branch {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Trees {
+    /// Ignored files a new worktree gets a copy of, such as `.env`.
+    pub copy: Vec<String>,
+    /// Ignored files or folders a new worktree shares with the main checkout.
+    pub link: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Release {
     /// More files that hold the version, each exactly once.
     pub files: Vec<String>,
@@ -230,6 +240,10 @@ max_lines = 1000
 [branch]
 base = ""
 types = ["feat", "fix", "hotfix", "release", "chore", "feature", "bugfix", "ai", "claude", "codex", "copilot", "cursor"]
+
+[trees]
+copy = []
+link = []
 
 [release]
 files = []

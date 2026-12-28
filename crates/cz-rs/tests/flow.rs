@@ -1188,3 +1188,310 @@ fn f6a_a_new_worktree_keeps_the_guard() {
     assert_eq!(text.lines().count(), 1, "{text}");
     assert_eq!(w.git_in(&w.tree("feat-a"), &["status", "--porcelain"]), "");
 }
+
+// Trees
+
+impl World {
+    fn trees(&self) -> Vec<serde_json::Value> {
+        serde_json::from_str(&self.ok(&["trees", "--json"])).unwrap()
+    }
+    fn tree_of(&self, branch: &str) -> serde_json::Value {
+        let mut all = self.trees().into_iter();
+        all.find(|t| t["branch"] == branch).unwrap()
+    }
+    /// Makes a worktree look unused since the year 2001.
+    fn age(&self, dir: &Path) {
+        let git = self.git_in(dir, &["rev-parse", "--absolute-git-dir"]);
+        let files = [format!("{git}/HEAD"), format!("{git}/logs/HEAD")];
+        self.run(dir, "touch", &["-t", "200101010000", &files[0], &files[1]]);
+    }
+}
+
+#[test]
+fn f27_the_overview_shows_every_worktree() {
+    let w = World::new();
+    w.ok(&["start", "feat/work", "-w"]);
+    let work = w.tree("feat-work");
+    w.save(&work, "a", "a\n", "feat: add a");
+    write(work.join("b"), "x");
+    w.ok(&["start", "feat/done", "-w"]);
+    w.save(&w.tree("feat-done"), "d", "d\n", "feat: add d");
+    w.squash("feat/done");
+    w.git(&["fetch", "-q"]);
+    w.ok(&["start", "feat/gone", "-w"]);
+    fs::remove_dir_all(w.tree("feat-gone")).unwrap();
+    w.ok(&["start", "feat/kept", "-w"]);
+    w.git(&[
+        "worktree",
+        "lock",
+        "--reason",
+        "on a disk",
+        w.tree("feat-kept").to_str().unwrap(),
+    ]);
+    w.git(&["worktree", "add", "-q", "--detach", "../loose"]);
+
+    let text = w.ok(&["trees"]);
+    let line = |name: &str| text.lines().find(|l| l.contains(name)).unwrap().to_string();
+    assert_eq!(text.lines().count(), 6);
+    assert!(
+        line("main:").starts_with("* main: clean, 1 behind, base branch, just now, "),
+        "{text}"
+    );
+    assert!(
+        line("feat/work").contains("1 changed, 1 ahead, 1 behind, not merged, just now"),
+        "{text}"
+    );
+    assert!(line("feat/done").contains(", merged, "), "{text}");
+    assert!(
+        line("feat/gone").contains("FOLDER MISSING, no commits yet"),
+        "{text}"
+    );
+    assert!(line("feat/kept").contains("locked (on a disk)"), "{text}");
+    assert!(line("loose").contains("no branch"), "{text}");
+
+    let work = w.tree_of("feat/work");
+    assert_eq!(
+        (&work["changed"], &work["ahead"], &work["state"]),
+        (&1.into(), &1.into(), &"unmerged".into())
+    );
+    assert!(work["last_activity"].as_u64().unwrap() > 1_700_000_000);
+    assert!(
+        w.tree_of("feat/gone")["missing"] == true && w.tree_of("feat/gone")["changed"].is_null()
+    );
+    assert_eq!(w.trees()[0]["main"], true);
+    // An index that someone else holds does not matter.
+    write(w.app().join(".git/index.lock"), "");
+    w.ok(&["trees"]);
+}
+
+#[test]
+fn f28_open_reuses_waits_and_makes() {
+    let w = World::new();
+    let open = |branch: &str| w.ok(&["trees", "open", branch]);
+    w.ok(&["start", "feat/a", "-w"]);
+    let dir = w.tree("feat-a");
+    assert_eq!(open("feat/a"), dir.display().to_string());
+    assert_eq!(open("main"), w.app().display().to_string());
+    // The folder was deleted by hand, the commits were not.
+    w.save(&dir, "a", "a", "feat: add a");
+    fs::remove_dir_all(&dir).unwrap();
+    open("feat/a");
+    assert!(dir.join("a").exists());
+    // Only on the remote, pushed by someone else.
+    w.upstream("new", "x");
+    let other = w.0.path().join("other");
+    w.git_in(&other, &["switch", "-q", "-c", "fix/theirs"]);
+    w.save(&other, "t", "t", "fix: correct it");
+    w.git_in(&other, &["push", "-q", "origin", "fix/theirs"]);
+    let theirs = open("fix/theirs");
+    assert!(Path::new(&theirs).join("t").exists());
+    assert_eq!(
+        w.git_in(Path::new(&theirs), &["rev-parse", "--abbrev-ref", "@{u}"]),
+        "origin/fix/theirs"
+    );
+    assert!(w
+        .no(&["trees", "open", "feat/none"])
+        .contains("cz-rs start feat/none"));
+    // Many at once get one folder, with every file in it.
+    w.git(&["branch", "feat/shared"]);
+    let running: Vec<_> = (0..8)
+        .map(|_| {
+            let mut c = w.command(
+                &w.app(),
+                env!("CARGO_BIN_EXE_cz-rs"),
+                &["trees", "open", "feat/shared"],
+            );
+            c.stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for child in running {
+        let o = child.wait_with_output().unwrap();
+        assert_eq!(
+            out(&o),
+            w.tree("feat-shared").display().to_string(),
+            "{}",
+            err(&o)
+        );
+    }
+    assert_eq!(
+        w.git_in(&w.tree("feat-shared"), &["status", "--porcelain"]),
+        ""
+    );
+}
+
+#[test]
+fn f29_clean_removes_only_what_nobody_misses() {
+    let w = World::new();
+    for name in ["merged", "dirty", "open", "new", "old", "gone", "locked"] {
+        w.ok(&["start", &format!("feat/{name}"), "-w"]);
+    }
+    for name in ["merged", "dirty", "locked"] {
+        w.save(
+            &w.tree(&format!("feat-{name}")),
+            name,
+            "x\n",
+            "feat: add it",
+        );
+        w.squash(&format!("feat/{name}"));
+    }
+    write(w.tree("feat-dirty").join("draft"), "x");
+    w.git(&["worktree", "lock", w.tree("feat-locked").to_str().unwrap()]);
+    w.save(&w.tree("feat-open"), "o", "x\n", "feat: add o");
+    w.save(&w.tree("feat-gone"), "g", "x\n", "feat: add g");
+    fs::remove_dir_all(w.tree("feat-gone")).unwrap();
+    w.age(&w.tree("feat-old"));
+    w.age(&w.tree("feat-open"));
+    assert!(w
+        .ok(&["trees", "clean"])
+        .contains("kept feat/merged: merged in origin/main"));
+    w.age(&w.tree("feat-merged"));
+    w.git(&["worktree", "add", "-q", "--detach", "../loose"]);
+    let before = w.git(&["worktree", "list"]) + &w.branches();
+
+    let text = w.ok(&["trees", "clean"]);
+    for part in [
+        "would remove feat/merged and ",
+        "would remove feat/old and ",
+        "would remove feat/gone and ",
+        "kept feat/dirty: uncommitted or untracked",
+        "kept feat/open: 1 commits are not merged",
+        "kept feat/new: never used, but made just now",
+        "kept feat/locked: locked",
+        "no branch, so its commits",
+        "ok 3 can go. Remove them: cz-rs trees clean --apply",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert_eq!(w.git(&["worktree", "list"]) + &w.branches(), before);
+
+    let tip = w.git(&["rev-parse", "feat/merged"]);
+    // From inside a worktree, that one stays.
+    let text = w.ok_in(
+        &w.tree("feat-new"),
+        &["trees", "clean", "--apply", "--idle", "0"],
+    );
+    assert!(
+        text.contains("kept feat/new: in use here") && text.contains("ok removed 3"),
+        "{text}"
+    );
+    assert_eq!(
+        w.branches(),
+        "feat/dirty feat/gone feat/locked feat/new feat/open main"
+    );
+    assert!(!w.tree("feat-merged").exists() && w.tree("feat-dirty").join("draft").exists());
+    w.ok_in(&w.tree("feat-new"), &["undo"]);
+    assert_eq!(
+        w.git_in(&w.tree("feat-merged"), &["rev-parse", "HEAD"]),
+        tip
+    );
+}
+
+#[test]
+fn f30_ignored_files_come_along_only_when_named() {
+    let w = World::new();
+    let config = "[trees]\ncopy = ['.env', 'conf/local.ini', 'absent', 'base', '../outside', 'modules']\nlink = ['node_modules/']\n";
+    write(w.app().join("cz.toml"), config);
+    write(
+        w.app().join(".gitignore"),
+        ".env\n*.ini\nnode_modules\nmodules\nabsent\nother\n",
+    );
+    w.git(&["add", "-A"]);
+    w.git(&["commit", "-qm", "chore: configure"]);
+    w.git(&["push", "-q"]);
+    let app = w.app();
+    write(app.join(".env"), "KEY=hidden-value\n");
+    write(app.join("conf/local.ini"), "x");
+    write(app.join("node_modules/x/index.js"), "x");
+    write(app.join("modules/m"), "x");
+    write(app.join("other"), "x");
+    write(app.join("../outside"), "x");
+    w.run(&app, "chmod", &["600", ".env"]);
+    let o = w.cz(&["start", "feat/a", "-w"]);
+    let text = out(&o) + &err(&o);
+    assert!(
+        o.status.success() && text.contains("3 files or folders from [trees]"),
+        "{text}"
+    );
+    assert!(!text.contains("hidden-value"));
+    assert!(
+        text.contains("../outside is not in the new worktree: it must be a path inside"),
+        "{text}"
+    );
+    assert!(
+        text.contains("modules is not in the new worktree: it is a folder"),
+        "{text}"
+    );
+    let dir = w.tree("feat-a");
+    assert_eq!(
+        fs::read_to_string(dir.join(".env")).unwrap(),
+        "KEY=hidden-value\n"
+    );
+    assert_eq!(
+        out(&w.run(&dir, "ls", &["-l", ".env"])).get(..10),
+        Some("-rw-------")
+    );
+    assert!(dir.join("node_modules").is_symlink() && dir.join("conf/local.ini").exists());
+    assert!(!dir.join("other").exists());
+    assert_eq!(w.git_in(&dir, &["status", "--porcelain"]), "");
+    // Unchanged copies can go, and a link does not take the shared folder with it.
+    w.save(&dir, "a", "a\n", "feat: add a");
+    w.squash("feat/a");
+    write(dir.join(".env"), "KEY=changed\n");
+    assert!(w.no(&["finish", "feat/a"]).contains("(.env)"));
+    write(dir.join(".env"), "KEY=hidden-value\n");
+    w.ok(&["finish", "feat/a"]);
+    assert!(!dir.exists() && app.join("node_modules/x/index.js").exists());
+    assert!(app.join(".env").exists());
+}
+
+#[test]
+fn many_agents_start_finish_and_look_at_once() {
+    let w = World::new();
+    let agent = |n: usize| {
+        let branch = format!("feat/t-{n}");
+        w.ok(&["start", &branch, "-w"]);
+        let dir = w.tree(&format!("feat-t-{n}"));
+        write(dir.join(format!("f{n}")), "x\n");
+        w.git_in(&dir, &["add", "-A"]);
+        w.ok_in(
+            &dir,
+            &["commit", "--type", "feat", "--subject", "add a file"],
+        );
+        if n % 2 == 1 {
+            return;
+        }
+        // Squash onto the remote, again when another agent was faster.
+        for _ in 0..60 {
+            w.ok_in(&dir, &["sync"]);
+            let base = w.git_in(&dir, &["merge-base", "origin/main", "HEAD"]);
+            let tree = w.git_in(&dir, &["rev-parse", "HEAD^{tree}"]);
+            let squash = w.git_in(&dir, &["commit-tree", &tree, "-p", &base, "-m", "feat: x"]);
+            let push = ["push", "-q", "origin", &format!("{squash}:refs/heads/main")];
+            if w.run(&dir, "git", &push).status.success() {
+                w.ok_in(&dir, &["finish"]);
+                return;
+            }
+        }
+        panic!("agent {n} never got its push through");
+    };
+    std::thread::scope(|s| {
+        for n in 0..10 {
+            s.spawn(move || agent(n));
+        }
+        for _ in 0..5 {
+            s.spawn(|| {
+                w.ok(&["trees"]);
+                w.ok(&["trees", "clean", "--apply"]);
+            });
+        }
+    });
+    assert_eq!(
+        w.branches(),
+        "feat/t-1 feat/t-3 feat/t-5 feat/t-7 feat/t-9 main"
+    );
+    let files = w.remote(&["ls-tree", "--name-only", "main"]);
+    assert_eq!(files.lines().count(), 1 + 5, "{files}");
+}
