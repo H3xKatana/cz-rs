@@ -92,20 +92,28 @@ impl Agent {
         })
     }
 
-    fn plan(self, path: &Path, undo: bool) -> Result<Change, String> {
+    /// `saved` is where the settings from before setup are kept.
+    fn plan(self, path: &Path, saved: &Path, undo: bool) -> Result<Change, String> {
+        let old_pi = include_str!("../plugins/pi-0.1.0.ts");
         match self {
-            Self::Claude | Self::Codex => plan_settings(path, undo),
-            Self::Opencode => plan_plugin(path, include_str!("../plugins/opencode.js"), undo),
-            Self::Pi => plan_plugin(path, include_str!("../plugins/pi.ts"), undo),
+            Self::Claude | Self::Codex => plan_settings(path, saved, undo),
+            Self::Opencode => plan_plugin(path, &[include_str!("../plugins/opencode.js")], undo),
+            Self::Pi => plan_plugin(path, &[include_str!("../plugins/pi.ts"), old_pi], undo),
         }
+    }
+
+    /// The settings file that gets our entry.
+    fn settings(self, root: &Path) -> Option<PathBuf> {
+        matches!(self, Self::Claude | Self::Codex).then(|| self.file(root))
     }
 
     /// Where a current hook is installed, if anywhere. Changes nothing.
     pub(crate) fn installed(self, root: &Path) -> Result<Option<Source>, String> {
-        if self.plan(&self.file(root), false)?.is_none() {
+        let none = Path::new("");
+        if self.plan(&self.file(root), none, false)?.is_none() {
             return Ok(Some(Source::Repo));
         }
-        let user = self.user_file().map(|path| self.plan(&path, false));
+        let user = self.user_file().map(|path| self.plan(&path, none, false));
         Ok(matches!(user, Some(Ok(None))).then_some(Source::User))
     }
 }
@@ -134,17 +142,28 @@ pub fn run(repo: &Repo, agents: &[Agent], undo: bool) -> Result<Report, Error> {
     }
     // Plan everything before writing, so a refusal leaves nothing half installed.
     let root = repo.root()?;
-    let plans: Result<Vec<_>, _> = agents
-        .iter()
-        .map(|a| a.plan(&a.file(&root), undo))
-        .collect();
-    let mut plans = plans?;
+    let (mut plans, mut settings) = (Vec::new(), Vec::new());
+    for agent in agents {
+        let saved = repo.git_path(&format!("CZ_SETTINGS_{}", agent.name()))?;
+        let change = agent.plan(&agent.file(&root), &saved, undo)?;
+        if undo || change.is_some() {
+            settings.extend(agent.settings(&root).map(|path| (path, saved)));
+        }
+        plans.push(change);
+    }
     let mut report = Report::default();
     for (name, call) in GIT_HOOKS {
         let (hook, by_hand) = plan_git_hook(repo, name, call, undo)?;
         plans.push(hook);
         let line = format!("{call} || exit 1");
         report.by_hand.extend(by_hand.map(|path| (path, line)));
+    }
+    for (path, saved) in settings {
+        let _ = fs::remove_file(&saved);
+        if !undo && path.exists() {
+            // A copy keeps the permissions, since settings can hold a key.
+            fs::copy(&path, &saved).map_err(|e| at(&saved, e))?;
+        }
     }
     for (path, content) in plans.into_iter().flatten() {
         write(&path, content.as_deref()).map_err(|e| at(&path, e))?;
@@ -184,16 +203,23 @@ fn is_linked(repo: &Repo) -> Result<bool, String> {
     Ok(common_dir(repo)? != Path::new(&own))
 }
 
-/// A file that is entirely ours. An edited copy is never overwritten or removed.
-fn plan_plugin(path: &Path, text: &str, undo: bool) -> Result<Change, String> {
-    match read(path)? {
-        Some(current) if current == text => Ok(undo.then_some((path.into(), None))),
-        Some(_) if undo => Ok(None),
+/// A file that is entirely ours. `texts` holds this version, then what earlier ones installed.
+/// An edited copy is never overwritten or removed.
+fn plan_plugin(path: &Path, texts: &[&str], undo: bool) -> Result<Change, String> {
+    // A checkout on Windows can change the line ends, of the source as well.
+    let plain = |text: &str| text.replace("\r\n", "\n");
+    let text = plain(texts[0]);
+    let current = read(path)?.map(|c| plain(&c));
+    let is_ours = |c: &String| texts.iter().any(|t| plain(t) == *c);
+    match current {
+        Some(c) if undo => Ok(is_ours(&c).then(|| (path.into(), None))),
+        Some(c) if c == text => Ok(None),
+        Some(c) if is_ours(&c) => Ok(Some((path.into(), Some(text)))),
         Some(_) => Err(at(
             path,
             "differs from the cz-rs version. Move it away and run setup again",
         )),
-        None => Ok((!undo).then(|| (path.into(), Some(text.into())))),
+        None => Ok((!undo).then(|| (path.into(), Some(text)))),
     }
 }
 
@@ -211,9 +237,15 @@ pub(crate) fn not_on_path() -> String {
 
 /// The file that runs when a hook calls `program`.
 pub(crate) fn find(program: &str) -> Option<PathBuf> {
-    let name = format!("{program}{}", env::consts::EXE_SUFFIX);
+    // npm installs agents as `.cmd` files on Windows.
+    let ends: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd"]
+    } else {
+        &[""]
+    };
+    let names: Vec<_> = ends.iter().map(|e| format!("{program}{e}")).collect();
     let path = env::var_os("PATH")?;
-    let mut files = env::split_paths(&path).map(|d| d.join(&name));
+    let mut files = env::split_paths(&path).flat_map(|d| names.iter().map(move |n| d.join(n)));
     files.find(|f| f.is_file())
 }
 
@@ -270,10 +302,21 @@ pub(crate) fn plan_git_hook(
     Ok((Some((own, Some(hook_text(call)))), None))
 }
 
-/// Claude Code and Codex share this format.
-fn plan_settings(path: &Path, undo: bool) -> Result<Change, String> {
-    let bad = |why: &str| format!("{}: {why}, left unchanged", path.display());
+fn plan_settings(path: &Path, saved: &Path, undo: bool) -> Result<Change, String> {
     let current = read(path)?;
+    if let (true, Some(before)) = (undo, read(saved)?) {
+        // Unchanged since setup, so the exact text from before can come back.
+        let installed = edit_settings(path, Some(before.clone()), false)?;
+        if installed.is_some_and(|(_, text)| text == current) {
+            return Ok(Some((path.into(), Some(before))));
+        }
+    }
+    edit_settings(path, current, undo)
+}
+
+/// Claude Code and Codex share this format.
+fn edit_settings(path: &Path, current: Option<String>, undo: bool) -> Result<Change, String> {
+    let bad = |why: &str| format!("{}: {why}, left unchanged", path.display());
     let mut settings: Value = match &current {
         Some(text) => serde_json::from_str(text).map_err(|e| bad(&e.to_string()))?,
         None => json!({}),
