@@ -16,6 +16,9 @@
 //! # }
 //! ```
 
+// Front ends own the terminal, see above.
+#![warn(clippy::print_stdout, clippy::print_stderr)]
+
 pub mod approve;
 pub mod brief;
 pub mod commit;
