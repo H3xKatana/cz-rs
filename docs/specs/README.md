@@ -9,12 +9,30 @@
 2. A person completes a commit from the prompts without reading documentation.
 3. Every claim in the README has a script in the repo that reproduces it.
 
+## Words used here
+
+| Word | Meaning |
+|---|---|
+| Agent | A coding agent that runs shell commands, such as Claude Code or Codex |
+| Person | Someone at a terminal or an agent's dialog. Only a person can approve |
+| Guard | The check of an agent's shell command before it runs. It allows, refuses or asks |
+| Hook | A program that git or an agent calls at a fixed moment. The guard is reached through one |
+| Rule | A named check with a level: `block`, `warn` or `off` |
+| Compliant | Breaks no rule at level `block`, and was approved where approval is needed |
+| Approval | A person's yes to one exact command at one commit, usable once |
+| Strict mode | Warnings block, and each commit by an agent needs approval |
+
+## Capability map
+
+A stage is an order of work, not a version. "Built" means that the code and its tests are on the main branch. The [changelog](../../CHANGELOG.md) says what is in a release.
+
 | Module | Responsibility | Depends on | Stage |
 |---|---|---|---|
-| commit-core | Message rules, layered config, commit, retry, git passthrough | none | 1, released |
-| guard | Agent and `commit-msg` hooks, setup and removal | commit-core | 1, released |
-| approval | A person approves push, merge, force-push, close, and public text | guard | 2 |
-| identity | The right commit author for each owner or repo | commit-core | 2 |
+| commit-core | Message rules, layered config, commit, retry, git passthrough | none | 1, built |
+| guard | Agent hooks and git hooks, setup and removal | commit-core | 1, built |
+| scan | Secrets, personal data and files that do not belong in a commit | commit-core | 2, built |
+| approval | A person approves push, merge, close, releases, and public text. Force-push stays refused | guard, scan | 2, built |
+| identity | The right commit author for each owner or repo | commit-core | 2, built |
 | github | PRs, issues, quality checks, `ship`, `watch`, safe network retries | approval | 2 |
 | lint | Run the repo's linters on staged files, as a warning first | commit-core | 2 |
 | workspace | `start`, `sync`, `finish`, worktrees, cleanup, `undo` | commit-core | 3 |
@@ -24,10 +42,12 @@
 
 Approval and identity come first in stage 2: publishing without consent and committing as the wrong person cost users more than a badly formatted message.
 
-Stage 1 is specified in [SPEC-stage-1.md](SPEC-stage-1.md). Its lint (R10) and config approval (R11) requirements moved to stage 2. Later stages get a spec before their first line of code.
+Stage 1 is specified in [SPEC-stage-1.md](SPEC-stage-1.md). Its lint (R10) and config approval (R11) requirements moved to stage 2. Scanning, approval, identity and strict mode are specified in [SPEC-safety.md](SPEC-safety.md). Later stages get a spec before their first line of code.
 
 ## Not doing
 - Detecting whether text was written by AI. Rules check facts, not style.
 - An API key or a built-in model. The agent already writes the message.
-- A plugin system. Custom rules will be scripts.
+- A plugin system. Custom rules will be scripts, when they are built.
 - A security boundary. The guard stops mistakes, not a determined bypass.
+
+The reasons behind these choices are in the [decision records](../adr/README.md).
