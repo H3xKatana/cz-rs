@@ -1,0 +1,41 @@
+name: Bug
+description: cz-rs did the wrong thing
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Remove tokens, private names and paths before you paste output.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Command and output
+      description: The shortest command that shows it, and what cz-rs printed.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `cz-rs --version`, and your system.
+      placeholder: cz-rs 0.1.0, macOS 26
+    validations:
+      required: true
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Agent
+      description: Which agent ran the command, if any.
+      options: [none, Claude Code, Codex, opencode, pi, other]
+  - type: textarea
+    id: config
+    attributes:
+      label: cz.toml
+      description: Only if you have one.
+      render: toml
