@@ -1178,6 +1178,12 @@ fn f6a_a_new_worktree_keeps_the_guard() {
             .no(&["finish", "feat/b"])
             .contains("uncommitted or untracked"));
     }
+    // These two run no hook in a folder that nobody approved.
+    let w = World::new();
+    w.ok(&["setup", "--agent", "codex", "--agent", "pi"]);
+    let text = w.ok(&["start", "feat/a", "-w"]);
+    let step = "codex: approve the hook there with /hooks; pi: trust the new folder when asked. The hook is off until then";
+    assert_eq!(text.lines().last(), Some(step), "{text}");
     // Committed hooks come with the checkout.
     let w = World::new();
     w.ok(&["setup", "--agent", "claude"]);

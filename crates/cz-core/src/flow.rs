@@ -435,6 +435,10 @@ pub(crate) fn equip(repo: &Repo, config: &Config, path: &Path) -> Vec<String> {
             notes.push(why);
         }
     }
+    let steps = setup::trust_steps(path);
+    if !steps.is_empty() {
+        notes.push(format!("{}. The hook is off until then", steps.join("; ")));
+    }
     notes
 }
 

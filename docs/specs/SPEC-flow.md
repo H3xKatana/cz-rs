@@ -29,7 +29,7 @@ These names hide git aliases of the same name. `git <alias>` still runs them.
 - **F4** Without `--worktree` a dirty tree is refused, so nobody's work moves to another branch by accident. `--carry` takes the changes along.
 - **F5** The branch has no upstream, so a plain `git push` cannot reach the base.
 - **F6** A failed start leaves no branch and no folder behind.
-- **F6a** A new worktree keeps the guard. Agent hooks that the main checkout has, or the folder `start` runs in, and that the new worktree lacks because they are not committed, are installed there as `cz setup` does, and the output says so. An uncommitted hook of ours alone does not count as a change: it blocks neither `sync` nor `finish`.
+- **F6a** A new worktree keeps the guard. Agent hooks that the main checkout has, or the folder `start` runs in, and that the new worktree lacks because they are not committed, are installed there as `cz setup` does, and the output says so. For Codex and pi one line says how to approve the hook in the new folder. An uncommitted hook of ours alone does not count as a change: it blocks neither `sync` nor `finish`.
 
 ## Sync
 - **F7** It merges and never rebases, so no commit that exists is ever rewritten. On the base branch it only fast-forwards.

@@ -287,6 +287,16 @@ pub(crate) fn follow(from: &[PathBuf], to: &Repo) -> Result<Vec<&'static str>, E
     Ok(agents.into_iter().map(Agent::name).collect())
 }
 
+/// What a person has to do once in this folder before the hooks there run.
+pub(crate) fn trust_steps(root: &Path) -> Vec<&'static str> {
+    let steps = [
+        (Agent::Codex, "codex: approve the hook there with /hooks"),
+        (Agent::Pi, "pi: trust the new folder when asked"),
+    ];
+    let present = steps.into_iter().filter(|(a, _)| has_hook(*a, root));
+    present.map(|(_, step)| step).collect()
+}
+
 /// Whether the only uncommitted change in this file is our hook, so removing it loses nothing.
 pub(crate) fn is_only_ours(repo: &Repo, root: &Path, file: &str, tracked: bool) -> bool {
     let plans = Agent::ALL
