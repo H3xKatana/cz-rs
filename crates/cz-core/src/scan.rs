@@ -1,18 +1,145 @@
 //! Looks for secrets, personal data and files that should not be committed.
 //! Findings name the place and the kind, never the value.
 
-use crate::{guard::has_short, message::is_agent_email, Config, Finding, Repo};
+mod gitleaks;
+mod secret;
+
+use crate::{git::at, guard::has_short, message::is_agent_email, Config, Finding, Level, Repo};
+use gitleaks::Gitleaks;
+use secret::{custom, is_token_char, secret, Secret};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
-    fs,
+    fs::{self, File},
     io::{BufRead, BufReader, Read},
     path::Path,
 };
 
-/// Longer lines are minified or generated; only their start is read.
+/// A longer line is read in parts of this size, so memory stays flat.
 const MAX_LINE: u64 = 64 * 1024;
+/// How much of one part is read again with the next, for a token that crosses the cut.
+const OVERLAP: usize = 1024;
 const MAX_FINDINGS: usize = 20;
+const MAX_LEAKS: usize = 10_000;
 const MAX_FILE: u64 = 5 * 1024 * 1024;
+/// At the end of a line that a person accepts. The gitleaks mark counts too.
+const MARKS: [&str; 2] = ["cz:allow", "gitleaks:allow"];
+const MARKED: &str = " (accepted in the line)";
+const CHANGED: &str = "changes what the scanner accepts";
+
+/// `[scan.tokens]` in the config: a prefix, and what it starts.
+pub type Tokens = BTreeMap<String, Token>;
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Token {
+    pub name: String,
+    /// How many characters follow the prefix at least.
+    pub length: usize,
+}
+
+/// A secret that `cz-rs scan` found. It says where, never what.
+#[derive(Debug, Serialize)]
+pub struct Leak {
+    /// `commit:path:line`, or `path:line` for a file that was read from disk.
+    pub place: String,
+    pub path: String,
+    pub line: usize,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// Whether a remote has the commit. Unknown for a file that was read from disk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pushed: Option<bool>,
+    /// How a person accepted it: `line`, `config` or `gitleaks`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accepted: Option<&'static str>,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Leaks {
+    pub findings: Vec<Leak>,
+    /// Findings beyond the limit.
+    pub more: usize,
+    /// What was not read: the paths that the config allows, and files that cannot be opened.
+    pub not_scanned: Vec<String>,
+    /// Parts of the gitleaks config that were not applied.
+    pub notes: Vec<String>,
+}
+
+impl Leaks {
+    pub fn json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("strings serialise")
+    }
+}
+
+/// What `leaks` reads.
+pub enum Source<'a> {
+    /// The files in the working tree that git does not ignore.
+    Files,
+    /// The commits that `git log` lists for this range.
+    Range(&'a str),
+    /// Every commit of every branch and tag.
+    History,
+}
+
+/// Looks for secrets only, in more than the next commit.
+pub fn leaks(repo: &Repo, config: &Config, source: &Source) -> Result<Leaks, String> {
+    if config.rules.secret == Level::Off {
+        return Err("the rule `secret` is off in your config, so nothing was scanned".into());
+    }
+    let mut report = Report::with_gitleaks(repo, config)?;
+    let not_scanned = config.scan.allow_paths.clone();
+    report.leaks = Some(Leaks {
+        not_scanned,
+        ..Leaks::default()
+    });
+    let commits = match source {
+        Source::Files => None,
+        Source::Range(range) => Some(*range),
+        Source::History => Some("--all"),
+    };
+    if let Some(commits) = commits {
+        if commits != "--all" && commits.starts_with('-') {
+            return Err(format!("{commits} is not a range of commits"));
+        }
+        if !repo.output(&["remote"])?.is_empty() {
+            let new = repo.output(&["rev-list", commits, "--not", "--remotes", "--"])?;
+            report.unpushed = Some(new.lines().map(String::from).collect());
+        }
+        report.lines(&[&LOG[..], &["--diff-filter=ACMRT", commits, "--"]].concat())?;
+        report.run_gitleaks(&["git", &format!("--log-opts={commits}")])?;
+    } else {
+        report.here()?;
+        report.run_gitleaks(&["dir"])?;
+    }
+    let mut leaks = report.leaks.unwrap_or_default();
+    leaks.notes = report.notes;
+    Ok(leaks)
+}
+
+/// Added lines of commits, each commit after a line with its name.
+const LOG: [&str; 13] = [
+    "-c",
+    "core.quotePath=false",
+    "-c",
+    "log.showRoot=true",
+    "log",
+    "--no-relative",
+    "-p",
+    "--format=commit %H",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "-U0",
+    "--no-prefix",
+];
+
+/// Whether the finding is about something that only a person may accept: a mark in the line, or
+/// a change to what gitleaks accepts.
+pub fn is_marked(finding: &Finding) -> bool {
+    finding.text.ends_with(MARKED) || finding.text.ends_with(CHANGED)
+}
 
 /// Scans what `git commit` with these options adds: the index, or with `--all` or paths what
 /// is in the working tree.
@@ -58,7 +185,7 @@ pub fn changes(repo: &Repo, config: &Config, git_args: &[String]) -> Result<Vec<
         };
         crate::config::from_layers(&[("cz.toml".into(), text)])?;
     }
-    let mut report = Report::new(repo, config);
+    let mut report = Report::with_gitleaks(repo, config)?;
     if repo.has_ref("MERGE_HEAD") {
         // What the other side already committed is not new.
         let theirs: &[&str] = match all {
@@ -69,6 +196,16 @@ pub fn changes(repo: &Repo, config: &Config, git_args: &[String]) -> Result<Vec<
         report.new_here = Some(names.split('\0').map(String::from).collect());
     }
     report.files(&paths, all)?;
+    let edited = match config.scan.gitleaks {
+        // gitleaks reads its ignore file from disk, so an edit counts before it is committed.
+        true => repo.output(&["status", "--porcelain", "--", ":/.gitleaksignore"])?,
+        false => String::new(),
+    };
+    for name in gitleaks::FILES {
+        if paths.contains(&name) || edited.ends_with(name) {
+            report.insert(name.into(), Level::Warn, CHANGED.into());
+        }
+    }
     let diff = [
         &[
             "-c",
@@ -82,8 +219,14 @@ pub fn changes(repo: &Repo, config: &Config, git_args: &[String]) -> Result<Vec<
         &["--diff-filter=ACMRT"],
         &against,
     ];
+    report.marks_count = true;
     report.lines(&diff.concat())?;
-    Ok(report.done())
+    report.run_gitleaks(&["git", "--staged"])?;
+    if all {
+        report.run_gitleaks(&["git", "--pre-commit"])?;
+    }
+    let next = "take the secret out of the file. If it is not one, end its line with `cz:allow`, which a person has to approve";
+    Ok(report.done_with(next))
 }
 
 /// Scans text that is about to be published. `place` names it in the findings.
@@ -102,30 +245,12 @@ pub fn unpushed(repo: &Repo, config: &Config) -> Result<Vec<Finding>, String> {
 
 /// `unpushed`, for the commits that lead to `tip`.
 pub fn unpushed_from(repo: &Repo, config: &Config, tip: &str) -> Result<Vec<Finding>, String> {
-    let mut report = Report::new(repo, config);
+    let mut report = Report::with_gitleaks(repo, config)?;
     if repo.has_ref(tip) {
-        let log = [
-            "-c",
-            "core.quotePath=false",
-            "-c",
-            "log.showRoot=true",
-            "log",
-            "--no-relative",
-            "-p",
-            "--format=",
-            "--no-color",
-            "--no-ext-diff",
-        ];
-        let range = [
-            "--no-textconv",
-            "-U0",
-            "--no-prefix",
-            "--diff-filter=ACMRT",
-            tip,
-            "--not",
-            "--remotes",
-        ];
-        report.lines(&[&log[..], &range].concat())?;
+        let range = ["--diff-filter=ACMRT", tip, "--not", "--remotes"];
+        report.lines(&[&LOG[..], &range].concat())?;
+        let new = format!("--log-opts={tip} --not --remotes");
+        report.run_gitleaks(&["git", &new])?;
         let names = [
             "-c",
             "log.showRoot=true",
@@ -145,7 +270,8 @@ pub fn unpushed_from(repo: &Repo, config: &Config, tip: &str) -> Result<Vec<Find
             report.file(path);
         }
     }
-    Ok(report.done())
+    let next = "a commit here holds the secret, and no remote has it yet. Take it out of that commit. If anyone else could read it, replace it at its provider";
+    Ok(report.done_with(next))
 }
 
 /// Untracked files that `.gitignore` should cover, as lines to add to it.
@@ -169,11 +295,23 @@ struct Report<'a> {
     repo: &'a Repo,
     config: &'a Config,
     own_email: String,
-    found: BTreeMap<(String, &'static str), Finding>,
+    found: BTreeMap<(String, String), Finding>,
     /// Findings beyond the limit: those that block, then the rest.
     more: [usize; 2],
     /// While merging, the files that differ from the other side.
     new_here: Option<HashSet<String>>,
+    /// The commit that `lines` is in, while it reads a log.
+    commit: Option<String>,
+    has_secret: bool,
+    /// Filled instead of `found` when only secrets are wanted.
+    leaks: Option<Leaks>,
+    /// Commits that no remote has. `None` without a remote.
+    unpushed: Option<HashSet<String>>,
+    /// What the repo decided for gitleaks. `None` when it does not use it.
+    gitleaks: Option<Gitleaks>,
+    /// Whether the lines are new, so that a mark in them is too.
+    marks_count: bool,
+    notes: Vec<String>,
 }
 
 impl<'a> Report<'a> {
@@ -186,7 +324,73 @@ impl<'a> Report<'a> {
             found: BTreeMap::new(),
             more: [0; 2],
             new_here: None,
+            commit: None,
+            has_secret: false,
+            leaks: None,
+            unpushed: None,
+            gitleaks: None,
+            marks_count: false,
+            notes: Vec::new(),
         }
+    }
+
+    fn with_gitleaks(repo: &'a Repo, config: &'a Config) -> Result<Self, String> {
+        let mut report = Self::new(repo, config);
+        report.gitleaks = gitleaks::load(repo)?;
+        let Some(own) = &report.gitleaks else {
+            return Ok(report);
+        };
+        let mut missed = own.unread.clone();
+        let mut next = "";
+        if !own.rules.is_empty() && !config.scan.gitleaks {
+            missed.push(format!("the rules {}", own.rules.join(", ")));
+            next = ". To apply rules, install gitleaks and set `gitleaks = true` under [scan] in cz.toml";
+        }
+        if !missed.is_empty() {
+            let text = format!(
+                "not applied from .gitleaks.toml: {}{next}",
+                missed.join(", ")
+            );
+            report.notes.push(text);
+        }
+        Ok(report)
+    }
+
+    /// Adds what gitleaks finds and this scanner did not.
+    fn run_gitleaks(&mut self, args: &[&str]) -> Result<(), String> {
+        if !self.config.scan.gitleaks || self.config.rules.secret == Level::Off {
+            return Ok(());
+        }
+        let own = self.gitleaks.get_or_insert_default();
+        let Some(hits) = gitleaks::run(self.repo, own, args)? else {
+            let text = "gitleaks is not installed, so its rules were not applied".to_string();
+            if !self.notes.contains(&text) {
+                self.notes.push(text);
+            }
+            return Ok(());
+        };
+        for (path, line, rule, commit) in hits {
+            let place = format!("{path}:{line}");
+            let known = match &self.leaks {
+                Some(leaks) => {
+                    let same = |l: &Leak| l.path == path && l.line == line && l.commit == commit;
+                    leaks.findings.iter().any(same)
+                }
+                None => self.found.keys().any(|(at, _)| *at == place),
+            };
+            if !known && !self.allowed(&path) {
+                self.commit = commit;
+                let kind = format!("{rule} (gitleaks)");
+                let secret = Secret {
+                    kind: &kind,
+                    rule: "",
+                    value: "",
+                };
+                self.record(&path, line, &secret, false);
+            }
+        }
+        self.commit = None;
+        Ok(())
     }
 
     fn allowed(&self, path: &str) -> bool {
@@ -195,21 +399,27 @@ impl<'a> Report<'a> {
         if self.new_here.as_ref().is_some_and(old) {
             return true;
         }
+        if self.gitleaks.as_ref().is_some_and(|g| g.allows_path(path)) {
+            return true;
+        }
         let allow = &self.config.scan.allow_paths;
         allow
             .iter()
             .any(|a| path == a || (a.ends_with('/') && path.starts_with(a.as_str())))
     }
 
-    fn add(&mut self, place: String, level: crate::Level, what: &'static str) {
-        let level = self.config.effective(level);
-        if level == crate::Level::Off {
+    fn add(&mut self, place: String, level: Level, what: &str) {
+        self.insert(place, self.config.effective(level), what.into());
+    }
+
+    fn insert(&mut self, place: String, level: Level, what: String) {
+        if level == Level::Off {
             return;
         }
         // Counted per level, so that many warnings cannot push out what blocks.
         let same = self.found.values().filter(|f| f.level == level).count();
-        if same == MAX_FINDINGS && !self.found.contains_key(&(place.clone(), what)) {
-            self.more[usize::from(level != crate::Level::Block)] += 1;
+        if same == MAX_FINDINGS && !self.found.contains_key(&(place.clone(), what.clone())) {
+            self.more[usize::from(level != Level::Block)] += 1;
             return;
         }
         let text = format!("{place}: {what}");
@@ -280,26 +490,16 @@ impl<'a> Report<'a> {
         // Counts from the hunk header tell added text from headers that look like it.
         let mut added = 0usize;
         let mut buffer = Vec::new();
-        loop {
-            buffer.clear();
-            let read = input.by_ref().take(MAX_LINE).read_until(b'\n', &mut buffer);
-            if read.map_err(|e| e.to_string())? == 0 {
-                break;
-            }
-            if buffer.last() != Some(&b'\n') {
-                skip_line(&mut input)?;
-            }
+        while let Some(whole) = read_part(&mut input, &mut buffer)? {
             let line = String::from_utf8_lossy(&buffer);
             let line = line.trim_end_matches(['\n', '\r']);
+            let is_added = added > 0 && line.starts_with('+');
             if added > 0 {
-                if let Some(text) = line.strip_prefix('+') {
-                    if !skip {
-                        self.line(&path, number, text);
-                    }
-                    number += 1;
-                    added -= 1;
-                } else if !line.starts_with(['-', '\\']) {
-                    // Settings and the environment can add context lines despite `-U0`.
+                if is_added && !skip {
+                    self.line(&path, number, &line[1..]);
+                }
+                // Settings and the environment can add context lines despite `-U0`.
+                if !line.starts_with(['-', '\\']) {
                     number += 1;
                     added -= 1;
                 }
@@ -309,47 +509,219 @@ impl<'a> Report<'a> {
                 skip = self.allowed(if name.starts_with('"') { name } else { &path });
             } else if let Some((start, count)) = hunk(line) {
                 (number, added) = (start, count);
+            } else if let Some(commit) = line.strip_prefix("commit ") {
+                self.commit = Some(commit.into());
+            }
+            if !whole {
+                let place = (is_added && !skip).then_some((path.as_str(), number - 1));
+                self.rest_of_line(&mut input, &mut buffer, place)?;
             }
         }
-        let _ = child.wait();
+        match child.wait().map_err(|e| e.to_string())?.success() {
+            true => Ok(()),
+            false => Err("git could not show the changes, so they were not scanned".into()),
+        }
+    }
+
+    /// Reads the files in the working tree.
+    fn here(&mut self) -> Result<(), String> {
+        let root = self.repo.root()?;
+        let list = ["ls-files", "-z", "--cached", "--others"];
+        let list = [&list[..], &["--exclude-standard", "--deduplicate"]].concat();
+        let mut child = Repo::at(&root).stream(&list)?;
+        let names = BufReader::new(child.stdout.take().expect("stdout is piped"));
+        let mut buffer = Vec::new();
+        for name in names.split(0) {
+            let name = name.map_err(|e| e.to_string())?;
+            let path = String::from_utf8_lossy(&name);
+            let file = root.join(path.as_ref());
+            // A deleted file, a link or a submodule holds nothing to read. A name that is not
+            // UTF-8 looks deleted.
+            let is_file = file.symlink_metadata().is_ok_and(|m| m.is_file());
+            if self.allowed(&path) || (!is_file && !path.contains('\u{fffd}')) {
+                continue;
+            }
+            match File::open(&file) {
+                Ok(file) => self.whole_file(&path, file, &mut buffer)?,
+                Err(_) => {
+                    let leaks = self.leaks.get_or_insert_default();
+                    leaks.not_scanned.push(path.into_owned());
+                }
+            }
+        }
+        match child.wait().map_err(|e| e.to_string())?.success() {
+            true => Ok(()),
+            false => Err("git could not list the files".into()),
+        }
+    }
+
+    fn whole_file(&mut self, path: &str, file: File, buffer: &mut Vec<u8>) -> Result<(), String> {
+        let mut input = BufReader::with_capacity(MAX_LINE as usize, file);
+        let start = input.fill_buf().map_err(|e| at(Path::new(path), e))?;
+        // The test that git uses for a binary file.
+        if start[..start.len().min(8000)].contains(&0) {
+            return Ok(());
+        }
+        let mut number = 0;
+        while let Some(whole) = read_part(&mut input, buffer)? {
+            number += 1;
+            let line = String::from_utf8_lossy(buffer);
+            self.line(path, number, line.trim_end_matches(['\n', '\r']));
+            if !whole {
+                self.rest_of_line(&mut input, buffer, Some((path, number)))?;
+            }
+        }
         Ok(())
     }
 
-    fn line(&mut self, path: &str, number: usize, text: &str) {
-        let rules = &self.config.rules;
-        if let Some(what) = secret(path, text) {
-            self.add(format!("{path}:{number}"), rules.secret, what);
-        } else if let Some(what) = personal(text, &self.own_email) {
-            self.add(format!("{path}:{number}"), rules.personal_data, what);
+    /// Reads on to the end of a long line, and looks for secrets when it has a place.
+    fn rest_of_line(
+        &mut self,
+        input: &mut impl BufRead,
+        buffer: &mut Vec<u8>,
+        place: Option<(&str, usize)>,
+    ) -> Result<(), String> {
+        loop {
+            buffer.drain(..buffer.len().saturating_sub(OVERLAP));
+            let Some(whole) = read_more(input, buffer)? else {
+                return Ok(());
+            };
+            if let Some((path, number)) = place {
+                self.secret(path, number, &String::from_utf8_lossy(buffer));
+            }
+            if whole {
+                return Ok(());
+            }
         }
+    }
+
+    fn line(&mut self, path: &str, number: usize, text: &str) {
+        if self.secret(path, number, text) || self.leaks.is_some() {
+            return;
+        }
+        if self.marks_count && self.gitleaks.is_some() && text.contains(MARKS[1]) {
+            let what = format!("mark that hides the line from gitleaks{MARKED}");
+            self.insert(format!("{path}:{number}"), Level::Warn, what);
+        }
+        if let Some(what) = personal(text, &self.own_email) {
+            let level = self.config.effective(self.config.rules.personal_data);
+            // A warning needs no mark.
+            let marked = level == Level::Block && MARKS.iter().any(|m| text.contains(m));
+            let (level, end) = if marked {
+                (Level::Warn, MARKED)
+            } else {
+                (level, "")
+            };
+            self.insert(format!("{path}:{number}"), level, format!("{what}{end}"));
+        }
+    }
+
+    /// Whether the text holds a secret. Records it with what a person decided about it.
+    fn secret(&mut self, path: &str, number: usize, text: &str) -> bool {
+        let config = self.config;
+        let own = || custom(&config.scan.tokens, text);
+        let Some(secret) = secret(path, text).or_else(own) else {
+            return false;
+        };
+        let marked = MARKS.iter().any(|m| text.contains(m));
+        self.record(path, number, &secret, marked);
+        true
+    }
+
+    fn record(&mut self, path: &str, number: usize, secret: &Secret, marked: bool) {
+        let (config, what) = (self.config, secret.kind);
+        let commit = self.commit.as_deref();
+        let place = match commit {
+            Some(commit) => format!("{}:{path}:{number}", commit.get(..12).unwrap_or(commit)),
+            None => format!("{path}:{number}"),
+        };
+        let scan = &config.scan;
+        let value = secret.value.to_lowercase();
+        let in_config = (commit.is_some() && scan.accept.contains(&place))
+            || scan
+                .allow_words
+                .iter()
+                .any(|w| value.contains(&w.to_lowercase()))
+            || scan
+                .allow_kinds
+                .iter()
+                .any(|k| k == what || k == secret.rule);
+        let in_gitleaks = |g: &Gitleaks| g.accepts(secret, commit, &format!("{path}:{number}"));
+        let accepted = match () {
+            () if in_config => Some("config"),
+            () if self.gitleaks.as_ref().is_some_and(in_gitleaks) => Some("gitleaks"),
+            () => marked.then_some("line"),
+        };
+        if let Some(leaks) = &mut self.leaks {
+            let same = |l: &Leak| l.place == place && l.kind == what;
+            if leaks.findings.last().is_some_and(same) {
+            } else if leaks.findings.len() == MAX_LEAKS {
+                leaks.more += 1;
+            } else {
+                let new = self.unpushed.as_ref();
+                leaks.findings.push(Leak {
+                    place,
+                    path: path.into(),
+                    line: number,
+                    kind: what.into(),
+                    pushed: commit.map(|c| new.is_some_and(|new| !new.contains(c))),
+                    commit: commit.map(String::from),
+                    accepted,
+                });
+            }
+            return;
+        }
+        let level = config.effective(config.rules.secret);
+        let (level, end) = match accepted {
+            _ if level == Level::Off => return,
+            Some("config") => (Level::Warn, " (accepted in the config)"),
+            Some("gitleaks") => (Level::Warn, " (accepted for gitleaks)"),
+            Some(_) if level == Level::Block => (Level::Warn, MARKED),
+            _ => (level, ""),
+        };
+        self.has_secret |= level == Level::Block;
+        self.insert(format!("{path}:{number}"), level, format!("{what}{end}"));
+    }
+
+    /// `done`, and after a secret also what to do about it.
+    fn done_with(self, next: &str) -> Vec<Finding> {
+        let has_secret = self.has_secret;
+        let mut found = self.done();
+        if has_secret {
+            let (level, text) = (Level::Block, next.into());
+            found.push(Finding { level, text });
+        }
+        found
     }
 
     fn done(self) -> Vec<Finding> {
         let mut found: Vec<_> = self.found.into_values().collect();
-        let levels = [crate::Level::Block, crate::Level::Warn];
+        let levels = [Level::Block, Level::Warn];
         for (more, level) in self.more.into_iter().zip(levels) {
             if more > 0 {
                 let text = format!("and {more} more");
                 found.push(Finding { level, text });
             }
         }
+        // Never a reason to stop, also in strict mode: nobody can fix them in this commit.
+        let level = Level::Warn;
+        found.extend(self.notes.into_iter().map(|text| Finding { level, text }));
         found
     }
 }
 
-fn skip_line(input: &mut impl BufRead) -> Result<(), String> {
-    loop {
-        let buffer = input.fill_buf().map_err(|e| e.to_string())?;
-        if buffer.is_empty() {
-            return Ok(());
-        }
-        let end = buffer.iter().position(|&b| b == b'\n');
-        let used = end.map_or(buffer.len(), |at| at + 1);
-        input.consume(used);
-        if end.is_some() {
-            return Ok(());
-        }
-    }
+/// Reads one line, or the first part of a long one. Says whether that was the whole line, and
+/// `None` at the end of the input.
+fn read_part(input: &mut impl BufRead, buffer: &mut Vec<u8>) -> Result<Option<bool>, String> {
+    buffer.clear();
+    read_more(input, buffer)
+}
+
+fn read_more(input: &mut impl BufRead, buffer: &mut Vec<u8>) -> Result<Option<bool>, String> {
+    let read = input.take(MAX_LINE).read_until(b'\n', buffer);
+    let read = read.map_err(|e| e.to_string())?;
+    let whole = buffer.last() == Some(&b'\n') || (read as u64) < MAX_LINE;
+    Ok((read > 0).then_some(whole))
 }
 
 /// Start line and count of the added side of `@@ -a,b +c,d @@`.
@@ -455,228 +827,6 @@ fn ignore_line(path: &str) -> Option<String> {
         true => ".env*\n!.env.example".into(),
         false => name.into(),
     })
-}
-
-fn is_token_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || "_-".contains(c)
-}
-
-fn secret(path: &str, text: &str) -> Option<&'static str> {
-    // One unbroken header, so code that only looks for the header is not a key.
-    let header = text
-        .split_once("-----BEGIN ")
-        .and_then(|t| t.1.split_once("-----"));
-    // Nothing but the header in quotes is code that looks for one.
-    let is_key = |(kind, rest): (&str, &str)| {
-        kind.contains("PRIVATE KEY") && !rest.starts_with(['"', '\'', '`'])
-    };
-    if header.is_some_and(is_key) {
-        return Some("private key");
-    }
-    // Prefix, shortest length of what follows, and what it is.
-    const TOKENS: &[(&str, usize, &str)] = &[
-        ("github_pat_", 40, "GitHub token"),
-        ("ghp_", 36, "GitHub token"),
-        ("gho_", 36, "GitHub token"),
-        ("ghs_", 36, "GitHub token"),
-        ("ghu_", 36, "GitHub token"),
-        ("ghr_", 36, "GitHub token"),
-        ("glpat-", 20, "GitLab token"),
-        ("sk-ant-", 40, "Anthropic key"),
-        ("sk-proj-", 40, "OpenAI key"),
-        ("sk-or-v1-", 40, "OpenRouter key"),
-        ("sk_live_", 20, "Stripe key"),
-        ("rk_live_", 20, "Stripe key"),
-        ("xoxb-", 20, "Slack token"),
-        ("xoxp-", 20, "Slack token"),
-        ("npm_", 36, "npm token"),
-        ("pypi-", 50, "PyPI token"),
-        ("hf_", 30, "Hugging Face token"),
-        ("AIza", 35, "Google key"),
-        ("AKIA", 16, "AWS key"),
-        ("ASIA", 16, "AWS key"),
-    ];
-    // Few lines have a word this long, and no token is shorter.
-    let words = text.split(|c| !is_token_char(c)).filter(|w| w.len() >= 20);
-    let words: Vec<_> = words.collect();
-    for (prefix, least, what) in TOKENS {
-        for rest in words.iter().filter_map(|w| w.strip_prefix(prefix)) {
-            let aws = *what == "AWS key";
-            // These hold no `_` or `-`, unlike names such as `npm_config_x` and `ASIA_PACIFIC`.
-            let solid = aws || ["npm_", "hf_"].contains(prefix);
-            let part = |c: char| c.is_ascii_alphanumeric() || (!solid && is_token_char(c));
-            let token = &rest[..rest.find(|c| !part(c)).unwrap_or(rest.len())];
-            let fits = token.len() >= *least && !(aws && token.len() > *least);
-            if fits && !is_placeholder(token) {
-                return Some(what);
-            }
-        }
-    }
-    if password_in_url(text) {
-        return Some("password in a URL");
-    }
-    assigned_secret(path, text).then_some("value that looks like a secret")
-}
-
-fn is_placeholder(value: &str) -> bool {
-    let lower = value.to_lowercase();
-    let words = [
-        "example",
-        "placeholder",
-        "changeme",
-        "change-me",
-        "change_me",
-        "your",
-        "xxxx",
-        "dummy",
-        "fake",
-        "redacted",
-        "todo",
-        "****",
-        "....",
-        "test",
-    ];
-    let first = value.chars().next();
-    words.iter().any(|w| lower.contains(w))
-        || value.starts_with(['$', '<', '{', '%', '['])
-        || value.chars().all(|c| Some(c) == first)
-}
-
-fn password_in_url(text: &str) -> bool {
-    text.match_indices("://").any(|(at, _)| {
-        let rest = &text[at + 3..];
-        let end = rest.find(|c: char| c.is_whitespace() || "/\"'`<>?#".contains(c));
-        let host = &rest[..end.unwrap_or(rest.len())];
-        host.rsplit_once('@')
-            .and_then(|(login, _)| login.split_once(':'))
-            .is_some_and(|(user, p)| {
-                // `root:root` and the like are local defaults.
-                let common = ["password", "pass", "postgres", "secret"];
-                p.len() >= 4 && p != user && !is_placeholder(p) && !common.contains(&p)
-            })
-    })
-}
-
-/// `api_key = "..."` anywhere, and the unquoted form in settings files.
-fn assigned_secret(path: &str, text: &str) -> bool {
-    // What `is_secret_value` asks of a value, for the whole word around it.
-    let may_hold = |word: &str| {
-        word.len() >= 12
-            && word.bytes().any(|b| b.is_ascii_digit())
-            && word.bytes().any(|b| b.is_ascii_alphabetic())
-    };
-    if !text.contains(['=', ':']) || !text.split_whitespace().any(may_hold) {
-        return false;
-    }
-    let settings = [
-        ".env",
-        ".yml",
-        ".yaml",
-        ".ini",
-        ".toml",
-        ".conf",
-        ".cfg",
-        ".properties",
-        ".tfvars",
-    ];
-    let settings = settings.iter().any(|s| file_name(path).contains(s));
-    let mut start = 0;
-    for part in text.split_inclusive([',', ';', '{', '(']) {
-        let from = start;
-        start += part.len();
-        let Some(name_end) = secret_name(part) else {
-            continue;
-        };
-        // More than one sign, because a type can stand in between: `KEY: &str = "..."`.
-        let signs = part[name_end..].match_indices(['=', ':']).take(4);
-        for (at, _) in signs {
-            if is_secret_value(&text[from + name_end + at + 1..], settings) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// Where a name such as `api_key` ends. Names of things around a secret, such as `token_url`
-/// and `secretName`, don't count.
-fn secret_name(text: &str) -> Option<usize> {
-    let text = text.to_ascii_lowercase().replace('-', "_");
-    let names = [
-        "password",
-        "passwd",
-        "secret",
-        "token",
-        "api_key",
-        "apikey",
-        "private_key",
-        "access_key",
-    ];
-    let around = [
-        "name", "url", "uri", "path", "endpoint", "arn", "type", "iz", "file", "header", "field",
-        "ref", "count",
-    ];
-    let ends = |name: &&str| {
-        let mut ends = text.match_indices(name).map(|(at, _)| at + name.len());
-        ends.find(|&end| {
-            let rest = &text[end..];
-            let rest = rest.strip_prefix('s').unwrap_or(rest);
-            let rest = rest.strip_prefix('_').unwrap_or(rest);
-            !around.iter().any(|a| rest.starts_with(a))
-        })
-    };
-    names.iter().filter_map(ends).min()
-}
-
-fn is_secret_value(text: &str, settings: bool) -> bool {
-    let value = text.trim_start_matches(['=', ':', ' ', '\t']);
-    let value = match value.chars().next() {
-        Some(quote @ ('"' | '\'' | '`')) => value[1..].split(quote).next().unwrap_or_default(),
-        _ if settings => {
-            let bare = |c: char| c.is_ascii_alphanumeric() || "_-+/=.".contains(c);
-            let end = value.find(|c| !bare(c)).unwrap_or(value.len());
-            let closes = |c: char| c.is_whitespace() || ",;}".contains(c);
-            match value[end..].chars().next().is_none_or(closes) {
-                true => &value[..end],
-                false => "",
-            }
-        }
-        _ => return false,
-    };
-    value.len() >= 12
-        && !value.contains(char::is_whitespace)
-        && !value.contains("://")
-        && value.chars().any(|c| c.is_ascii_digit())
-        && value.chars().any(|c| c.is_ascii_alphabetic())
-        && !is_placeholder(value)
-        && !is_plain_name(value)
-        && entropy(value) >= 3.0
-}
-
-/// Several ordinary words, such as `my-app-tls-v2` or `meta-llama/Llama-3.1-8B`. In random text
-/// letters and digits alternate.
-fn is_plain_name(value: &str) -> bool {
-    let is_word = |word: &str| {
-        let kinds: Vec<_> = word.bytes().map(|b| b.is_ascii_digit()).collect();
-        let switches = kinds.windows(2).filter(|w| w[0] != w[1]).count();
-        word.len() <= 4 || switches <= 1
-    };
-    let mut words = value.split(|c: char| !c.is_ascii_alphanumeric());
-    value.contains(['-', '_', '.', '/', ':']) && words.all(is_word)
-}
-
-/// Bits per character. Words and repeated patterns score low, random text high.
-fn entropy(text: &str) -> f64 {
-    let mut counts = BTreeMap::new();
-    for c in text.chars() {
-        *counts.entry(c).or_insert(0u32) += 1;
-    }
-    let total = text.chars().count() as f64;
-    counts
-        .values()
-        .map(|&n| f64::from(n) / total)
-        .map(|p| -p * p.log2())
-        .sum()
 }
 
 fn personal(text: &str, own_email: &str) -> Option<&'static str> {
@@ -842,50 +992,6 @@ fn is_iban(word: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// Joined at run time, so this file holds nothing that scanners would report.
-    fn fake(prefix: &str, length: usize) -> String {
-        let body = "a8Kd02mQzR7vLx5TnB3cWy9JpHs4Gf6E"
-            .chars()
-            .cycle()
-            .take(length);
-        prefix.chars().chain(body).collect()
-    }
-
-    #[test]
-    fn s2_finds_secrets() {
-        for (prefix, length) in [("ghp_", 36), ("sk-ant-", 60), ("AKIA", 16), ("xoxb-", 30)] {
-            let line = format!("let x = \"{}\";", fake(prefix, length));
-            assert!(secret("a.rs", &line).is_some(), "{prefix}");
-        }
-        let value = fake("", 24);
-        assert!(secret("a.py", &format!("API_KEY = '{value}'")).is_some());
-        assert!(secret("prod.env", &format!("DB_PASSWORD={value}")).is_some());
-        assert!(secret("a", &format!("{}RSA PRIVATE KEY-----", "-----BEGIN ")).is_some());
-        assert!(secret(
-            "a",
-            "t.contains(\"-----BEGIN \") && t.contains(\"PRIVATE KEY\")"
-        )
-        .is_none());
-        assert!(secret("a", &format!("postgres://app:{value}@db/x")).is_some());
-    }
-
-    #[test]
-    fn s2_lets_ordinary_code_pass() {
-        for line in [
-            "password = os.environ['DB_PASSWORD_2024']",
-            "token: ${{ secrets.GITHUB_TOKEN_123 }}",
-            "api_key = \"your-api-key-here-123\"",
-            "const tokenCount = \"12 tokens\"",
-            "ghp_short",
-            "postgres://user:password@localhost/db",
-            "https://github.com/a/b@v1:2",
-            "let secret_name = \"cz-rs-dev-image\";",
-            "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-        ] {
-            assert_eq!(secret("a.yml", line), None, "{line}");
-        }
-    }
-
     #[test]
     fn s3_finds_personal_data() {
         let at = "@";
@@ -946,54 +1052,6 @@ mod tests {
         assert!(junk_file("a/.DS_Store").is_some());
         assert_eq!(junk_file("src/node_modules.rs"), None);
         assert_eq!(junk_file("docs/log.md"), None);
-    }
-
-    #[test]
-    fn s2_finds_secrets_wherever_the_assignment_stands() {
-        let value = fake("", 24);
-        for (path, line) in [
-            ("a.rs", format!("const API_KEY: &str = \"{value}\";")),
-            ("a.ts", format!("const apiKey: string = '{value}';")),
-            ("a.py", format!("password: str = \"{value}\"")),
-            (
-                "a.json",
-                format!("{{\"user\": \"x\", \"password\": \"{value}\"}}"),
-            ),
-            ("a.yml", format!("run: {{user: x, password: {value}}}")),
-            (
-                "a.js",
-                format!("login({{ id: 1, clientSecret: `{value}` }})"),
-            ),
-            ("a.toml", format!("token = \"{}\"", fake("Zq-7", 9))),
-        ] {
-            assert!(secret(path, &line).is_some(), "{path} {line}");
-        }
-    }
-
-    #[test]
-    fn s2_lets_names_and_addresses_pass() {
-        for line in [
-            "secretName: my-app-tls-v2-2024",
-            "tokenizer_name = \"meta-llama/Llama-3.1-8B\"",
-            "token_url = \"https://oauth2.googleapis.com/token\"",
-            "passwordResetPath: \"/api/v1/password/reset\"",
-            "existingSecret: postgres-credentials-v2",
-            "secret: arn:aws:secretsmanager:us-east-1:123456789012:secret:db",
-            "from x import hf_hub_download_with_retry_and_backoff",
-            "echo $npm_config_registry_for_the_internal_packages_x",
-            "ASIA_PACIFIC_REGION_CODES = 1",
-            "postgres://postgres:postgres@localhost/db",
-            "mysql://root:root@localhost:3306/db",
-            "amqp://guest:guest@mq:5672",
-            "https://[user]:[password]@host/",
-            "POSTGRES_URL=postgres://app:secret@db/x",
-        ] {
-            assert_eq!(secret("a.yml", line), None, "{line}");
-        }
-        let header = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
-        let code = format!("pem.replace(\"{header}\", \"\")");
-        assert_eq!(secret("a.js", &code), None);
-        assert!(secret("a.js", &format!("k = `{header}")).is_some());
     }
 
     #[test]

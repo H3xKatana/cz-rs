@@ -94,6 +94,26 @@ ok nothing blocks a commit
 
 When one finding blocks, only the blocking findings are shown. Fix them and run it again to see the warnings.
 
+## `cz-rs scan`
+
+Looks for secrets, and only for those. Without arguments it reads the files here that git does not ignore.
+
+| Option | Meaning |
+|---|---|
+| `<range>` | Read the lines that these commits add, for example `main..HEAD` |
+| `--history` | Read every commit of every branch and tag. Not together with a range |
+| `--json` | Print the findings as JSON. The value of a secret is never in it |
+
+```console
+$ cz-rs scan --history
+error: 418808f1eabb:src/client.py:2: GitHub token, already pushed
+1 already pushed: replace those keys at their providers now. Removing the line or the commit does not undo the leak
+```
+
+The exit code is 1 when a finding blocks, and 0 when there is none, when all are accepted, or when the rule `secret` is only `warn`. Accepted findings and paths that were not read are listed too. To accept one, see [Accept a finding](configuration.md#accept-a-finding).
+
+In CI, fetch the whole history first. A shallow clone prints a warning, because older commits are missing. "Already pushed" means that a remote branch in this clone holds the commit.
+
 ## `cz-rs setup`
 
 Writes the git hooks `commit-msg` and `pre-commit`, and one hook for each agent it finds. An agent is found when its program is on the `PATH`, or when the repo has its folder (`.claude`, `.codex`, `.opencode`, `.pi`).

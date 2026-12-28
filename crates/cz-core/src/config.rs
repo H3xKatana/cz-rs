@@ -1,7 +1,7 @@
 use crate::{
     host,
     protect::{self, Branches},
-    Repo,
+    scan, Repo,
 };
 use serde::Deserialize;
 use std::{
@@ -147,6 +147,16 @@ pub enum Upgrade {
 pub struct Scan {
     /// Files, or folders ending in `/`, that are not scanned.
     pub allow_paths: Vec<String>,
+    /// Findings in past commits that a person accepts, as `cz-rs scan` names them.
+    pub accept: Vec<String>,
+    /// A secret that contains one of these words, in any case, is accepted.
+    pub allow_words: Vec<String>,
+    /// Kinds of secret that are accepted, by the name in a finding or by gitleaks rule.
+    pub allow_kinds: Vec<String>,
+    /// Also run gitleaks, for the rules in `.gitleaks.toml` that need it.
+    pub gitleaks: bool,
+    /// More token formats, by prefix.
+    pub tokens: scan::Tokens,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -187,6 +197,11 @@ protect = {}
 
 [scan]
 allow_paths = []
+accept = []
+allow_words = []
+allow_kinds = []
+gitleaks = false
+tokens = {}
 
 [pr]
 max_lines = 1000
@@ -243,10 +258,19 @@ pub fn from_layers(layers: &[(String, String)]) -> Result<Config, String> {
         merge(&mut table, layer);
         // Checked per layer so the error names the file that caused it.
         let config = Config::deserialize(table.clone());
-        config
-            .map_err(|e| e.message().to_string())
-            .and_then(|c| protect::validate(&c.protect))
-            .map_err(|e| format!("{name}: {e}"))?;
+        let config = config.map_err(|e| format!("{name}: {}", e.message()))?;
+        if config.scan.allow_words.iter().any(|w| w.len() < 3) {
+            return Err(format!(
+                "{name}: a word in scan.allow_words needs 3 characters or more"
+            ));
+        }
+        // A shorter one would report ordinary words.
+        let short =
+            |(prefix, token): &(&String, &scan::Token)| prefix.len() < 3 || token.length < 8;
+        if let Some((prefix, _)) = config.scan.tokens.iter().find(short) {
+            return Err(format!("{name}: scan.tokens.\"{prefix}\" needs a prefix of 3 characters or more and a length of 8 or more"));
+        }
+        protect::validate(&config.protect).map_err(|e| format!("{name}: {e}"))?;
     }
     Config::deserialize(table).map_err(|e| e.message().to_string())
 }
@@ -287,6 +311,8 @@ pub fn load(repo: &Repo) -> Result<Config, String> {
     if own.mode == Mode::Strict || repo.setting("remote.upstream.url").is_some() {
         config.mode = Mode::Strict;
     }
+    config.scan.tokens.extend(own.scan.tokens);
+    config.scan.gitleaks |= own.scan.gitleaks;
     if own.rules.approval != Level::Off || config.mode == Mode::Strict {
         config.rules.approval = Level::Block;
     }

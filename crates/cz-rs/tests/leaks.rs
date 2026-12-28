@@ -1,0 +1,433 @@
+//! Secret scanning, with the built binary. Requirements are in `docs/specs/SPEC-leaks.md`.
+mod common;
+
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output, Stdio},
+};
+use tempfile::TempDir;
+
+struct Repo(TempDir);
+
+const FIX: [&str; 5] = ["commit", "--type", "fix", "--subject", "correct the parser"];
+const BODY: &str = "a8Kd02mQzR7vLx5TnB3cWy9JpHs4Gf6EuVbN1q";
+
+/// Joined at run time, so this file holds nothing a scanner would report.
+fn token() -> String {
+    ["gh", "p_", BODY].concat()
+}
+
+fn marked() -> String {
+    format!("k = \"{}\" # {}\n", token(), ["cz:", "allow"].concat())
+}
+
+fn err(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).trim().to_string()
+}
+
+fn out(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+impl Repo {
+    fn new() -> Self {
+        let r = Repo(TempDir::new().unwrap());
+        r.git(&["init", "-q", "-b", "main"]);
+        r.git(&["config", "user.name", "T"]);
+        r.git(&["config", "user.email", "t@example.com"]);
+        r.commit("base", "base\n");
+        r
+    }
+    fn command(&self, program: &str, args: &[&str]) -> Command {
+        let bin = Path::new(env!("CARGO_BIN_EXE_cz-rs")).parent().unwrap();
+        let fake = self.0.path().join(".git/bin");
+        let path = std::env::var("PATH").unwrap();
+        let path = format!("{}:{}:{path}", fake.display(), bin.display());
+        let mut c = Command::new(program);
+        c.args(args)
+            .current_dir(self.0.path())
+            .env("PATH", path)
+            .env("HOME", self.0.path().join(".git/no-home"))
+            .env_remove("XDG_CONFIG_HOME")
+            .stdin(Stdio::null());
+        c
+    }
+    fn cz(&self, args: &[&str]) -> Output {
+        self.command("cz-rs", args).output().unwrap()
+    }
+    fn git(&self, args: &[&str]) -> Output {
+        self.command("git", args).output().unwrap()
+    }
+    fn write(&self, name: &str, text: &str) {
+        let path = self.0.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    fn add(&self, name: &str, text: &str) {
+        self.write(name, text);
+        self.git(&["add", "-f", "--", name]);
+    }
+    /// Past every check, and returns the commit.
+    fn commit(&self, name: &str, text: &str) -> String {
+        self.add(name, text);
+        self.git(&["commit", "-qnm", "chore: add"]);
+        out(&self.git(&["rev-parse", "HEAD"]))
+    }
+    fn user_config(&self, text: &str) {
+        self.write(".git/no-home/.config/cz/config.toml", text);
+    }
+    /// Puts a `gitleaks` on the path that prints this report.
+    #[cfg(unix)]
+    fn fake_gitleaks(&self, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        self.write(".git/bin/gitleaks", &format!("#!/bin/sh\n{script}\n"));
+        let path = self.0.path().join(".git/bin/gitleaks");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[track_caller]
+    fn passes(&self, args: &[&str]) -> String {
+        let o = self.cz(args);
+        assert!(o.status.success(), "{args:?}: {}", err(&o));
+        format!("{}\n{}", out(&o), err(&o))
+    }
+    #[track_caller]
+    fn fails(&self, args: &[&str], code: i32, why: &str) -> String {
+        let o = self.cz(args);
+        let text = err(&o);
+        assert_eq!(o.status.code(), Some(code), "{args:?}: {text}");
+        assert!(text.contains(why), "{args:?} lacks {why}: {text}");
+        text
+    }
+    #[cfg(unix)]
+    fn approve(&self, key: &str) -> String {
+        let command = |program: &str, args: &[&str]| {
+            let mut c = self.command(program, args);
+            c.stderr(Stdio::inherit());
+            c
+        };
+        common::answer(command, &["approve"], "Allow this once?", key)
+    }
+}
+
+#[test]
+fn l1_reads_files_ranges_and_the_whole_history() {
+    let r = Repo::new();
+    let start = r.commit("notes", "one\n");
+    let bad = r.commit("a.txt", &format!("one\n{}\n", token()));
+    r.commit("a.txt", "clean\n");
+    r.passes(&["scan"]);
+    let place = format!("{}:a.txt:2: GitHub token", &bad[..12]);
+    r.fails(&["scan", "--history"], 1, &place);
+    r.fails(&["scan", &format!("{start}..HEAD")], 1, &place);
+    r.passes(&["scan", &format!("{bad}..HEAD")]);
+    // New files count, ignored ones and binary ones do not.
+    r.write(".gitignore", "skip\n");
+    r.write("skip", &token());
+    r.write("image", &format!("\0{}", token()));
+    r.passes(&["scan"]);
+    r.write("new.txt", &token());
+    r.fails(&["scan"], 1, "new.txt:1: GitHub token");
+}
+
+#[test]
+fn l1_a_scan_that_could_not_run_is_not_clean() {
+    let r = Repo::new();
+    r.fails(&["scan", "no-such-branch"], 1, "error: ");
+    r.fails(&["scan", "--", "--output=x"], 1, "is not a range");
+    r.user_config("[rules]\nsecret = \"off\"");
+    r.fails(&["scan"], 1, "the rule `secret` is off");
+}
+
+#[test]
+fn l2_says_when_a_secret_was_pushed() {
+    let r = Repo::new();
+    let remote = TempDir::new().unwrap();
+    let url = remote.path().display().to_string();
+    r.git(&["init", "-q", "--bare", &url]);
+    r.git(&["remote", "add", "origin", &url]);
+    r.commit("a", &token());
+    let text = r.fails(
+        &["scan", "--history"],
+        1,
+        "No remote here has these commits",
+    );
+    assert!(!text.contains("already pushed"), "{text}");
+    r.git(&["push", "-q", "origin", "main"]);
+    let text = r.fails(&["scan", "--history"], 1, "1 already pushed: replace");
+    assert!(text.contains("GitHub token, already pushed"), "{text}");
+}
+
+#[test]
+fn l2_a_blocked_commit_says_what_to_do() {
+    let r = Repo::new();
+    r.add("a", &token());
+    r.fails(&FIX, 1, "take the secret out of the file");
+}
+
+#[test]
+fn l3_json_names_the_place_and_never_the_value() {
+    let r = Repo::new();
+    let bad = r.commit("a", &token());
+    let o = r.cz(&["scan", "--history", "--json"]);
+    assert_eq!(o.status.code(), Some(1));
+    let text = out(&o);
+    assert!(!text.contains(BODY), "{text}");
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let leak = &json["findings"][0];
+    assert_eq!(leak["path"], "a");
+    assert_eq!(leak["line"], 1);
+    assert_eq!(leak["kind"], "GitHub token");
+    assert_eq!(leak["commit"], bad.as_str());
+    assert_eq!(leak["pushed"], false);
+    assert_eq!(leak.get("accepted"), None);
+}
+
+#[test]
+fn l4_finds_a_secret_deep_in_a_long_line() {
+    let r = Repo::new();
+    // Around the cut between two parts, where a token can be split.
+    for before in [100_000, 65_530, 65_500, 131_000] {
+        let line = format!("{};f(\"{}\")", "x ".repeat(before / 2), token());
+        r.add("a.js", &format!("one\n{line}\nlast\n"));
+        r.fails(&["check"], 1, "a.js:2: GitHub token");
+        r.fails(&["scan"], 1, "a.js:2: GitHub token");
+    }
+    r.add("a.js", &format!("{}\n{}\n", "x ".repeat(100_000), token()));
+    r.fails(&["check"], 1, "a.js:2: GitHub token");
+}
+
+#[cfg(unix)]
+#[test]
+fn l5_only_a_person_accepts_a_marked_line() {
+    let r = Repo::new();
+    r.passes(&["setup", "--agent", "claude"]);
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qnm", "chore: hooks"]);
+    let head = r.git(&["rev-parse", "HEAD"]).stdout;
+    r.add("a.py", &marked());
+    r.fails(&FIX, 5, "cz-rs approve");
+    let plain = ["commit", "-qm", "fix: correct the parser"];
+    assert!(!r.git(&plain).status.success());
+    assert_eq!(r.git(&["rev-parse", "HEAD"]).stdout, head);
+    let shown = r.approve("n");
+    assert!(shown.contains("a.py:1: GitHub token"), "{shown}");
+    r.fails(&FIX, 5, "cz-rs approve");
+    r.approve("y");
+    // Another line than the person saw needs another answer.
+    r.add("b.py", &marked());
+    r.fails(&FIX, 5, "cz-rs approve");
+    r.approve("y");
+    let shown = r.passes(&FIX);
+    assert!(shown.contains("a.py:1: GitHub token (accepted in the line)"));
+    // Used up by the commit, and still visible afterwards.
+    r.add("c.py", &marked());
+    let o = r.git(&plain);
+    assert!(err(&o).contains("cz-rs approve"), "{}", err(&o));
+    r.approve("y");
+    assert!(r.git(&plain).status.success());
+    assert!(r.passes(&["scan"]).contains("accepted in the line: a.py:1"));
+}
+
+#[test]
+fn l5_a_mark_needs_nobody_when_approval_is_off() {
+    let r = Repo::new();
+    r.user_config("[rules]\napproval = \"off\"");
+    r.add("a.py", &marked());
+    assert!(r.passes(&FIX).contains("accepted in the line"));
+}
+
+#[test]
+fn l6_the_config_accepts_one_finding_in_one_commit() {
+    let r = Repo::new();
+    let bad = r.commit("a", &token());
+    let place = format!("{}:a:1", &bad[..12]);
+    r.commit("cz.toml", &format!("[scan]\naccept = [\"{place}\"]\n"));
+    let shown = r.passes(&["scan", "--history"]);
+    assert!(shown.contains(&format!("accepted in the config: {place}")));
+    r.commit("a", &format!("{0}\n{0}\n", token()));
+    r.fails(&["scan", "--history"], 1, ":a:2: GitHub token");
+    r.fails(&["scan"], 1, "a:1: GitHub token");
+}
+
+#[test]
+fn l6_words_kinds_and_paths_of_the_config() {
+    let r = Repo::new();
+    r.commit("fixtures/a", &token());
+    r.commit("b", &token());
+    let mut stop = token().to_uppercase();
+    stop.truncate(20);
+    for config in [
+        "allow_kinds = [\"GitHub token\"]".to_string(),
+        "allow_kinds = [\"github-pat\"]".to_string(),
+        format!("allow_words = [\"{stop}\"]"),
+    ] {
+        r.commit(
+            "cz.toml",
+            &format!("[scan]\n{config}\nallow_paths = [\"fixtures/\"]\n"),
+        );
+        let shown = r.passes(&["scan"]);
+        assert!(shown.contains("accepted in the config: b:1"), "{shown}");
+        assert!(shown.contains("not scanned: fixtures/"), "{shown}");
+    }
+    r.commit("cz.toml", "[scan]\nallow_kinds = [\"gitlab-pat\"]\n");
+    r.fails(&["scan"], 1, "b:1");
+    r.user_config("[scan]\nallow_words = [\"\"]");
+    r.fails(&["scan"], 1, "allow_words needs 3 characters");
+}
+
+#[test]
+fn l7_your_own_token_formats() {
+    let r = Repo::new();
+    let own = |length: usize| format!("k = {}{}\n", "acme_", &BODY[..length]);
+    r.user_config("[scan.tokens]\n\"acme_\" = { name = \"Acme key\", length = 20 }");
+    r.add("a", &own(19));
+    r.passes(&["check"]);
+    r.add("a", &own(20));
+    r.fails(&["check"], 1, "a:1: Acme key");
+    // A repo adds formats and cannot weaken the user's.
+    let repo = "\"acme_\" = { name = \"x\", length = 99 }\n\"corp_\" = { name = \"Corp key\", length = 20 }";
+    r.commit("cz.toml", &format!("[scan.tokens]\n{repo}\n"));
+    r.fails(&["scan"], 1, "a:1: Acme key");
+    r.write("b", &format!("corp_{BODY}"));
+    r.fails(&["scan"], 1, "b:1: Corp key");
+    r.user_config("[scan.tokens]\n\"a\" = { name = \"x\", length = 20 }");
+    r.fails(&["scan"], 1, "needs a prefix of 3 characters");
+}
+
+#[test]
+fn l8_keeps_what_the_repo_decided_for_gitleaks() {
+    let r = Repo::new();
+    let bad = r.commit("old", &token());
+    r.commit("moved", &format!("one\n{}\n", token()));
+    r.commit("testdata/a", &token());
+    r.commit("words", &format!("password = \"{}acmedemo\"", &BODY[..20]));
+    r.commit("off", &["glp", "at-", &BODY[..20]].concat());
+    r.fails(&["scan"], 1, "testdata/a:1");
+    r.commit(
+        ".gitleaks.toml",
+        "[extend]\nuseDefault = true\ndisabledRules = [\"gitlab-pat\"]\n[allowlist]\npaths = ['''(^|/)testdata/''']\nstopwords = [\"ACMEdemo\"]\n",
+    );
+    let ignore = "# a comment\nmoved:github-pat:2\n";
+    r.commit(
+        ".gitleaksignore",
+        &format!("{ignore}{bad}:old:github-pat:1\n"),
+    );
+    // The entry for one commit does not cover the file as it is now, as in gitleaks.
+    let text = r.fails(&["scan"], 1, "old:1: GitHub token");
+    assert!(
+        !text.contains("moved") && !text.contains("testdata"),
+        "{text}"
+    );
+    assert!(!text.contains("words") && !text.contains("off:"), "{text}");
+    r.git(&["rm", "-q", "old"]);
+    r.git(&["commit", "-qnm", "chore: remove"]);
+    let shown = r.passes(&["scan", "--history"]);
+    assert!(
+        shown.contains(":old:1") && shown.contains("accepted for gitleaks"),
+        "{shown}"
+    );
+    // Another known format on an accepted line is another secret.
+    let other = ["sk-", "ant-", BODY, BODY].concat();
+    r.write("moved", &format!("one\n{other}\n"));
+    r.fails(&["scan"], 1, "moved:2: Anthropic key");
+}
+
+#[test]
+fn l8_names_what_it_does_not_apply() {
+    let r = Repo::new();
+    let rules = "[[rules]]\nid = \"acme-key\"\nregex = '''acme-\\d+'''\n[[allowlists]]\npaths = ['''a|b''']\nregexes = ['''x+''']\n";
+    r.commit(".gitleaks.toml", rules);
+    r.add("a", "text\n");
+    let shown = r.passes(&["check"]);
+    let note = "not applied from .gitleaks.toml: path 'a|b', regex 'x+', the rules acme-key.";
+    assert!(
+        shown.contains(note) && shown.contains("gitleaks = true"),
+        "{shown}"
+    );
+    // Nobody can fix it in this commit, so strict mode does not stop for it.
+    r.user_config("mode = \"strict\"");
+    r.passes(&["check"]);
+    r.commit(".gitleaks.toml", "[[rules");
+    r.fails(&["check"], 1, ".gitleaks.toml");
+}
+
+#[test]
+fn l8_new_exceptions_for_gitleaks_need_a_person() {
+    let r = Repo::new();
+    for name in [".gitleaksignore", ".gitleaks.toml"] {
+        r.add(name, "\n");
+        r.fails(&FIX, 5, "cz-rs approve");
+        // An edit that is not committed accepts nothing yet.
+        r.add(name, "");
+        r.commit(name, "");
+    }
+    let mark = ["gitleaks:", "allow"].concat();
+    r.add("a", &format!("acme-1234 # {mark}\n"));
+    r.fails(&FIX, 5, "cz-rs approve");
+    r.git(&["rm", "-qf", "--cached", "a"]);
+    r.add("b", &format!("{} # {mark}\n", token()));
+    r.fails(&FIX, 5, "cz-rs approve");
+}
+
+#[test]
+fn l8_an_ignore_line_counts_only_after_its_commit() {
+    let r = Repo::new();
+    r.commit(".gitleaksignore", "# none\n");
+    r.add("a", &token());
+    r.write(".gitleaksignore", "a:github-pat:1\n");
+    r.fails(&["check"], 1, "a:1: GitHub token");
+    r.git(&["add", "."]);
+    r.fails(&["check"], 1, "a:1: GitHub token");
+}
+
+#[cfg(unix)]
+#[test]
+fn l9_runs_gitleaks_for_its_own_rules_without_reporting_twice() {
+    let r = Repo::new();
+    r.commit(
+        ".gitleaks.toml",
+        "[[rules]]\nid = \"acme-key\"\nregex = '''acme-\\d+'''\n",
+    );
+    r.add("a", &format!("{}\nacme-1234\n", token()));
+    let config = "[scan]\ngitleaks = true";
+    r.user_config(config);
+    // It may be installed where the tests run, so the first case uses a path without it.
+    let report = r#"[{"File":"a","StartLine":1,"RuleID":"github-pat","Commit":""},{"File":"a","StartLine":2,"RuleID":"acme-key","Commit":""}]"#;
+    r.fake_gitleaks(&format!("echo \"$@\" >> .git/calls\necho '{report}'"));
+    let text = r.fails(&["check"], 1, "a:2: acme-key (gitleaks)");
+    assert_eq!(text.matches("a:1").count(), 1, "{text}");
+    assert!(!text.contains("not applied"), "{text}");
+    let calls = fs::read_to_string(r.0.path().join(".git/calls")).unwrap();
+    assert!(
+        calls.starts_with("git --staged") && calls.contains("--redact"),
+        "{calls}"
+    );
+    // A repo cannot switch it off for the user.
+    r.commit("cz.toml", "[scan]\ngitleaks = false\n");
+    r.fails(&["scan"], 1, "a:2: acme-key (gitleaks)");
+    r.fake_gitleaks("echo 'FTL bad rule' >&2; exit 1");
+    r.fails(&["check"], 1, "gitleaks failed: FTL bad rule");
+    let left = fs::read_dir(r.0.path().join(".git")).unwrap();
+    let left = left.filter_map(|f| f.ok()).map(|f| f.file_name());
+    assert!(!left
+        .into_iter()
+        .any(|f| f.to_string_lossy().starts_with("CZ_GITLEAKS")));
+}
+
+#[test]
+fn l10_repeated_input_stays_cheap() {
+    let r = Repo::new();
+    // Each start could read to the end of the line. That takes minutes if nothing stops it.
+    let config = "[scan.tokens]\n\"acme_\" = { name = \"x\", length = 200 }";
+    r.user_config(config);
+    for part in [
+        "SG.", "eyJ.", "acme_.", "ghp_ ", "token='a", "://a:b@", "'", "a -- ",
+    ] {
+        r.add("a.env", &part.repeat(4_000_000 / part.len()));
+        let mut c = r.command("cz-rs", &["check"]);
+        let start = std::time::Instant::now();
+        c.output().unwrap();
+        assert!(start.elapsed().as_secs() < 30, "{part}");
+    }
+}

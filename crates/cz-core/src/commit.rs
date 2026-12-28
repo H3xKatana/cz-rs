@@ -1,3 +1,4 @@
+use crate::approve::{self, Person};
 use crate::{identity, message, message::Flaw, scan, Config, Error, Finding, Level, Message, Repo};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
@@ -72,6 +73,38 @@ pub fn check(repo: &Repo, config: &Config, git_args: &[String]) -> Result<Vec<Fi
     sort_out(found)
 }
 
+/// A person has to agree when a line that is about to be committed carries the mark that
+/// silences the scanner. Otherwise an agent could accept its own leak.
+pub(crate) fn agree(
+    repo: &Repo,
+    config: &Config,
+    warnings: &[Finding],
+    person: Person,
+) -> Result<(), Error> {
+    let marked: Vec<_> = warnings.iter().filter(|f| scan::is_marked(f)).collect();
+    if marked.is_empty() || config.rules.approval == Level::Off {
+        return Ok(());
+    }
+    let places: Vec<_> = marked.iter().map(|f| f.text.as_str()).collect();
+    let text = format!("commit with this accepted: {}", places.join(", "));
+    if approve::agreed(repo, &text)? {
+        return Ok(());
+    }
+    approve::ask(repo, &text)?;
+    if let Some(agrees) = person {
+        let mut shown = approve::pending(repo)?;
+        shown.retain(|r| r.command == text);
+        if !agrees(&text) {
+            approve::refuse(repo, &shown)?;
+            return Err(Error::Other("not approved, nothing was committed".into()));
+        }
+        // Kept for the `pre-commit` hook, which looks for it too.
+        return approve::grant(repo, &shown);
+    }
+    let next = "nothing was committed: this accepts what the scanner would stop, so it needs the user. Ask them to run `cz-rs approve` in a terminal here, then repeat this command";
+    Err(Error::NeedsApproval(next.into()))
+}
+
 pub(crate) fn sort_out(found: Vec<Finding>) -> Result<Vec<Finding>, Error> {
     let (blocking, warnings): (Vec<_>, Vec<_>) =
         found.into_iter().partition(|f| f.level == Level::Block);
@@ -132,6 +165,7 @@ pub fn commit(
     config: &Config,
     message: &Message,
     git_args: Vec<String>,
+    person: Person,
 ) -> Result<Committed, Error> {
     ensure_ready(repo, &git_args)?;
     let before = remember(repo, &git_args, &message.render())?;
@@ -139,13 +173,15 @@ pub fn commit(
         Error::Rejected(_) => refusal(message.flaws(config)),
         e => e,
     })?;
-    warnings.extend(check(repo, config, &git_args).map_err(|e| match e {
+    let found = check(repo, config, &git_args).map_err(|e| match e {
         Error::Rejected(_) => Error::Retry {
             why: e.to_string(),
             with: String::new(),
         },
         e => e,
-    })?);
+    })?;
+    agree(repo, config, &found, person)?;
+    warnings.extend(found);
     let amend = git_args.iter().any(|a| a == "--amend");
     repo.commit(&message.render(), &git_args)?;
     forget_attempt(repo)?;
@@ -200,7 +236,12 @@ impl Changes {
 }
 
 /// Repeats the last failed attempt with its own options, and with these parts replaced.
-pub fn retry(repo: &Repo, config: &Config, changes: &Changes) -> Result<Committed, Error> {
+pub fn retry(
+    repo: &Repo,
+    config: &Config,
+    changes: &Changes,
+    person: Person,
+) -> Result<Committed, Error> {
     let attempt: Attempt = fs::read_to_string(attempt_path(repo)?)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
@@ -224,7 +265,7 @@ pub fn retry(repo: &Repo, config: &Config, changes: &Changes) -> Result<Committe
         Err(_) if changes.kind.is_some() => Ok(Message::plain(&attempt.text)),
         other => other,
     };
-    let done = message.and_then(|m| commit(&repo, config, &changes.apply(m), attempt.args));
+    let done = message.and_then(|m| commit(&repo, config, &changes.apply(m), attempt.args, person));
     done.map_err(|e| match e {
         Error::Retry { why, with } if *changes == Changes::default() && !with.is_empty() => {
             let why = format!(

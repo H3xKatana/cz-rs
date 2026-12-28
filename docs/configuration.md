@@ -44,6 +44,14 @@ protect = {}
 
 [scan]
 allow_paths = []
+accept = []
+allow_words = []
+allow_kinds = []
+gitleaks = false
+tokens = {}
+
+[pr]
+max_lines = 1000
 
 [types]
 feat = "A new feature"
@@ -88,6 +96,11 @@ subagent-publish = "block"
 | `identity` | table | See [Identity](#identity) |
 | `hosts` | table | See [Hosts](#hosts) |
 | `scan.allow_paths` | list of strings | Paths that the scanner skips. See [Allowed paths](#allowed-paths) |
+| `scan.accept` | list of strings | Findings in past commits that are accepted. See [Accept a finding](#accept-a-finding) |
+| `scan.allow_words` | list of strings | A secret that contains one of these words, in upper or lower case, is accepted. 3 characters or more |
+| `scan.allow_kinds` | list of strings | Kinds of secret that are accepted, by the name in the finding or by gitleaks rule |
+| `scan.gitleaks` | `true` or `false` | Run the installed gitleaks too. See [Coming from gitleaks](#coming-from-gitleaks) |
+| `scan.tokens` | table | Token formats of your own. See [Your own token formats](#your-own-token-formats) |
 | `types` | table | See [Types](#types) |
 | `protect` | table | See [Protected branches](#protected-branches) |
 | `rules` | table | `"block"`, `"warn"` or `"off"` for each rule. [Rules](rules.md) explains each one |
@@ -156,6 +169,55 @@ allow_paths = ["tests/fixtures/", "docs/sample.pem"]
 ```
 
 This skips every content and file check for those paths, secrets included.
+
+### Accept a finding
+
+First make sure that the value is not a real secret. Then take the narrowest way that fits:
+
+| Way | Covers |
+|---|---|
+| `cz:allow` anywhere in the line, for example in a comment | This line |
+| `accept = ["418808f1eabb:src/client.py:2"]` under `[scan]` | One line in one past commit. `cz-rs scan --history` prints the text to copy |
+| `allow_words`, `allow_kinds` | Every secret with that word, or of that kind |
+| `allow_paths` | A file or a folder |
+
+An agent cannot accept a finding by itself. A commit that adds `cz:allow` stops until a person agrees, in the terminal or with [`cz-rs approve`](commands.md#cz-rs-approve), and so does a commit that changes `cz.toml` when an agent makes it. Accepted findings are still shown as warnings.
+
+### Your own token formats
+
+```toml
+[scan.tokens]
+"acme_live_" = { name = "Acme key", length = 32 }
+```
+
+This finds `acme_live_` followed by 32 or more letters, digits, `_`, `-` or `.`. The prefix needs 3 characters or more, `length` at least 8. A repo can add formats to yours and cannot change them.
+
+### Coming from gitleaks
+
+Nothing has to be converted. `cz-rs` reads the committed `.gitleaks.toml` and `.gitleaksignore` at the top of the repo. You can write the same in `cz.toml` and delete them:
+
+| gitleaks | `cz.toml` | Read from the gitleaks file |
+|---|---|---|
+| `gitleaks:allow` in a line | `cz:allow` | yes, with approval for a new one |
+| line in `.gitleaksignore` with a commit | `scan.accept`, without the rule name | yes |
+| line in `.gitleaksignore` without a commit | `cz:allow` in the line | yes |
+| allowlist `paths` | `scan.allow_paths` | when the expression means "starts with", "ends with" or "contains" |
+| allowlist `stopwords` | `scan.allow_words` | yes |
+| allowlist `commits` | `scan.accept`, one entry for each finding | yes |
+| `disabledRules` | `scan.allow_kinds` | yes |
+| `[[rules]]` with a prefix and a length | `scan.tokens` | no |
+| other `[[rules]]`, allowlist `regexes`, `targetRules`, `condition`, allowlists of one rule, `extend` with a path or URL | none | no |
+
+What is not read is named in a warning. To apply `[[rules]]`, install gitleaks and set this:
+
+```toml
+[scan]
+gitleaks = true
+```
+
+Then gitleaks runs in the commit check, before a push and in `cz-rs scan`. A place that both found is reported once. If gitleaks is not installed, a warning says so. If you turn this on in your own file, a repo cannot turn it off. Remove a hook that runs gitleaks by itself, or you see its findings twice.
+
+A commit that changes one of the two files, or adds `gitleaks:allow`, needs a person.
 
 ### Protected branches
 

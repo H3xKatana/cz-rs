@@ -23,7 +23,7 @@ Files are in `crates/cz-core/src`, with their unit tests. "CLI" is `crates/cz-rs
 | Task | Change | Test |
 |---|---|---|
 | Commit message rule | `Message::check` in `message.rs` | `each_rule_blocks` |
-| Scan: token format | `TOKENS` in `scan.rs` | `s2_finds_secrets` |
+| Scan: token format | `TOKENS` in `scan/secret.rs` | `l3_finds_every_known_prefix_*` |
 | Scan: other kinds | `personal`, `risky_file`, `junk_file` in `scan.rs` | `s3_*`, `s4_*` |
 | Rule with its own level | also `Rules` and `DEFAULTS` in `config.rs`, README rules | `r8_*` |
 | Guard: git command | `inspect_git` in `guard.rs`, README list | `denies_destructive_*`, `r4_r6_*` |

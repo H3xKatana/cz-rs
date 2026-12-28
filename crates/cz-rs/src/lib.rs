@@ -6,11 +6,12 @@ mod protect;
 mod upgrade;
 
 use clap::{Args, Parser, Subcommand};
+use cz_core::scan::Source;
 use cz_core::setup::Agent;
 use cz_core::{
     approve, commit, config, doctor, global, guard, hooks, owners, pr, queue, scan, setup, stack,
 };
-use cz_core::{Config, Error, Finding, Message, Repo};
+use cz_core::{Config, Error, Finding, Level, Message, Repo};
 use std::{
     env,
     ffi::OsString,
@@ -52,6 +53,19 @@ enum Cmd {
     Doctor,
     /// Check staged changes, the author and .gitignore without committing
     Check,
+    /// Look for secrets in the files here, or in past commits
+    ///
+    /// Exit codes: 0 nothing found that blocks, 1 found or failed.
+    Scan {
+        /// Commits to read, such as main..HEAD [default: the files here]
+        range: Option<String>,
+        /// Read every commit of every branch and tag
+        #[arg(long, conflicts_with = "range")]
+        history: bool,
+        /// Print the findings as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Approve what an agent asked to do. Needs a terminal
     Approve,
     /// Push the branch if needed, then open or update its pull request
@@ -279,6 +293,11 @@ fn perform(repo: Repo, command: Option<Cmd>) -> Result<i32, Error> {
         Some(Cmd::Setup { agents, undo, .. }) => setup(&repo, agents, undo),
         Some(Cmd::Doctor) => Ok(diagnose(&repo)),
         Some(Cmd::Check) => check(&repo),
+        Some(Cmd::Scan {
+            range,
+            history,
+            json,
+        }) => scan_secrets(&repo, range.as_deref(), history, json),
         Some(Cmd::Approve) => approve(&repo),
         Some(Cmd::Pr(args)) => github::pr(&repo, args),
         Some(Cmd::Issue(command)) => github::issue(&repo, command),
@@ -365,7 +384,7 @@ fn commit(repo: &Repo, args: CommitArgs) -> Result<i32, Error> {
             subject: args.subject,
             body: args.body,
         };
-        commit::retry(repo, &config, &changes)?
+        commit::retry(repo, &config, &changes, github::person())?
     } else if args.dry_run {
         // Nothing is kept, so there is nothing to retry.
         let message = message(repo, &args, &config).map_err(|e| Error::Other(e.to_string()))?;
@@ -391,7 +410,7 @@ fn commit(repo: &Repo, args: CommitArgs) -> Result<i32, Error> {
                 let _ = commit::remember(repo, &git_args, &args.message.join("\n\n"));
             }
         })?;
-        commit::commit(repo, &config, &message, git_args)?
+        commit::commit(repo, &config, &message, git_args, github::person())?
     };
     warn(&done.warnings);
     println!("ok {} {}", done.hash, done.header);
@@ -568,6 +587,60 @@ fn owners(repo: &Repo, since: Option<&str>) -> Result<i32, Error> {
         eprintln!("error: {line}");
     }
     Ok(i32::from(!report.invalid.is_empty()))
+}
+
+fn scan_secrets(repo: &Repo, range: Option<&str>, history: bool, json: bool) -> Result<i32, Error> {
+    let config = config::load(repo)?;
+    let source = match range {
+        Some(range) => Source::Range(range),
+        None if history => Source::History,
+        None => Source::Files,
+    };
+    let in_commits = !matches!(source, Source::Files);
+    let shallow = ["rev-parse", "--is-shallow-repository"];
+    if in_commits && repo.output(&shallow)? == "true" {
+        eprintln!("warning: this clone is shallow, so older commits were not read. In CI, fetch the whole history");
+    }
+    let leaks = scan::leaks(repo, &config, &source)?;
+    let real = leaks.findings.iter().filter(|l| l.accepted.is_none());
+    let (count, pushed) = (
+        real.clone().count(),
+        real.filter(|l| l.pushed == Some(true)).count(),
+    );
+    let blocks = count + leaks.more > 0 && config.rules.secret == Level::Block;
+    if json {
+        println!("{}", leaks.json());
+        return Ok(i32::from(blocks));
+    }
+    for note in &leaks.notes {
+        eprintln!("warning: {}", printable(note));
+    }
+    for path in &leaks.not_scanned {
+        println!("not scanned: {}", printable(path));
+    }
+    let level = if blocks { "error" } else { "warning" };
+    for leak in &leaks.findings {
+        let text = format!("{}: {}", printable(&leak.place), printable(&leak.kind));
+        match (leak.accepted, leak.pushed) {
+            (Some("gitleaks"), _) => println!("accepted for gitleaks: {text}"),
+            (Some(how), _) => println!("accepted in the {how}: {text}"),
+            (None, Some(true)) => eprintln!("{level}: {text}, already pushed"),
+            _ => eprintln!("{level}: {text}"),
+        }
+    }
+    if leaks.more > 0 {
+        eprintln!("{level}: and {} more", leaks.more);
+    }
+    if count + leaks.more == 0 {
+        println!("ok no secrets found");
+        return Ok(0);
+    }
+    eprintln!("{}", match (in_commits, pushed) {
+        (false, _) => "Replace each real key at its provider if anyone else could read it. To see whether it was pushed: cz-rs scan --history".into(),
+        (true, 0) => "No remote here has these commits. Take the secrets out of them, and replace each key that anyone else could read at its provider".into(),
+        (true, n) => format!("{n} already pushed: replace those keys at their providers now. Removing the line or the commit does not undo the leak"),
+    });
+    Ok(i32::from(blocks))
 }
 
 fn approve(repo: &Repo) -> Result<i32, Error> {

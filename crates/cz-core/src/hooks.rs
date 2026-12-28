@@ -1,6 +1,6 @@
 use crate::{
     approve,
-    commit::{check, prepare, read},
+    commit::{agree, check, prepare, read},
     config,
     git::at,
     global,
@@ -167,7 +167,9 @@ fn short(text: &str) -> String {
 
 /// The `pre-commit` hook: checks content and author, whichever tool made the commit.
 pub fn pre_commit(repo: &Repo, config: &Config) -> Result<Vec<Finding>, Error> {
-    check(repo, config, &[])
+    let found = check(repo, config, &[])?;
+    agree(repo, config, &found, None)?;
+    Ok(found)
 }
 
 /// The `commit-msg` hook: cleans the file git passed, then checks it. Returns the warnings.

@@ -134,6 +134,19 @@ pub fn ask(repo: &Repo, command: &str) -> Result<(), Error> {
     })
 }
 
+/// Whether a person approved this at the current commit. It is not used up: a commit is checked
+/// again by its hook, and the approval ends when `HEAD` moves.
+pub(crate) fn agreed(repo: &Repo, text: &str) -> Result<bool, Error> {
+    let (head, branch) = (repo.head(), branch(repo));
+    let applies = |request: &Request| {
+        let age = request.approved_at.and_then(|t| now().checked_sub(t));
+        age.is_some_and(|a| a <= LIFETIME)
+            && request.command == text
+            && request.is_here(&head, &branch)
+    };
+    update(repo, |all| all.iter().any(applies))
+}
+
 /// Uses up the approval for this command. False when there is none, or it no longer applies.
 pub fn take(repo: &Repo, command: &str) -> Result<bool, Error> {
     let (head, branch, dir) = (repo.head(), branch(repo), dir(repo));

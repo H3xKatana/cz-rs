@@ -53,9 +53,9 @@ You are responsible for what you submit, including code an agent wrote. Read it 
 
 The scanner knows tokens by prefix, shortest length and name.
 
-1. In `crates/cz-core/src/scan.rs`, add the prefix and length to the list in the test `s2_finds_secrets`. The helper `fake` builds the token at run time, so the file never holds something that looks like a real one.
+1. In `crates/cz-core/src/scan/secret.rs`, add the prefix and length to the list in the test `s2_finds_secrets`. The helper `fake` builds the token at run time, so the file never holds something that looks like a real one.
 2. Run `dev/cargo.sh test -p cz-core --locked s2_`. It fails.
-3. Add a line to `TOKENS` in the same file, with a link to the issuer's documentation in the pull request.
+3. Add a line to `TOKENS` in the same file, sorted by first letter: prefix, allowed characters, shortest and longest length, kind, and the name of the gitleaks rule or `""`. Link to the issuer's documentation in the pull request.
 4. Run it again. It passes. If ordinary code could look like the token, add that line to `s2_lets_ordinary_code_pass`.
 
 A rule that people can set to `block`, `warn` or `off` also needs a field in `Rules`, a default in `DEFAULTS`, both in `config.rs`, and a line in the README.

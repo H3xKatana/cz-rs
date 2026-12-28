@@ -42,22 +42,24 @@ Default: `warn`. The subject ends with a period.
 
 ## Content rules
 
-The scanner reads the lines and files that a commit adds. Lines that you remove, and lines that were there before, are not reported. It does not read the commit message. For a line longer than 64 KB it reads only the start.
+The scanner reads the lines and files that a commit adds. Lines that you remove, and lines that were there before, are not reported. It does not read the commit message. In a line longer than 64 KB, personal data is looked for only at the start.
 
 A finding shows the file, the line and the kind, never the value. After 20 findings, the rest is a count.
 
-To allow a file or a folder on purpose, add it to [`scan.allow_paths`](configuration.md#allowed-paths). There is no way to allow a single line.
+To allow something on purpose, see [Accept a finding](configuration.md#accept-a-finding).
 
 ### `secret`
 
 Default: `block`. The line contains one of these:
 
 - a private key header
-- a token in a known format: GitHub, GitLab, Anthropic, OpenAI, OpenRouter, Stripe, Slack, npm, PyPI, Hugging Face, Google, AWS
-- a password inside a URL
-- a random-looking value of 12 or more characters, given to a name that contains `password`, `passwd`, `secret`, `token`, `api_key`, `private_key` or `access_key`. Without quotes, this counts only in settings files such as `.env`, `.yml` and `.toml`
+- a token in a known format, for example of GitHub, GitLab, AWS, Google, Azure, OpenAI, Anthropic, Stripe, Slack, Discord, npm, PyPI, Docker, Vault or Cloudflare. The full list is `TOKENS` in [`scan/secret.rs`](../crates/cz-core/src/scan/secret.rs)
+- a token in [a format of your own](configuration.md#your-own-token-formats)
+- an address that anyone can post to: Slack and Discord webhooks
+- a password inside a URL, except on this machine and at example addresses
+- a random-looking value of 12 or more characters, given to a name that contains `password`, `passphrase`, `secret`, `token`, or a key such as `api_key`, `private_key` or `signing_key`. Also after `Authorization: Bearer` and after an option such as `--api-key`. Without quotes, the value has to look more random, except in settings files such as `.env`, `.yml` and `.sh`
 
-Placeholders that contain words such as `example`, `your`, `test` or `changeme` pass, and so do references to variables.
+Placeholders that contain words such as `example`, `your`, `test` or `changeme`, or a run such as `12345678`, pass. So do references to variables, password hashes, form tokens and lock files.
 
 **Fix:** remove the value and read it from the environment. If the value was ever committed or pushed, replace it at the service that issued it. Removing the line does not undo the leak.
 
