@@ -62,6 +62,7 @@ impl Message {
     pub fn check(&self, config: &Config) -> Vec<Finding> {
         let mut found = Vec::new();
         let mut add = |level: Level, text: String| {
+            let level = config.effective(level);
             if level != Level::Off {
                 found.push(Finding { level, text });
             }
@@ -151,24 +152,32 @@ fn is_vague(subject: &str) -> bool {
         .all(|w| FILLER.contains(&w.to_lowercase().as_str()))
 }
 
+const EMAILS: &[&str] = &[
+    "noreply@anthropic.com",
+    "noreply@openai.com",
+    "noreply@opencode.ai",
+    "cursoragent@cursor.com",
+    "aider@aider.chat",
+    "noreply@aider.chat",
+    "amp@ampcode.com",
+    "crush@charm.land",
+    "qwen-coder@alibabacloud.com",
+    "copilot@users.noreply.github.com",
+    "claude[bot]@users.noreply.github.com",
+    "devin-ai-integration[bot]@users.noreply.github.com",
+    "gemini-code-assist[bot]@users.noreply.github.com",
+    "google-labs-jules[bot]@users.noreply.github.com",
+];
+
+pub(crate) fn is_agent_email(email: &str) -> bool {
+    let email = email.to_lowercase();
+    // GitHub addresses may carry a numeric prefix: 123+name@users.noreply.github.com
+    let bare = email.split_once('+').map_or(email.as_str(), |(_, e)| e);
+    EMAILS.contains(&email.as_str()) || EMAILS.contains(&bare)
+}
+
 /// Matches on addresses and full product names, because "Claude" is also a person's name.
 fn is_ai_coauthor(who: &str) -> bool {
-    const EMAILS: &[&str] = &[
-        "noreply@anthropic.com",
-        "noreply@openai.com",
-        "noreply@opencode.ai",
-        "cursoragent@cursor.com",
-        "aider@aider.chat",
-        "noreply@aider.chat",
-        "amp@ampcode.com",
-        "crush@charm.land",
-        "qwen-coder@alibabacloud.com",
-        "copilot@users.noreply.github.com",
-        "claude[bot]@users.noreply.github.com",
-        "devin-ai-integration[bot]@users.noreply.github.com",
-        "gemini-code-assist[bot]@users.noreply.github.com",
-        "google-labs-jules[bot]@users.noreply.github.com",
-    ];
     const NAMES: &[&str] = &[
         "claude code",
         "claude opus",
@@ -183,11 +192,7 @@ fn is_ai_coauthor(who: &str) -> bool {
     ];
     let (name, email) = who.split_once('<').unwrap_or((who, ""));
     let email = email.trim_end_matches('>');
-    // GitHub addresses may carry a numeric prefix: 123+name@users.noreply.github.com
-    let bare = email.split_once('+').map_or(email, |(_, e)| e);
-    EMAILS.contains(&email)
-        || EMAILS.contains(&bare)
-        || NAMES.iter().any(|n| name.trim().starts_with(n))
+    is_agent_email(email) || NAMES.iter().any(|n| name.trim().starts_with(n))
 }
 
 /// Matches only a line that is nothing but the credit, so prose about these tools stays.

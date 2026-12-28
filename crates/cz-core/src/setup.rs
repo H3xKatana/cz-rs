@@ -6,8 +6,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const GIT_HOOK: &str = "#!/bin/sh\n# installed by cz-rs\nexec cz-rs commit-msg \"$1\"\n";
-pub const HOOK_LINE: &str = "cz-rs commit-msg \"$1\" || exit 1";
+/// Git hooks, and the call each one makes.
+const GIT_HOOKS: [(&str, &str); 2] = [
+    ("commit-msg", "cz-rs commit-msg \"$1\""),
+    ("pre-commit", "cz-rs pre-commit"),
+];
+
+fn hook_text(call: &str) -> String {
+    format!("#!/bin/sh\n# installed by cz-rs\nexec {call}\n")
+}
 const AGENT_COMMAND: &str = "cz-rs agent-hook";
 
 /// A file to write, or to delete when the content is `None`.
@@ -19,8 +26,8 @@ pub struct Report {
     pub removed: Vec<PathBuf>,
     /// Files `undo` left in place, and why.
     pub kept: Vec<(PathBuf, &'static str)>,
-    /// A hook that isn't ours, which the user has to edit.
-    pub by_hand: Option<PathBuf>,
+    /// Hooks that aren't ours, and the line the user has to add or remove.
+    pub by_hand: Vec<(PathBuf, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,7 +93,7 @@ impl std::str::FromStr for Agent {
 }
 
 /// Installs the git hook and the hooks of these agents, or removes them.
-/// When `by_hand` is set, that hook still needs `HOOK_LINE` added or removed.
+/// Hooks in `by_hand` still need their line added or removed.
 pub fn run(repo: &Repo, agents: &[Agent], undo: bool) -> Result<Report, Error> {
     if !undo && !on_path("cz-rs") {
         let why = "cz-rs is not on your PATH, so the hooks could not run it";
@@ -95,12 +102,15 @@ pub fn run(repo: &Repo, agents: &[Agent], undo: bool) -> Result<Report, Error> {
     // Plan everything before writing, so a refusal leaves nothing half installed.
     let root = repo.root()?;
     let plans: Result<Vec<_>, _> = agents.iter().map(|a| a.plan(&root, undo)).collect();
-    let (hook, by_hand) = plan_git_hook(repo, undo)?;
-    let mut report = Report {
-        by_hand,
-        ..Report::default()
-    };
-    for (path, content) in plans?.into_iter().chain([hook]).flatten() {
+    let mut plans = plans?;
+    let mut report = Report::default();
+    for (name, call) in GIT_HOOKS {
+        let (hook, by_hand) = plan_git_hook(repo, name, call, undo)?;
+        plans.push(hook);
+        let line = format!("{call} || exit 1");
+        report.by_hand.extend(by_hand.map(|path| (path, line)));
+    }
+    for (path, content) in plans.into_iter().flatten() {
         write(&path, content.as_deref()).map_err(|e| at(&path, e))?;
         match content {
             Some(_) => report.wrote.push(path),
@@ -113,10 +123,15 @@ pub fn run(repo: &Repo, agents: &[Agent], undo: bool) -> Result<Report, Error> {
                 report.kept.push((path, "it was edited"));
             }
         }
-        let shared = common_dir(repo)?.join("hooks/commit-msg");
-        if is_linked(repo)? && read(&shared)?.as_deref() == Some(GIT_HOOK) {
-            let why = "all worktrees share it, undo in the main one removes it";
-            report.kept.push((shared, why));
+        for (name, call) in GIT_HOOKS
+            .iter()
+            .filter(|_| is_linked(repo).unwrap_or(false))
+        {
+            let shared = common_dir(repo)?.join("hooks").join(name);
+            if read(&shared)?.is_some_and(|text| text == hook_text(call)) {
+                let why = "all worktrees share it, undo in the main one removes it";
+                report.kept.push((shared, why));
+            }
         }
     }
     Ok(report)
@@ -151,9 +166,14 @@ fn on_path(program: &str) -> bool {
 }
 
 /// Returns the change to make, and a hook the user has to edit instead, if any.
-fn plan_git_hook(repo: &Repo, undo: bool) -> Result<(Change, Option<PathBuf>), String> {
+fn plan_git_hook(
+    repo: &Repo,
+    name: &str,
+    call: &str,
+    undo: bool,
+) -> Result<(Change, Option<PathBuf>), String> {
     let common = common_dir(repo)?;
-    let own = common.join("hooks/commit-msg");
+    let own = common.join("hooks").join(name);
     let redirected = repo.output(&["config", "core.hooksPath"]).is_ok();
     let active = if redirected {
         let dir = repo.git_path("hooks")?;
@@ -162,19 +182,22 @@ fn plan_git_hook(repo: &Repo, undo: bool) -> Result<(Change, Option<PathBuf>), S
             Some(parent) if dir.ends_with("_") => parent.to_path_buf(),
             _ => dir,
         };
-        dir.join("commit-msg")
+        dir.join(name)
     } else {
         own.clone()
     };
     let current = read(&active)?;
     let calls_us = current.as_ref().is_some_and(|text| {
         text.lines()
-            .any(|l| !l.trim_start().starts_with('#') && l.contains("cz-rs commit-msg"))
+            .any(|l| !l.trim_start().starts_with('#') && l.contains(&format!("cz-rs {name}")))
     });
     if undo {
-        let ours = read(&own)?.as_deref() == Some(GIT_HOOK);
+        let ours = read(&own)?.as_ref() == Some(&hook_text(call));
         let by_hand = calls_us && !(ours && active == own);
-        let remove = ours && !is_linked(repo)?;
+        let bare = repo
+            .output(&["config", "core.bare"])
+            .is_ok_and(|b| b == "true");
+        let remove = ours && (bare || !is_linked(repo)?);
         return Ok((remove.then_some((own, None)), by_hand.then_some(active)));
     }
     if calls_us {
@@ -188,7 +211,7 @@ fn plan_git_hook(repo: &Repo, undo: bool) -> Result<(Change, Option<PathBuf>), S
     if redirected || current.is_some() || own.is_symlink() || !inside {
         return Ok((None, Some(active)));
     }
-    Ok((Some((own, Some(GIT_HOOK.into()))), None))
+    Ok((Some((own, Some(hook_text(call)))), None))
 }
 
 /// Claude Code and Codex share this format.

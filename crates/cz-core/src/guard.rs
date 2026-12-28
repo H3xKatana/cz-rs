@@ -8,12 +8,70 @@ const RECIPE: &str =
 const KEEP_HOOKS: &str = "Hooks cannot be skipped. Remove the option that skips them.";
 const MAX_DEPTH: usize = 20;
 
-/// Returns the reason to deny, phrased as what to do instead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// Refused, with what to do instead.
+    Deny(String),
+    /// Allowed once a person agrees. Says what the command does.
+    Ask(&'static str),
+}
+
+impl From<&str> for Stop {
+    fn from(reason: &str) -> Self {
+        Self::Deny(reason.into())
+    }
+}
+
+impl From<String> for Stop {
+    fn from(reason: String) -> Self {
+        Self::Deny(reason)
+    }
+}
+
+/// Returns the reason to refuse a command outright, phrased as what to do instead.
 pub fn inspect(command: &str) -> Option<String> {
+    match review(command) {
+        Some(Stop::Deny(reason)) => Some(reason),
+        _ => None,
+    }
+}
+
+/// Decides about a whole command line. A refusal outranks a question.
+pub fn review(command: &str) -> Option<Stop> {
     inspect_at(command, 0)
 }
 
-fn inspect_at(command: &str, depth: usize) -> Option<String> {
+/// Whether the command line commits through `cz`.
+pub fn commits(command: &str) -> bool {
+    let mut parser = Parser {
+        chars: command.chars().peekable(),
+        done: Vec::new(),
+        depth: 0,
+        quoted: 0,
+    };
+    let _ = parser.list(None);
+    parser
+        .done
+        .iter()
+        .filter_map(|c| unwrap(&c.words))
+        .any(|words| {
+            let ours = matches!(program(&words[0]), "cz" | "cz-rs");
+            ours && words.iter().any(|w| w == "commit")
+        })
+}
+
+fn strictest(stops: impl Iterator<Item = Stop>) -> Option<Stop> {
+    let mut asked = None;
+    for stop in stops {
+        match stop {
+            Stop::Deny(_) => return Some(stop),
+            Stop::Ask(_) => asked = asked.or(Some(stop)),
+        }
+    }
+    asked
+}
+
+fn inspect_at(command: &str, depth: usize) -> Option<Stop> {
     let mut parser = Parser {
         chars: command.chars().peekable(),
         done: Vec::new(),
@@ -24,13 +82,16 @@ fn inspect_at(command: &str, depth: usize) -> Option<String> {
     if !readable {
         return Some("This command is nested too deeply to check. Split it up.".into());
     }
-    let reason = parser.done.iter().find_map(|c| inspect_one(c, depth))?;
+    let stop = strictest(parser.done.iter().filter_map(|c| inspect_one(c, depth)))?;
+    let Stop::Deny(reason) = stop else {
+        return Some(stop);
+    };
     // Agents assume an earlier `git add` in the same chain took effect.
     let chained = depth == 0 && parser.done.iter().filter(|c| c.top).count() > 1;
     Some(if chained {
-        format!("Nothing ran, redo the other steps. {reason}")
+        format!("Nothing ran, redo the other steps. {reason}").into()
     } else {
-        reason
+        reason.into()
     })
 }
 
@@ -296,26 +357,101 @@ fn unwrap(mut words: &[String]) -> Option<&[String]> {
     }
 }
 
-fn inspect_one(command: &Simple, depth: usize) -> Option<String> {
-    let mut words = unwrap(&command.words)?;
-    // `find` runs what follows `-exec`. A loop over slices: agents can send very long commands.
-    while program(&words[0]) == "find" {
-        let runs = |a: &String| matches!(a.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir");
-        let at = words.iter().position(runs)?;
-        words = unwrap(&words[at + 1..])?;
+fn inspect_one(command: &Simple, depth: usize) -> Option<Stop> {
+    let words = unwrap(&command.words)?;
+    if program(&words[0]) != "find" {
+        return inspect_program(words, command.heredoc.as_deref(), depth);
     }
+    // `find` runs what follows each `-exec`. Splitting once keeps very long commands cheap.
+    let runs = |a: &String| matches!(a.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir");
+    let commands = words.split(runs).skip(1).filter_map(unwrap);
+    strictest(commands.filter_map(|words| inspect_program(words, None, depth)))
+}
+
+fn inspect_program(words: &[String], heredoc: Option<&str>, depth: usize) -> Option<Stop> {
     let args = &words[1..];
     match program(&words[0]) {
         "eval" => inspect_at(&args.join(" "), depth + 1),
         "bash" | "sh" | "zsh" | "dash" | "ksh" => match shell_script(args) {
             Script::Text(text) => inspect_at(text, depth + 1),
-            Script::Stdin => inspect_at(command.heredoc.as_ref()?, depth + 1),
+            Script::Stdin => inspect_at(heredoc?, depth + 1),
             Script::File => None,
         },
         "git" => inspect_git(args, false, depth),
         "cz" | "cz-rs" => inspect_git(args, true, depth),
+        "gh" => inspect_gh(args),
+        "npm" | "pnpm" | "yarn" | "bun" | "cargo" | "poetry" | "uv"
+            if args.iter().find(|a| !a.starts_with(['-', '+']))? == "publish" =>
+        {
+            Some(Stop::Ask("publishes a package"))
+        }
+        "twine" if args.first()? == "upload" => Some(Stop::Ask("publishes a package")),
+        "docker" | "podman" if args.first()? == "push" => Some(Stop::Ask("publishes an image")),
         _ => None,
     }
+}
+
+/// Finds `gh` commands that change something other people see.
+fn inspect_gh(args: &[String]) -> Option<Stop> {
+    let mut words = Vec::new();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if arg == "-R" || arg == "--repo" || arg == "--hostname" {
+            rest.next();
+        } else if !arg.starts_with('-') {
+            words.push(arg.as_str());
+        }
+    }
+    let has = |long: &str| args.iter().any(|a| a == long);
+    if has("--help") {
+        return None;
+    }
+    let what = match (*words.first()?, words.get(1).copied().unwrap_or_default()) {
+        ("pr", "merge") => "merges a pull request",
+        ("pr" | "issue", "close" | "delete" | "lock" | "transfer") => {
+            "closes or moves it for everyone"
+        }
+        ("pr" | "issue", "create" | "new") => "posts publicly under your name",
+        ("pr" | "issue", "comment" | "edit" | "review" | "reopen" | "ready") => {
+            "posts publicly under your name"
+        }
+        ("release", "create" | "new" | "edit" | "delete" | "upload" | "delete-asset") => {
+            "changes a public release"
+        }
+        ("repo", "create" | "new" | "delete" | "edit" | "rename" | "archive" | "fork") => {
+            "changes a repository"
+        }
+        ("gist", "create" | "new" | "edit" | "delete") => "changes a gist",
+        ("secret" | "variable", "set" | "delete" | "remove") => "changes repository settings",
+        ("workflow", "run" | "enable" | "disable") => "starts or changes a workflow",
+        ("api", _) => {
+            let method = args
+                .iter()
+                .enumerate()
+                .find_map(|(at, a)| match a.as_str() {
+                    "-X" | "--method" => args.get(at + 1).map(String::as_str),
+                    _ => a.strip_prefix("--method=").or_else(|| a.strip_prefix("-X")),
+                });
+            let sends = ["-f", "-F", "--field", "--raw-field", "--input"];
+            let sends = args.iter().any(|a| {
+                sends
+                    .iter()
+                    .any(|s| a == s || a.starts_with(&format!("{s}=")))
+            });
+            let query =
+                words.get(1) == Some(&"graphql") && !args.iter().any(|a| a.contains("mutation"));
+            let reads = match method {
+                Some(m) => m.eq_ignore_ascii_case("get") || query,
+                None => !sends || query,
+            };
+            if reads {
+                return None;
+            }
+            "changes something through the GitHub API"
+        }
+        _ => return None,
+    };
+    Some(Stop::Ask(what))
 }
 
 /// Whether a short option is set, alone or in a cluster such as `-an`.
@@ -373,7 +509,7 @@ fn shell_script(args: &[String]) -> Script<'_> {
                 text |= cluster.contains('c');
                 stdin |= cluster.contains('s');
                 // `-euo pipefail`: the next word names the option.
-                if cluster.ends_with('o') {
+                if cluster.ends_with(['o', 'O']) {
                     args.next();
                 }
             }
@@ -390,7 +526,7 @@ fn shell_script(args: &[String]) -> Script<'_> {
     }
 }
 
-fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<String> {
+fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
     let mut i = 0;
     let mut only_dir = true;
     while let Some(arg) = args.get(i).filter(|a| a.starts_with('-')) {
@@ -416,13 +552,15 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<String> {
         (has_hooks && has("--no-verify")) || (matches!(sub, "commit" | "am") && short('n'));
     match sub {
         "commit" if checked => skips_hooks.then(|| KEEP_HOOKS.into()),
+        "approve" if ours => Some("Only the user can approve. Ask them to run it.".into()),
         "commit" => {
             // Finishing a merge or amending content writes no new message.
             let long = |a: &String| a.starts_with("--message") || a.starts_with("--file");
             let writes = rest.iter().any(long) || short('m') || short('F');
             let keeps_message = has("--no-edit") && !writes && !skips_hooks;
             let harmless = has("--help") || has("-h") || has("--dry-run");
-            (!keeps_message && !harmless).then(|| format!("Commit through cz-rs. Run: {RECIPE}"))
+            (!keeps_message && !harmless)
+                .then(|| format!("Commit through cz-rs. Run: {RECIPE}").into())
         }
         _ if skips_hooks => Some(KEEP_HOOKS.into()),
         "push"
@@ -432,6 +570,9 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<String> {
                     .any(|a| a.starts_with("--force") || a.starts_with('+')) =>
         {
             Some("Force-push is blocked. Add a new commit and push normally.".into())
+        }
+        "push" if !(short('n') || has("--dry-run") || has("--help")) => {
+            Some(Stop::Ask("pushes to a remote"))
         }
         "reset" if has("--hard") => {
             Some("reset --hard discards work. Run: git stash push -u".into())
@@ -448,14 +589,14 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<String> {
                 .collect();
             inspect_at(&command.join(" "), depth + 1)
         }
-        "rebase" => rest.iter().enumerate().find_map(|(at, arg)| {
+        "rebase" => strictest(rest.iter().enumerate().filter_map(|(at, arg)| {
             let script = match arg.strip_prefix("--exec=") {
                 Some(script) => script,
                 None if arg == "-x" || arg == "--exec" => rest.get(at + 1)?,
                 None => return None,
             };
             inspect_at(script, depth + 1)
-        }),
+        })),
         _ => None,
     }
 }
@@ -669,5 +810,58 @@ mod tests {
             assert!(inspect(c).is_some(), "{c}");
         }
         assert_eq!(inspect("bash run.sh <<EOF\ngit reset --hard\nEOF"), None);
+    }
+
+    #[test]
+    fn a1_publishing_needs_a_person() {
+        for c in [
+            "git push -u origin feat/x",
+            "cz push",
+            "git add . && git push",
+            "gh pr create --title x --body y",
+            "gh -R a/b pr merge 3 --squash",
+            "gh issue comment 3 --body hi",
+            "gh release create v1",
+            "gh api -X POST repos/a/b/issues",
+            "gh api repos/a/b/issues -f title=x",
+            "npm publish",
+            "cargo +nightly publish",
+            "docker push x",
+            "bash -c 'git push'",
+        ] {
+            assert!(
+                matches!(review(c), Some(Stop::Ask(_))),
+                "{c} {:?}",
+                review(c)
+            );
+        }
+        for c in [
+            "git push --dry-run",
+            "gh pr view 3",
+            "gh pr list --search create",
+            "gh api repos/a/b/issues",
+            "gh api graphql -f query='query { viewer { login } }'",
+            "gh run watch 3",
+            "npm run publish-docs",
+            "cargo test",
+            "docker build .",
+        ] {
+            assert_eq!(review(c), None, "{c}");
+        }
+    }
+
+    #[test]
+    fn a4_agents_cannot_approve_and_a_refusal_outranks_a_question() {
+        assert!(matches!(review("cz-rs approve"), Some(Stop::Deny(_))));
+        assert!(matches!(
+            review("git push && git reset --hard"),
+            Some(Stop::Deny(_))
+        ));
+    }
+
+    #[test]
+    fn finds_every_exec_and_shell_options_with_values() {
+        assert!(inspect("find . -exec echo {} \\; -exec git reset --hard \\;").is_some());
+        assert!(inspect("bash -O extglob -c 'git reset --hard'").is_some());
     }
 }

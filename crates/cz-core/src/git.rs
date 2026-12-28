@@ -4,7 +4,7 @@ use std::{
     fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
 };
 
 /// Any directory inside a git repository.
@@ -31,6 +31,16 @@ impl Repo {
         } else {
             Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
         }
+    }
+
+    /// Starts git with its output piped, for results too large to hold in memory.
+    pub(crate) fn stream(&self, args: &[&str]) -> Result<Child, String> {
+        let mut command = self.git();
+        command
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        command.spawn().map_err(cannot_run)
     }
 
     pub fn has_ref(&self, name: &str) -> bool {

@@ -1,0 +1,751 @@
+//! Looks for secrets, personal data and files that should not be committed.
+//! Findings name the place and the kind, never the value.
+
+use crate::{Config, Finding, Repo};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{BufRead, BufReader, Read},
+};
+
+/// Longer lines are minified or generated; only their start is read.
+const MAX_LINE: u64 = 64 * 1024;
+const MAX_FINDINGS: usize = 20;
+const MAX_FILE: u64 = 5 * 1024 * 1024;
+
+/// Scans what the next commit adds. `all` includes tracked changes that are not staged yet.
+pub fn changes(repo: &Repo, config: &Config, all: bool) -> Result<Vec<Finding>, String> {
+    let against: &[&str] = match (all, repo.has_ref("HEAD")) {
+        (true, true) => &["HEAD"],
+        _ => &["--cached"],
+    };
+    let names = [
+        &["diff", "--name-only", "-z", "--diff-filter=ACMRT"],
+        against,
+    ]
+    .concat();
+    let names = repo.output(&names)?;
+    let paths: Vec<&str> = names.split('\0').filter(|p| !p.is_empty()).collect();
+    let mut report = Report::new(repo, config);
+    report.files(&paths, all)?;
+    let diff = [
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+        ][..],
+        &["-U0", "--no-prefix", "--diff-filter=ACMRT"],
+        against,
+    ];
+    report.lines(&diff.concat())?;
+    Ok(report.done())
+}
+
+/// Scans everything that commits not yet on any remote add.
+pub fn unpushed(repo: &Repo, config: &Config) -> Result<Vec<Finding>, String> {
+    let mut report = Report::new(repo, config);
+    if repo.has_ref("HEAD") {
+        let log = [
+            "-c",
+            "core.quotePath=false",
+            "log",
+            "-p",
+            "--format=",
+            "--no-color",
+            "--no-ext-diff",
+        ];
+        let range = [
+            "--no-textconv",
+            "-U0",
+            "--no-prefix",
+            "--diff-filter=ACMRT",
+            "HEAD",
+            "--not",
+            "--remotes",
+        ];
+        report.lines(&[&log[..], &range].concat())?;
+        let names = [
+            "log",
+            "--format=",
+            "--name-only",
+            "-z",
+            "--diff-filter=ACMRT",
+            "HEAD",
+            "--not",
+            "--remotes",
+        ];
+        let names = repo.output(&names)?;
+        let paths = names.split(['\0', '\n']).filter(|p| !p.is_empty());
+        for path in paths {
+            report.file(path);
+        }
+    }
+    Ok(report.done())
+}
+
+/// Untracked files that `.gitignore` should cover, as lines to add to it.
+pub fn missing_ignores(repo: &Repo) -> Result<Vec<String>, String> {
+    // Streamed, because a forgotten node_modules can hold a million names.
+    let list = ["ls-files", "--others", "--exclude-standard", "-z"];
+    let mut child = Repo::at(repo.root()?).stream(&list)?;
+    let names = BufReader::new(child.stdout.take().expect("stdout is piped"));
+    let mut lines = std::collections::BTreeSet::new();
+    for name in names.split(0) {
+        let name = name.map_err(|e| e.to_string())?;
+        lines.extend(ignore_line(&String::from_utf8_lossy(&name)));
+    }
+    if !child.wait().map_err(|e| e.to_string())?.success() {
+        return Err("git could not list the new files".into());
+    }
+    Ok(lines.into_iter().collect())
+}
+
+struct Report<'a> {
+    repo: &'a Repo,
+    config: &'a Config,
+    own_email: String,
+    found: BTreeMap<(String, &'static str), Finding>,
+    more: usize,
+}
+
+impl<'a> Report<'a> {
+    fn new(repo: &'a Repo, config: &'a Config) -> Self {
+        let own_email = repo.output(&["config", "user.email"]).unwrap_or_default();
+        Self {
+            repo,
+            config,
+            own_email: own_email.to_lowercase(),
+            found: BTreeMap::new(),
+            more: 0,
+        }
+    }
+
+    fn allowed(&self, path: &str) -> bool {
+        let allow = &self.config.scan.allow_paths;
+        allow
+            .iter()
+            .any(|a| path == a || (a.ends_with('/') && path.starts_with(a.as_str())))
+    }
+
+    fn add(&mut self, place: String, level: crate::Level, what: &'static str) {
+        let level = self.config.effective(level);
+        if level == crate::Level::Off {
+            return;
+        }
+        if self.found.len() == MAX_FINDINGS && !self.found.contains_key(&(place.clone(), what)) {
+            self.more += 1;
+            return;
+        }
+        let text = format!("{place}: {what}");
+        self.found.insert((place, what), Finding { level, text });
+    }
+
+    fn file(&mut self, path: &str) {
+        let rules = &self.config.rules;
+        if self.allowed(path) {
+        } else if let Some(what) = risky_file(path) {
+            self.add(path.into(), rules.risky_file, what);
+        } else if let Some((what, _)) = junk_file(path) {
+            self.add(path.into(), rules.junk_file, what);
+        }
+    }
+
+    fn files(&mut self, paths: &[&str], all: bool) -> Result<(), String> {
+        let root = self.repo.root()?;
+        for path in paths.iter().copied() {
+            if self.allowed(path) {
+                continue;
+            }
+            self.file(path);
+            let size = match all {
+                true => fs::metadata(root.join(path)).map(|m| m.len()).ok(),
+                false => {
+                    let size = self.repo.output(&["cat-file", "-s", &format!(":{path}")]);
+                    size.ok().and_then(|s| s.parse().ok())
+                }
+            };
+            if size.is_some_and(|s| s > MAX_FILE) {
+                self.add(
+                    path.into(),
+                    self.config.rules.large_file,
+                    "larger than 5 MB",
+                );
+            }
+        }
+        let list = [
+            "ls-files",
+            "--cached",
+            "--ignored",
+            "--exclude-standard",
+            "-z",
+        ];
+        let ignored = Repo::at(root).output(&list)?;
+        for path in ignored.split('\0').filter(|p| paths.contains(p)) {
+            if !self.allowed(path) {
+                self.add(
+                    path.into(),
+                    self.config.rules.ignored_file,
+                    "listed in .gitignore",
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn lines(&mut self, diff: &[&str]) -> Result<(), String> {
+        let mut child = self.repo.stream(diff)?;
+        let mut input = BufReader::new(child.stdout.take().expect("stdout is piped"));
+        let (mut path, mut skip, mut number) = (String::new(), true, 0usize);
+        // Counts from the hunk header tell added text from headers that look like it.
+        let mut added = 0usize;
+        let mut buffer = Vec::new();
+        loop {
+            buffer.clear();
+            let read = input.by_ref().take(MAX_LINE).read_until(b'\n', &mut buffer);
+            if read.map_err(|e| e.to_string())? == 0 {
+                break;
+            }
+            if buffer.last() != Some(&b'\n') {
+                skip_line(&mut input)?;
+            }
+            let line = String::from_utf8_lossy(&buffer);
+            let line = line.trim_end_matches(['\n', '\r']);
+            if added > 0 {
+                if let Some(text) = line.strip_prefix('+') {
+                    if !skip {
+                        self.line(&path, number, text);
+                    }
+                    number += 1;
+                    added -= 1;
+                }
+            } else if let Some(name) = line.strip_prefix("+++ ") {
+                path = name.trim_end_matches('\t').trim_matches('"').into();
+                skip = self.allowed(&path);
+            } else if let Some((start, count)) = hunk(line) {
+                (number, added) = (start, count);
+            }
+        }
+        let _ = child.wait();
+        Ok(())
+    }
+
+    fn line(&mut self, path: &str, number: usize, text: &str) {
+        let rules = &self.config.rules;
+        if let Some(what) = secret(path, text) {
+            self.add(format!("{path}:{number}"), rules.secret, what);
+        } else if let Some(what) = personal(text, &self.own_email) {
+            self.add(format!("{path}:{number}"), rules.personal_data, what);
+        }
+    }
+
+    fn done(self) -> Vec<Finding> {
+        let mut found: Vec<_> = self.found.into_values().collect();
+        if self.more > 0 {
+            // At the strictest level seen, since what was cut may matter as much.
+            let blocks = found.iter().any(|f| f.level == crate::Level::Block);
+            let level = if blocks {
+                crate::Level::Block
+            } else {
+                crate::Level::Warn
+            };
+            let text = format!("and {} more", self.more);
+            found.push(Finding { level, text });
+        }
+        found
+    }
+}
+
+fn skip_line(input: &mut impl BufRead) -> Result<(), String> {
+    loop {
+        let buffer = input.fill_buf().map_err(|e| e.to_string())?;
+        if buffer.is_empty() {
+            return Ok(());
+        }
+        let end = buffer.iter().position(|&b| b == b'\n');
+        let used = end.map_or(buffer.len(), |at| at + 1);
+        input.consume(used);
+        if end.is_some() {
+            return Ok(());
+        }
+    }
+}
+
+/// Start line and count of the added side of `@@ -a,b +c,d @@`.
+fn hunk(line: &str) -> Option<(usize, usize)> {
+    let side = line.strip_prefix("@@ -")?.split_once(" +")?.1;
+    let side = side.split_once(" @@")?.0;
+    let (start, count) = side.split_once(',').unwrap_or((side, "1"));
+    Some((start.parse().ok()?, count.parse().ok()?))
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+fn risky_file(path: &str) -> Option<&'static str> {
+    let name = file_name(path).to_lowercase();
+    let sample = ["example", "sample", "template", "dist", "defaults"];
+    if name == ".env" || name.starts_with(".env.") || name.ends_with(".env") {
+        let is_sample = name.split('.').any(|part| sample.contains(&part));
+        return (!is_sample).then_some("environment file, it usually holds secrets");
+    }
+    let keys = [
+        ".pem",
+        ".key",
+        ".p12",
+        ".pfx",
+        ".jks",
+        ".keystore",
+        ".kdbx",
+        ".ppk",
+    ];
+    let key_names = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+    if keys.iter().any(|k| name.ends_with(k)) || key_names.contains(&name.as_str()) {
+        return Some("key or certificate store");
+    }
+    let stores = [
+        ".netrc",
+        ".pypirc",
+        ".npmrc",
+        ".pgpass",
+        ".htpasswd",
+        ".git-credentials",
+        "credentials.json",
+        "auth.json",
+        "service-account.json",
+        "kubeconfig",
+        "terraform.tfstate",
+        "terraform.tfvars",
+    ];
+    if stores.contains(&name.as_str()) {
+        return Some("credential store");
+    }
+    let data = [".sqlite", ".sqlite3", ".db", ".dump", ".rdb", ".bak"];
+    let is_data = data.iter().any(|d| name.ends_with(d));
+    is_data.then_some("database or backup, it may hold real data")
+}
+
+/// What is wrong with the file, and the `.gitignore` line that covers it.
+fn junk_file(path: &str) -> Option<(&'static str, &'static str)> {
+    let folders = [
+        ("node_modules", "node_modules/"),
+        ("__pycache__", "__pycache__/"),
+        (".venv", ".venv/"),
+        (".pytest_cache", ".pytest_cache/"),
+        (".mypy_cache", ".mypy_cache/"),
+        (".ruff_cache", ".ruff_cache/"),
+        (".terraform", ".terraform/"),
+        (".gradle", ".gradle/"),
+        (".next", ".next/"),
+    ];
+    let mut parts: Vec<_> = path.trim_end_matches('/').split('/').collect();
+    let name = if path.ends_with('/') {
+        ""
+    } else {
+        parts.pop()?
+    };
+    if let Some((_, line)) = folders.iter().find(|(f, _)| parts.contains(f)) {
+        return Some(("dependency or cache folder", line));
+    }
+    match name {
+        ".DS_Store" => return Some(("system file", ".DS_Store")),
+        "Thumbs.db" | "desktop.ini" => return Some(("system file", "Thumbs.db")),
+        _ => {}
+    }
+    let ends = [
+        (".log", "*.log"),
+        (".pyc", "*.pyc"),
+        (".swp", "*.swp"),
+        (".orig", "*.orig"),
+    ];
+    let (_, line) = ends.iter().find(|(end, _)| name.ends_with(end))?;
+    Some(("generated or temporary file", line))
+}
+
+fn ignore_line(path: &str) -> Option<String> {
+    if let Some((_, line)) = junk_file(path) {
+        return Some(line.into());
+    }
+    risky_file(path)?;
+    let name = file_name(path);
+    Some(match name.starts_with(".env") {
+        true => ".env*\n!.env.example".into(),
+        false => name.into(),
+    })
+}
+
+fn is_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "_-".contains(c)
+}
+
+fn secret(path: &str, text: &str) -> Option<&'static str> {
+    // One unbroken header, so code that only looks for the header is not a key.
+    let header = text
+        .split_once("-----BEGIN ")
+        .and_then(|t| t.1.split_once("-----"));
+    if header.is_some_and(|(kind, _)| kind.contains("PRIVATE KEY")) {
+        return Some("private key");
+    }
+    // Prefix, shortest length of what follows, and what it is.
+    const TOKENS: &[(&str, usize, &str)] = &[
+        ("github_pat_", 40, "GitHub token"),
+        ("ghp_", 36, "GitHub token"),
+        ("gho_", 36, "GitHub token"),
+        ("ghs_", 36, "GitHub token"),
+        ("ghu_", 36, "GitHub token"),
+        ("ghr_", 36, "GitHub token"),
+        ("glpat-", 20, "GitLab token"),
+        ("sk-ant-", 40, "Anthropic key"),
+        ("sk-proj-", 40, "OpenAI key"),
+        ("sk-or-v1-", 40, "OpenRouter key"),
+        ("sk_live_", 20, "Stripe key"),
+        ("rk_live_", 20, "Stripe key"),
+        ("xoxb-", 20, "Slack token"),
+        ("xoxp-", 20, "Slack token"),
+        ("npm_", 36, "npm token"),
+        ("pypi-", 50, "PyPI token"),
+        ("hf_", 30, "Hugging Face token"),
+        ("AIza", 35, "Google key"),
+        ("AKIA", 16, "AWS key"),
+        ("ASIA", 16, "AWS key"),
+    ];
+    for (prefix, least, what) in TOKENS {
+        for (at, _) in text.match_indices(prefix) {
+            let starts = !text[..at].ends_with(is_token_char);
+            let rest = &text[at + prefix.len()..];
+            let token = &rest[..rest.find(|c| !is_token_char(c)).unwrap_or(rest.len())];
+            if starts && token.len() >= *least && !is_placeholder(token) {
+                return Some(what);
+            }
+        }
+    }
+    if password_in_url(text) {
+        return Some("password in a URL");
+    }
+    assigned_secret(path, text).then_some("value that looks like a secret")
+}
+
+fn is_placeholder(value: &str) -> bool {
+    let lower = value.to_lowercase();
+    let words = [
+        "example",
+        "placeholder",
+        "changeme",
+        "change-me",
+        "change_me",
+        "your",
+        "xxxx",
+        "dummy",
+        "fake",
+        "redacted",
+        "todo",
+        "****",
+        "....",
+        "test",
+    ];
+    let first = value.chars().next();
+    words.iter().any(|w| lower.contains(w))
+        || value.starts_with(['$', '<', '{', '%'])
+        || value.chars().all(|c| Some(c) == first)
+}
+
+fn password_in_url(text: &str) -> bool {
+    text.match_indices("://").any(|(at, _)| {
+        let rest = &text[at + 3..];
+        let end = rest.find(|c: char| c.is_whitespace() || "/\"'`<>?#".contains(c));
+        let host = &rest[..end.unwrap_or(rest.len())];
+        host.rsplit_once('@')
+            .and_then(|(login, _)| login.split_once(':'))
+            .is_some_and(|(_, p)| {
+                p.len() >= 4 && !is_placeholder(p) && !["password", "pass", "postgres"].contains(&p)
+            })
+    })
+}
+
+/// `api_key = "..."` anywhere, and the unquoted form in settings files.
+fn assigned_secret(path: &str, text: &str) -> bool {
+    let Some(at) = text.find(['=', ':']) else {
+        return false;
+    };
+    let name = text[..at].to_lowercase().replace('-', "_");
+    let names = [
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "api_key",
+        "apikey",
+        "private_key",
+        "access_key",
+    ];
+    if !names.iter().any(|n| name.contains(n)) {
+        return false;
+    }
+    let value = text[at + 1..].trim_start_matches(['=', ':', ' ', '\t']);
+    let settings = [
+        ".env",
+        ".yml",
+        ".yaml",
+        ".ini",
+        ".toml",
+        ".conf",
+        ".cfg",
+        ".properties",
+        ".tfvars",
+    ];
+    let value = match value.chars().next() {
+        Some(quote @ ('"' | '\'' | '`')) => value[1..].split(quote).next().unwrap_or_default(),
+        _ if settings.iter().any(|s| file_name(path).contains(s)) => {
+            let bare = |c: char| c.is_ascii_alphanumeric() || "_-+/=.".contains(c);
+            let word = value.split_whitespace().next().unwrap_or_default();
+            if word.chars().all(bare) {
+                word
+            } else {
+                ""
+            }
+        }
+        _ => return false,
+    };
+    value.len() >= 12
+        && !value.contains(char::is_whitespace)
+        && value.chars().any(|c| c.is_ascii_digit())
+        && value.chars().any(|c| c.is_ascii_alphabetic())
+        && !is_placeholder(value)
+        && entropy(value) >= 3.0
+}
+
+/// Bits per character. Words and repeated patterns score low, random text high.
+fn entropy(text: &str) -> f64 {
+    let mut counts = BTreeMap::new();
+    for c in text.chars() {
+        *counts.entry(c).or_insert(0u32) += 1;
+    }
+    let total = text.chars().count() as f64;
+    counts
+        .values()
+        .map(|&n| f64::from(n) / total)
+        .map(|p| -p * p.log2())
+        .sum()
+}
+
+fn personal(text: &str, own_email: &str) -> Option<&'static str> {
+    if text
+        .match_indices('@')
+        .any(|(at, _)| is_private_email(text, at, own_email))
+    {
+        return Some("email address");
+    }
+    let digits = |c: char| c.is_ascii_digit() || c == ' ' || c == '-';
+    for run in text
+        .split(|c| !digits(c))
+        .map(|r| r.trim_matches([' ', '-']))
+    {
+        let number: Vec<u32> = run.chars().filter_map(|c| c.to_digit(10)).collect();
+        if (15..=16).contains(&number.len()) && "3456".contains(&run[..1]) && luhn(&number) {
+            return Some("card number");
+        }
+    }
+    if text
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(is_iban)
+    {
+        return Some("bank account number");
+    }
+    let is_phone = |(at, _): (usize, &str)| {
+        let run = &text[at + 1..];
+        let run = &run[..run.find(|c| !digits(c)).unwrap_or(run.len())];
+        let count = run.chars().filter(char::is_ascii_digit).count();
+        let free = !text[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || ")]".contains(c));
+        free && (10..=15).contains(&count) && !run.starts_with([' ', '-', '0'])
+    };
+    if text.match_indices('+').any(is_phone) {
+        return Some("phone number");
+    }
+    let is_home = |start: &str| {
+        text.match_indices(start).any(|(at, _)| {
+            let rest = &text[at + start.len()..];
+            let name = &rest[..rest.find(|c| !is_token_char(c)).unwrap_or(rest.len())];
+            let shared = [
+                "user", "username", "you", "me", "runner", "ubuntu", "node", "app", "shared",
+            ];
+            name.len() > 1 && !shared.contains(&name.to_lowercase().as_str())
+        })
+    };
+    let home = is_home("/home/") || is_home("/Users/") || is_home("C:\\Users\\");
+    home.then_some("home folder path, it shows a user name")
+}
+
+fn is_private_email(text: &str, at: usize, own_email: &str) -> bool {
+    let is_part = |c: char| c.is_ascii_alphanumeric() || "._%+-".contains(c);
+    let start = text[..at].rfind(|c| !is_part(c)).map_or(0, |i| {
+        i + text[i..].chars().next().map_or(1, char::len_utf8)
+    });
+    let rest = &text[at + 1..];
+    let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || ".-".contains(c)));
+    let domain = rest[..end.unwrap_or(rest.len())]
+        .trim_end_matches('.')
+        .to_lowercase();
+    let name = text[start..at].to_lowercase();
+    // `git@host:path` is an address for ssh, and a purely numeric ending is a version.
+    let ending = domain.rsplit('.').next().unwrap_or_default();
+    let real = domain.contains('.')
+        && ending.len() >= 2
+        && ending.chars().all(|c| c.is_ascii_alphabetic());
+    let reserved = [
+        "example.com",
+        "example.org",
+        "example.net",
+        "users.noreply.github.com",
+    ];
+    let safe = reserved.contains(&domain.as_str())
+        || ["example", "test", "invalid", "localhost", "local"].contains(&ending)
+        || ["git", "noreply", "no-reply"].contains(&name.as_str());
+    real && !name.is_empty() && !safe && format!("{name}@{domain}") != own_email
+}
+
+fn luhn(number: &[u32]) -> bool {
+    let sum: u32 = number
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(i, &d)| {
+            if i % 2 == 0 {
+                d
+            } else {
+                d * 2 / 10 + d * 2 % 10
+            }
+        })
+        .sum();
+    sum % 10 == 0 && number.iter().any(|&d| d != number[0])
+}
+
+fn is_iban(word: &str) -> bool {
+    let bytes = word.as_bytes();
+    let shaped = (15..=34).contains(&bytes.len())
+        && bytes[..2].iter().all(u8::is_ascii_uppercase)
+        && bytes[2..4].iter().all(u8::is_ascii_digit)
+        && !bytes.iter().any(u8::is_ascii_lowercase);
+    if !shaped {
+        return false;
+    }
+    let moved = bytes[4..].iter().chain(&bytes[..4]);
+    let rest = moved.fold(0u32, |rest, &b| match b {
+        b'0'..=b'9' => (rest * 10 + u32::from(b - b'0')) % 97,
+        _ => (rest * 100 + u32::from(b - b'A') + 10) % 97,
+    });
+    rest == 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Joined at run time, so this file holds nothing that scanners would report.
+    fn fake(prefix: &str, length: usize) -> String {
+        let body = "a8Kd02mQzR7vLx5TnB3cWy9JpHs4Gf6E"
+            .chars()
+            .cycle()
+            .take(length);
+        prefix.chars().chain(body).collect()
+    }
+
+    #[test]
+    fn s2_finds_secrets() {
+        for (prefix, length) in [("ghp_", 36), ("sk-ant-", 60), ("AKIA", 16), ("xoxb-", 30)] {
+            let line = format!("let x = \"{}\";", fake(prefix, length));
+            assert!(secret("a.rs", &line).is_some(), "{prefix}");
+        }
+        let value = fake("", 24);
+        assert!(secret("a.py", &format!("API_KEY = '{value}'")).is_some());
+        assert!(secret("prod.env", &format!("DB_PASSWORD={value}")).is_some());
+        assert!(secret("a", &format!("{}RSA PRIVATE KEY-----", "-----BEGIN ")).is_some());
+        assert!(secret(
+            "a",
+            "t.contains(\"-----BEGIN \") && t.contains(\"PRIVATE KEY\")"
+        )
+        .is_none());
+        assert!(secret("a", &format!("postgres://app:{value}@db/x")).is_some());
+    }
+
+    #[test]
+    fn s2_lets_ordinary_code_pass() {
+        for line in [
+            "password = os.environ['DB_PASSWORD_2024']",
+            "token: ${{ secrets.GITHUB_TOKEN_123 }}",
+            "api_key = \"your-api-key-here-123\"",
+            "const tokenCount = \"12 tokens\"",
+            "ghp_short",
+            "postgres://user:password@localhost/db",
+            "https://github.com/a/b@v1:2",
+            "let secret_name = \"cz-rs-dev-image\";",
+            "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        ] {
+            assert_eq!(secret("a.yml", line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn s3_finds_personal_data() {
+        let at = "@";
+        for line in [
+            format!("mail jane.doe{at}gmail.com now"),
+            format!("card 4111 1111 1111 {}", 1111),
+            format!("GB82WEST1234569876{}", 5432),
+            format!("call +2126{} today", 12345678),
+            format!("open /home/{}/notes", "jane"),
+        ] {
+            assert!(personal(&line, "").is_some(), "{line}");
+        }
+    }
+
+    #[test]
+    fn s3_lets_ordinary_text_pass() {
+        let own = format!("me{}corp.io", "@");
+        for line in [
+            "a@example.com",
+            "1+x@users.noreply.github.com",
+            "git@github.com:a/b.git",
+            "react@18.2.0 and pkg@latest",
+            "@media (min-width: 10px)",
+            "sha 3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "1234567890123456 not a card",
+            "2026-12-28 22:14:42 +0100",
+            "x + 1234567890",
+            "/home/runner/work",
+            own.as_str(),
+        ] {
+            assert_eq!(personal(line, &own), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn s4_sorts_files() {
+        for path in [
+            ".env",
+            "a/.env.production",
+            "certs/x.pem",
+            "id_ed25519",
+            "x.sqlite3",
+            ".npmrc",
+        ] {
+            assert!(risky_file(path).is_some(), "{path}");
+        }
+        for path in [
+            ".env.example",
+            "a/.env.sample",
+            "src/env.rs",
+            "monkey.rs",
+            "keys.md",
+        ] {
+            assert_eq!(risky_file(path), None, "{path}");
+        }
+        assert!(junk_file("web/node_modules/a/b.js").is_some());
+        assert!(junk_file("node_modules/").is_some());
+        assert!(junk_file("a/.DS_Store").is_some());
+        assert_eq!(junk_file("src/node_modules.rs"), None);
+        assert_eq!(junk_file("docs/log.md"), None);
+    }
+}

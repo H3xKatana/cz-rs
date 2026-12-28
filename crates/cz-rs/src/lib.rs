@@ -4,7 +4,7 @@ mod prompt;
 
 use clap::{Args, Parser, Subcommand};
 use cz_core::setup::Agent;
-use cz_core::{commit, config, hooks, setup, Config, Error, Finding, Message, Repo};
+use cz_core::{approve, commit, config, hooks, scan, setup, Config, Error, Finding, Message, Repo};
 use std::{
     env,
     ffi::OsString,
@@ -38,8 +38,14 @@ enum Cmd {
         #[arg(long)]
         undo: bool,
     },
+    /// Check staged changes, the author and .gitignore without committing
+    Check,
+    /// Approve what an agent asked to do. Needs a terminal
+    Approve,
     #[command(hide = true)]
     AgentHook,
+    #[command(hide = true)]
+    PreCommit,
     #[command(hide = true)]
     CommitMsg { file: PathBuf },
     #[command(external_subcommand)]
@@ -115,7 +121,13 @@ fn start() -> Result<i32, Error> {
         None => commit(&repo, CommitArgs::default()),
         Some(Cmd::Commit(args)) => commit(&repo, args),
         Some(Cmd::Setup { agents, undo }) => setup(&repo, agents, undo),
-        Some(Cmd::AgentHook) => agent_hook(),
+        Some(Cmd::Check) => check(&repo),
+        Some(Cmd::Approve) => approve(&repo),
+        Some(Cmd::PreCommit) => {
+            warn(&hooks::pre_commit(&repo, &config::load(&repo)?)?);
+            Ok(0)
+        }
+        Some(Cmd::AgentHook) => agent_hook(&repo),
         Some(Cmd::CommitMsg { file }) => {
             warn(&hooks::commit_msg(&repo, &config::load(&repo)?, &file)?);
             Ok(0)
@@ -209,13 +221,19 @@ fn setup(repo: &Repo, mut agents: Vec<Agent>, undo: bool) -> Result<i32, Error> 
     for (path, why) in &report.kept {
         println!("kept {}: {why}", short(path));
     }
-    if let Some(path) = report.by_hand.as_ref().map(short) {
-        return Err(Error::Other(if undo {
-            format!("{path} is not ours to edit. Remove its cz-rs line by hand")
+    if !report.by_hand.is_empty() {
+        let todo = if undo {
+            "Remove its cz-rs line by hand"
         } else {
-            let line = setup::HOOK_LINE;
-            format!("{path} is not ours to edit. Add this line to it, then run setup again: {line}")
-        }));
+            "Add this line to it, then run setup again:"
+        };
+        let lines = report.by_hand.iter().map(|(path, line)| {
+            let line = if undo { "" } else { line };
+            format!("{} is not ours to edit. {todo} {line}", short(path))
+                .trim_end()
+                .to_string()
+        });
+        return Err(Error::Other(lines.collect::<Vec<_>>().join("\nerror: ")));
     }
     if undo {
         println!("ok hooks removed");
@@ -232,12 +250,70 @@ fn setup(repo: &Repo, mut agents: Vec<Agent>, undo: bool) -> Result<i32, Error> 
     Ok(0)
 }
 
-fn agent_hook() -> Result<i32, Error> {
+fn check(repo: &Repo) -> Result<i32, Error> {
+    let config = config::load(repo)?;
+    let missing = scan::missing_ignores(repo)?;
+    if !missing.is_empty() {
+        println!("add to .gitignore:\n{}", missing.join("\n"));
+    }
+    warn(&commit::check(repo, &config, false)?);
+    println!("ok nothing blocks a commit");
+    Ok(0)
+}
+
+fn approve(repo: &Repo) -> Result<i32, Error> {
+    let Some(request) = approve::pending(repo)? else {
+        println!("ok nothing is waiting for approval");
+        return Ok(0);
+    };
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        let why = "approval needs a person at a terminal";
+        return Err(Error::Other(why.into()));
+    }
+    let context = approve::context(repo, &config::load(repo)?)?;
+    println!(
+        "An agent wants to run, on branch {}:\n\n  {}\n",
+        context.branch,
+        printable(&request.command)
+    );
+    if !context.commits.is_empty() {
+        println!("Commits not on any remote:");
+        for commit in &context.commits {
+            println!("  {}", printable(commit));
+        }
+    }
+    for finding in &context.findings {
+        println!("found: {}", finding.text);
+    }
+    if prompt::confirm("Allow this once?") {
+        approve::grant(repo, request)?;
+        println!("ok approved for ten minutes. Tell the agent to repeat the command");
+    } else {
+        approve::clear(repo)?;
+        println!("ok refused");
+    }
+    Ok(0)
+}
+
+/// Shows control characters instead of obeying them, so a command cannot hide part of itself.
+fn printable(text: &str) -> String {
+    let escape = |c: char| match c {
+        '\n' => "\n  ".to_string(),
+        c if c.is_control() => c.escape_default().to_string(),
+        '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
+            c.escape_unicode().to_string()
+        }
+        c => c.to_string(),
+    };
+    text.chars().map(escape).collect()
+}
+
+fn agent_hook(repo: &Repo) -> Result<i32, Error> {
     let mut input = Vec::new();
     // A failed read leaves partial input, which is then denied as unreadable.
     let _ = io::stdin().read_to_end(&mut input);
-    if let Some(reason) = hooks::agent_event(&String::from_utf8_lossy(&input)) {
-        println!("{}", hooks::denial(&reason));
+    if let Some(answer) = hooks::agent_event(repo, &String::from_utf8_lossy(&input)) {
+        println!("{answer}");
     }
     Ok(0)
 }

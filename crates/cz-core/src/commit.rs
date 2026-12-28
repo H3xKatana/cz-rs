@@ -1,4 +1,4 @@
-use crate::{message, Config, Error, Finding, Level, Message, Repo};
+use crate::{identity, message, scan, Config, Error, Finding, Level, Message, Repo};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
@@ -37,19 +37,35 @@ pub fn ensure_ready(repo: &Repo, git_args: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
+/// Checks the author and the content of the next commit. Returns the warnings.
+pub fn check(repo: &Repo, config: &Config, all: bool) -> Result<Vec<Finding>, Error> {
+    let mut found = scan::changes(repo, config, all)?;
+    let level = config.rules.wrong_author;
+    if level != Level::Off {
+        let author = identity::problem(repo, config)?;
+        let level = config.effective(level);
+        found.extend(author.map(|text| Finding { level, text }));
+    }
+    sort_out(found)
+}
+
+fn sort_out(found: Vec<Finding>) -> Result<Vec<Finding>, Error> {
+    let (blocking, warnings): (Vec<_>, Vec<_>) =
+        found.into_iter().partition(|f| f.level == Level::Block);
+    if blocking.is_empty() {
+        Ok(warnings)
+    } else {
+        Err(Error::Rejected(blocking))
+    }
+}
+
 /// Cleans a message and checks it. Returns the final message and its warnings.
 pub fn prepare(config: &Config, message: &Message) -> Result<(Message, Vec<Finding>), Error> {
     let mut message = message.clone();
-    if config.strip_ai_trailers {
+    if config.strips_ai() {
         message = Message::parse(&message::strip_ai(&message.render()))?;
     }
-    let (blocking, warnings): (Vec<_>, Vec<_>) = message
-        .check(config)
-        .into_iter()
-        .partition(|f| f.level == Level::Block);
-    if !blocking.is_empty() {
-        return Err(Error::Rejected(blocking));
-    }
+    let warnings = sort_out(message.check(config))?;
     Ok((message, warnings))
 }
 
@@ -60,7 +76,9 @@ pub fn commit(
     git_args: Vec<String>,
 ) -> Result<Committed, Error> {
     ensure_ready(repo, &git_args)?;
-    let (message, warnings) = prepare(config, message)?;
+    let (message, mut warnings) = prepare(config, message)?;
+    let all = git_args.iter().any(|a| a == "--all" || a == "-a");
+    warnings.extend(check(repo, config, all)?);
     let amend = git_args.iter().any(|a| a == "--amend");
     let prefix = repo.output(&["rev-parse", "--show-prefix"])?;
     let attempt = Attempt {
@@ -98,6 +116,13 @@ pub fn retry(repo: &Repo, config: &Config) -> Result<Committed, Error> {
             "HEAD has moved since that attempt, so a retry could commit the wrong thing. Its message was:\n{}",
             attempt.text.trim_end()
         )));
+    }
+    if !attempt.dir.is_dir() {
+        let why = format!(
+            "{} is gone, so the options no longer apply",
+            attempt.dir.display()
+        );
+        return Err(Error::Other(why));
     }
     let message = Message::parse(&attempt.text)?;
     commit(&Repo::at(attempt.dir), config, &message, attempt.args)

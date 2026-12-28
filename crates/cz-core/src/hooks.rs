@@ -1,22 +1,79 @@
-use crate::{commit::prepare, git::at, guard, message, Config, Error, Finding, Message, Repo};
+use crate::{
+    approve,
+    commit::{check, prepare},
+    config,
+    git::at,
+    guard::{self, Stop},
+    message, Config, Error, Finding, Level, Message, Mode, Repo,
+};
 use std::{env, fs, path::Path};
 
-/// Reads a Claude Code PreToolUse event and returns the reason to deny it, if any.
+/// Answers a PreToolUse event with JSON, or `None` to let the command run.
 /// Unreadable input is denied, never waved through.
-pub fn agent_event(input: &str) -> Option<String> {
-    match serde_json::from_str::<serde_json::Value>(input) {
-        Ok(event) => event["tool_input"]["command"]
-            .as_str()
-            .and_then(guard::inspect),
-        Err(_) => Some("cz-rs could not read the hook input.".into()),
+pub fn agent_event(repo: &Repo, input: &str) -> Option<String> {
+    let Ok(event) = serde_json::from_str::<serde_json::Value>(input) else {
+        return Some(answer("deny", "cz-rs could not read the hook input."));
+    };
+    let command = event["tool_input"]["command"].as_str()?;
+    // The agent says where it runs; a leading `cd` inside the command is not followed.
+    let repo = match event["cwd"].as_str() {
+        Some(dir) => Repo::at(dir),
+        None => repo.clone(),
+    };
+    let what = match guard::review(command) {
+        Some(Stop::Deny(reason)) => return Some(answer("deny", &reason)),
+        Some(Stop::Ask(what)) => Some(what),
+        None => None,
+    };
+    let config = match config::load(&repo) {
+        Ok(config) => config,
+        Err(e) if what.is_some() || guard::commits(command) => return Some(answer("deny", &e)),
+        Err(_) => return None,
+    };
+    let what = what.or_else(|| {
+        let commits = guard::commits(command);
+        let rules = commits
+            && repo
+                .output(&["diff", "--quiet", "HEAD", "--", ":/cz.toml"])
+                .is_err();
+        match () {
+            () if rules && repo.has_ref("HEAD") => Some("changes the rules in cz.toml"),
+            () if commits && config.mode == Mode::Strict => {
+                Some("commits, and this repo is in strict mode")
+            }
+            () => None,
+        }
+    })?;
+    if config.rules.approval == Level::Off || approve::take(&repo, command).unwrap_or(false) {
+        return None;
     }
+    // Claude Code has its own dialog. Codex marks its events with `turn_id` and has none.
+    let has_dialog = event["cz_dialog"] == true
+        || (event["hook_event_name"] == "PreToolUse" && event.get("turn_id").is_none());
+    if has_dialog {
+        return Some(answer("ask", &format!("cz-rs: this {what}.")));
+    }
+    if let Err(e) = approve::ask(&repo, command) {
+        return Some(answer("deny", &e.to_string()));
+    }
+    let next =
+        "Ask the user to run `cz-rs approve` in a terminal here, then repeat this exact command.";
+    Some(answer(
+        "deny",
+        &format!("Needs the user: it {what}. {next}"),
+    ))
+}
+
+/// The `pre-commit` hook: checks content and author, whichever tool made the commit.
+pub fn pre_commit(repo: &Repo, config: &Config) -> Result<Vec<Finding>, Error> {
+    check(repo, config, false)
 }
 
 /// The `commit-msg` hook: cleans the file git passed, then checks it. Returns the warnings.
 pub fn commit_msg(repo: &Repo, config: &Config, file: &Path) -> Result<Vec<Finding>, Error> {
     // Bytes, because `git commit -v` adds a diff that may not be UTF-8.
     let mut raw = fs::read(file).map_err(|e| at(file, e))?;
-    if config.strip_ai_trailers {
+    if config.strips_ai() {
         if let Some(clean) = message::strip_ai_bytes(&raw) {
             fs::write(file, &clean).map_err(|e| at(file, e))?;
             raw = clean;
@@ -65,11 +122,11 @@ fn final_text(repo: &Repo, text: &str) -> String {
     lines.join("\n").trim().to_string()
 }
 
-/// The answer Claude Code expects when a hook denies a tool call.
-pub fn denial(reason: &str) -> String {
+/// The answer Claude Code and Codex expect from the hook.
+fn answer(decision: &str, reason: &str) -> String {
     serde_json::json!({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
-        "permissionDecision": "deny",
+        "permissionDecision": decision,
         "permissionDecisionReason": reason,
     }})
     .to_string()

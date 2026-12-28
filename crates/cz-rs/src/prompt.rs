@@ -126,3 +126,11 @@ pub fn ask(args: &CommitArgs, config: &Config) -> Result<Answers, InquireError> 
         closes,
     })
 }
+
+/// Asks a yes or no question. Anything but a clear yes is a no.
+pub fn confirm(question: &str) -> bool {
+    inquire::Confirm::new(question)
+        .with_default(false)
+        .prompt()
+        .unwrap_or(false)
+}

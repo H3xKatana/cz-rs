@@ -1,6 +1,10 @@
 use crate::Repo;
 use serde::Deserialize;
-use std::{collections::BTreeMap, env, fs, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -18,6 +22,10 @@ pub struct Config {
     pub scopes: Vec<String>,
     pub max_header: usize,
     pub strip_ai_trailers: bool,
+    pub mode: Mode,
+    pub scan: Scan,
+    /// Who commits where: `owner/repo`, `owner` or `*`.
+    pub identity: BTreeMap<String, Person>,
     pub rules: Rules,
 }
 
@@ -29,12 +37,62 @@ pub struct Rules {
     pub unknown_scope: Level,
     pub vague_subject: Level,
     pub trailing_period: Level,
+    pub secret: Level,
+    pub personal_data: Level,
+    pub risky_file: Level,
+    pub junk_file: Level,
+    pub large_file: Level,
+    pub ignored_file: Level,
+    pub wrong_author: Level,
+    /// Publishing needs a person. Only `block` and `off` make sense here.
+    pub approval: Level,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Person {
+    pub name: String,
+    pub email: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Normal,
+    /// Every warning blocks.
+    Strict,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scan {
+    /// Files, or folders ending in `/`, that are not scanned.
+    pub allow_paths: Vec<String>,
+}
+
+impl Config {
+    /// Strict mode leaves AI credit alone: some projects require it, so a person decides.
+    pub fn strips_ai(&self) -> bool {
+        self.strip_ai_trailers && self.mode != Mode::Strict
+    }
+
+    pub(crate) fn effective(&self, level: Level) -> Level {
+        match (level, self.mode) {
+            (Level::Warn, Mode::Strict) => Level::Block,
+            _ => level,
+        }
+    }
 }
 
 const DEFAULTS: &str = r#"
 scopes = []
 max_header = 72
 strip_ai_trailers = true
+mode = "normal"
+identity = {}
+
+[scan]
+allow_paths = []
 
 [types]
 feat = "A new feature"
@@ -55,6 +113,14 @@ unknown-type = "block"
 unknown-scope = "block"
 vague-subject = "block"
 trailing-period = "warn"
+secret = "block"
+personal-data = "warn"
+risky-file = "block"
+junk-file = "block"
+large-file = "block"
+ignored-file = "warn"
+wrong-author = "block"
+approval = "block"
 "#;
 
 /// Tables merge key by key, except `types`, which a later layer replaces whole.
@@ -83,21 +149,41 @@ pub fn from_layers(layers: &[(String, String)]) -> Result<Config, String> {
 }
 
 /// Defaults, then the user's file, then the repo's `cz.toml`.
+///
+/// Once `cz.toml` is committed, edits to it apply only after they are committed too. Committing
+/// it needs approval, so an agent cannot loosen the rules it works under.
 pub fn load(repo: &Repo) -> Result<Config, String> {
     let user = env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .map(|d| d.join("cz/config.toml"));
-    let project = repo.root().ok().map(|d| d.join("cz.toml"));
     let mut layers = Vec::new();
-    for path in [user, project].into_iter().flatten() {
-        match fs::read_to_string(&path) {
-            Ok(text) => layers.push((path.display().to_string(), text)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(crate::git::at(&path, e)),
-        }
+    if let Some(path) = user {
+        layers.extend(read(&path)?.map(|text| (path.display().to_string(), text)));
     }
-    from_layers(&layers)
+    let own = from_layers(&layers)?;
+    if let Ok(text) = repo.output(&["show", "HEAD:cz.toml"]) {
+        layers.push(("cz.toml".into(), text));
+    } else if let Ok(root) = repo.root() {
+        layers.extend(read(&root.join("cz.toml"))?.map(|text| ("cz.toml".into(), text)));
+    }
+    let mut config = from_layers(&layers)?;
+    // A repo can ask for more care than the user does, never for less.
+    if own.mode == Mode::Strict || repo.output(&["config", "remote.upstream.url"]).is_ok() {
+        config.mode = Mode::Strict;
+    }
+    if own.rules.approval != Level::Off || config.mode == Mode::Strict {
+        config.rules.approval = Level::Block;
+    }
+    Ok(config)
+}
+
+fn read(path: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(crate::git::at(path, e)),
+    }
 }
 
 #[cfg(test)]

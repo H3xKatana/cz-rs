@@ -16,15 +16,18 @@
 //! # }
 //! ```
 
+pub mod approve;
 pub mod commit;
 pub mod config;
 pub mod git;
 pub mod guard;
 pub mod hooks;
+pub mod identity;
 pub mod message;
+pub mod scan;
 pub mod setup;
 
-pub use config::{Config, Level};
+pub use config::{Config, Level, Mode};
 pub use git::Repo;
 pub use message::{Finding, Message};
 
