@@ -1128,6 +1128,7 @@ mod tests {
             "cz-rs stack submit",
             "cz-rs stack land",
             "bash -c 'cz-rs queue add'",
+            "cz-rs release --version 1.0.0 --push",
         ] {
             assert!(matches!(stops(c), Some(Stop::Own(_))), "{c}");
             assert_eq!(review(c), None, "{c}");
@@ -1137,6 +1138,8 @@ mod tests {
             "cz-rs queue",
             "cz-rs stack create x",
             "cz-rs pr --help",
+            "cz-rs release",
+            "cz-rs release --push --help",
             "git pr",
         ] {
             assert_eq!(stops(c), None, "{c}");
