@@ -246,13 +246,14 @@ impl<'a> Report<'a> {
                 );
             }
         }
-        let list = [
-            "ls-files",
-            "--cached",
-            "--ignored",
-            "--exclude-standard",
-            "-z",
-        ];
+        let mut list = vec!["--literal-pathspecs", "ls-files", "--cached", "--ignored"];
+        list.extend(["--exclude-standard", "-z", "--"]);
+        // Asks about these files only. Without names git checks the whole repo, which is needed
+        // when they do not fit on a command line or are not UTF-8.
+        let length: usize = paths.iter().map(|p| p.len() + 1).sum();
+        if length < 8_000 && !paths.iter().any(|p| p.contains('\u{fffd}')) {
+            list.extend(paths);
+        }
         let ignored = Repo::at(root).output(&list)?;
         for path in ignored.split('\0').filter(|p| paths.contains(p)) {
             if !self.allowed(path) {

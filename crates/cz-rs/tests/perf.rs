@@ -54,9 +54,27 @@ fn the_agent_hook_starts_no_git_for_commands_that_are_not_ours() {
 
 fn stage(dir: &Path, name: &str, text: &[u8]) {
     fs::write(dir.join(name), text).unwrap();
+    add(dir, name);
+}
+
+fn add(dir: &Path, name: &str) {
     let mut git = Command::new("git");
-    git.args(["add", "-f", "--", name]).current_dir(dir);
+    git.args(["--literal-pathspecs", "add", "-f", "--", name])
+        .current_dir(dir);
     assert!(git.status().unwrap().success());
+}
+
+/// Whether the check passed, and what it printed.
+fn pre_commit(dir: &Path) -> (bool, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_cz-rs"))
+        .arg("pre-commit")
+        .current_dir(dir)
+        .env("HOME", dir.join("no-home"))
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stderr).into_owned();
+    (out.status.success(), text)
 }
 
 #[test]
@@ -77,14 +95,31 @@ fn a_large_file_is_found_next_to_any_other_name() {
         let dir = repo();
         stage(dir.path(), other, b"a");
         stage(dir.path(), "z large", &large);
-        let out = Command::new(env!("CARGO_BIN_EXE_cz-rs"))
-            .arg("pre-commit")
-            .current_dir(&dir)
-            .env("HOME", dir.path().join("no-home"))
-            .env_remove("XDG_CONFIG_HOME")
-            .output()
-            .unwrap();
-        let text = String::from_utf8_lossy(&out.stderr).into_owned();
+        let (_, text) = pre_commit(dir.path());
         assert_eq!(text.trim(), "error: z large: larger than 5 MB", "{other:?}");
+    }
+}
+
+#[test]
+fn every_ignored_file_is_named_whatever_its_name_or_number() {
+    for more in [0, 2_000] {
+        let dir = repo();
+        stage(dir.path(), ".gitignore", b"*.out\n!keep.out\n");
+        for name in ["a b.out", "[x]*.out", "keep.out", "plain"] {
+            stage(dir.path(), name, b"a");
+        }
+        for i in 0..more {
+            fs::write(dir.path().join(format!("file{i}")), "a").unwrap();
+        }
+        add(dir.path(), ".");
+        let (code, text) = pre_commit(dir.path());
+        let mut lines: Vec<_> = text.lines().collect();
+        lines.sort_unstable();
+        let expected =
+            ["[x]*.out", "a b.out"].map(|f| format!("warning: {f}: listed in .gitignore"));
+        assert_eq!(
+            (code, lines),
+            (true, expected.iter().map(String::as_str).collect())
+        );
     }
 }
