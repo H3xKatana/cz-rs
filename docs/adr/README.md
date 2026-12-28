@@ -19,6 +19,7 @@ Records 0001 to 0012 were written after the code, from the code, the specs and t
 | [0011](0011-guardrail-not-security-boundary.md) | The guard prevents mistakes, it is not a security boundary |
 | [0012](0012-unknown-commands-go-to-git.md) | Hand every unknown command to git |
 | [0030](0030-agent-integrations.md) | Native hooks for Claude Code and Codex, TypeScript plugins for opencode and pi |
+| [0031](0031-usage-metrics.md) | Count usage on the user's machine, share only on request |
 | [0032](0032-remote-hosts.md) | Keep what is special about a remote host behind one trait |
 | [0033](0033-secret-scanning.md) | Scan for secrets with our own rules, and keep the decisions made for gitleaks |
 | [0034](0034-hook-runner.md) | Run jobs in a copy when unstaged work is in the way |

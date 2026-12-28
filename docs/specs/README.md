@@ -43,6 +43,7 @@ A stage is an order of work, not a version. "Built" means that the code and its 
 | release | Next version, changelog, tag, release. See [SPEC-release.md](SPEC-release.md) | approval, github | 2, built |
 | upgrade | New releases of `cz-rs` itself: notice, upgrade, rollback. See [SPEC-upgrade.md](SPEC-upgrade.md) | approval | 2, built |
 | evidence | Speed and token benchmarks. Limits in [SPEC-velocity.md](SPEC-velocity.md) | all | 4 |
+| metrics | Usage counts on the user's machine, shared only on request. See [SPEC-telemetry.md](SPEC-telemetry.md) | commit-core, guard | 2 |
 
 Approval and identity come first in stage 2: publishing without consent and committing as the wrong person cost users more than a badly formatted message.
 
