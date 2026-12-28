@@ -15,7 +15,7 @@ Nothing private is committed by accident, nothing becomes public without a perso
 
 ## Approval
 - **A1** Actions that publish or are hard to undo need a person: push, merge, close, release, package publishing, and posting or editing PRs, issues and comments.
-- **A2** The person sees the exact command, the branch and commits involved, and the scan result. Approval is for that command at that commit, on that branch and in that folder. It works once, also when several agents ask together, and expires after ten minutes or when the clock is set back.
+- **A2** The person sees the exact command, the branch and commits involved, and the scan result. Approval is for that command at that commit, on that branch and in that folder. It works once, also when several agents ask together, and expires after ten minutes or when the clock is set back. One answer can cover up to five requests made at the same commit, when all are shown in full (ADR 0037).
 - **A3** Where an agent has its own confirmation dialog, that is used. Elsewhere the agent is refused, and the person runs `cz approve` in a terminal.
 - **A4** An agent cannot run `cz approve`.
 

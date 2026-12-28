@@ -108,11 +108,13 @@ Shows what an agent asked to do and asks for a yes or no. It needs a terminal, a
 
 It shows the exact command, the branch, up to 21 commits that no remote has, and what the scanner finds in them.
 
+Requests that an agent makes at the same commit within ten minutes wait together, at most five. One answer covers all of them, each for one use. A new wording of a request with the same first line takes the place of the old one. After your answer, the next request starts a new set, and what was not used ends.
+
 | Situation | Result |
 |---|---|
 | Nothing is waiting | `ok nothing is waiting for approval`, exit 0 |
-| You say yes | The agent can run that exact command once, within ten minutes, while `HEAD` stays the same |
-| You say no, or press Esc | The request is deleted, exit 0 |
+| You say yes | The agent can run each exact command shown once, within ten minutes, while `HEAD` stays the same |
+| You say no, or press Esc | The requests shown are deleted, exit 0 |
 | No terminal | `error: approval needs a person at a terminal`, exit 1 |
 
 Claude Code, and pi with a user interface, ask in their own dialog. You do not need this command there.

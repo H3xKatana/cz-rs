@@ -70,8 +70,9 @@ State lives in the repo's git folder, one file per worktree:
 
 | File | Content |
 |---|---|
-| `CZ_LAST_ATTEMPT` | Message and options for `--retry`. Deleted after a successful commit |
-| `CZ_APPROVAL` | The pending or approved request |
+| `CZ_LAST_ATTEMPT` | Message and options for `--retry`, kept before the first check. Deleted after a successful commit |
+| `CZ_APPROVAL` | The pending or approved requests, at most five |
+| `CZ_APPROVAL.lock` | Empty. Held while `CZ_APPROVAL` changes |
 | `CZ_COMMIT_OUTPUT` | Output of a running commit |
 
 ## Trust boundary

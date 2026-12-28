@@ -20,36 +20,56 @@ pub fn agent_event(repo: &Repo, input: &str) -> Option<String> {
         Some(dir) => Repo::at(dir),
         None => repo.clone(),
     };
-    let what = match guard::review(command) {
-        Some(Stop::Deny(reason)) => return Some(answer("deny", &reason)),
-        Some(Stop::Ask(what)) => Some(what),
-        Some(Stop::Commit) => None,
-        None => return None,
+    let stops = match guard::stops(command)? {
+        Stop::Deny(reason) => return Some(answer("deny", &reason)),
+        Stop::Several(all) => all,
+        one => vec![one],
     };
+    let commits = stops.contains(&Stop::Commit);
+    let asks_twice = stops.contains(&guard::PUSHES) && stops.contains(&guard::OPENS_PR);
+    let mut asks = Vec::new();
+    for stop in stops {
+        if let Stop::Ask(what) = stop {
+            asks.push(what);
+        }
+    }
+    if asks.is_empty() && !commits {
+        return None;
+    }
     let config = match config::load(&repo) {
         Ok(config) => config,
         Err(e) => return Some(answer("deny", &short(&e))),
     };
-    let what = what.or_else(|| {
+    if commits {
         // An earlier step of the same command line can be what writes the file.
         let before = command.split("commit").next().unwrap_or_default();
         let edits = before.contains("cz.toml") && repo.has_ref("HEAD");
         if edits || config::is_changed(&repo) {
-            Some("changes the rules in cz.toml")
+            asks.insert(0, "changes the rules in cz.toml");
         } else if config.mode == Mode::Strict {
-            Some("commits, and this repo is in strict mode")
-        } else {
-            None
+            asks.insert(0, "commits, and this repo is in strict mode");
+        } else if !asks.is_empty() {
+            asks.insert(0, "commits");
         }
-    })?;
-    if config.rules.approval == Level::Off || approve::take(&repo, command).unwrap_or(false) {
+    }
+    if asks.is_empty()
+        || config.rules.approval == Level::Off
+        || approve::take(&repo, command).unwrap_or(false)
+    {
         return None;
+    }
+    if asks_twice {
+        let why = "Nothing ran. `cz-rs pr` and `ship` push the branch too: leave out `git push`, so the user is asked once. Push anything else on its own.";
+        return Some(answer("deny", why));
     }
     // Claude Code has its own dialog. Codex marks its events with `turn_id` and has none.
     let has_dialog = event["cz_dialog"] == true
         || (event["hook_event_name"] == "PreToolUse" && event.get("turn_id").is_none());
     if has_dialog {
-        return Some(answer("ask", &format!("cz-rs: this {what}.")));
+        return Some(answer(
+            "ask",
+            &format!("cz-rs: this {}.", asks.join(", then ")),
+        ));
     }
     if repo.git_path("HEAD").is_err() {
         let why = "There is no repo here to keep an approval in. Run it inside the repo it is about, or ask the user to run it.";
@@ -58,12 +78,24 @@ pub fn agent_event(repo: &Repo, input: &str) -> Option<String> {
     if let Err(e) = approve::ask(&repo, command) {
         return Some(answer("deny", &short(&e.to_string())));
     }
+    let what = brief(&asks);
     let next =
         "Ask the user to run `cz-rs approve` in a terminal here, then repeat this exact command.";
+    let set = "Related actions? Try them all first.";
+    let full = format!("Needs the user: it {what}. {next}");
     Some(answer(
         "deny",
-        &format!("Needs the user: it {what}. {next}"),
+        &match full.len() + set.len() < 200 {
+            true => format!("{full} {set}"),
+            false => full,
+        },
     ))
+}
+
+/// What a refusal says about a command line. The agent knows the rest, and the person sees it all.
+fn brief(all: &[&str]) -> String {
+    let more = if all.len() > 1 { " and more" } else { "" };
+    format!("{}{more}", all.first().unwrap_or(&""))
 }
 
 /// Cuts an error to what fits the 200 bytes an agent gets.

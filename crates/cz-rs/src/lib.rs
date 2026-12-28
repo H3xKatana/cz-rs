@@ -466,10 +466,11 @@ fn check(repo: &Repo) -> Result<i32, Error> {
 }
 
 fn approve(repo: &Repo) -> Result<i32, Error> {
-    let Some(request) = approve::pending(repo)? else {
+    let requests = approve::pending(repo)?;
+    if requests.is_empty() {
         println!("ok nothing is waiting for approval");
         return Ok(0);
-    };
+    }
     if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
         let why = "approval needs a person at a terminal";
         return Err(Error::Other(why.into()));
@@ -479,12 +480,21 @@ fn approve(repo: &Repo) -> Result<i32, Error> {
         "" => "on no branch (detached HEAD)".to_string(),
         name => format!("on branch {name}"),
     };
-    let dir = match request.dir.as_str() {
-        "" => String::new(),
-        dir => format!(", in {}", printable(dir)),
+    let several = requests.len() > 1;
+    let what = match several {
+        true => format!("these {} things", requests.len()),
+        false => "this".into(),
     };
-    let command = printable(&request.command);
-    println!("An agent asks to do this, {branch}{dir}:\n\n  {command}\n");
+    println!("An agent asks to do {what}, {branch}:\n");
+    for (at, request) in requests.iter().enumerate() {
+        if several {
+            println!("{}.", at + 1);
+        }
+        if !request.dir.is_empty() {
+            println!("  in {}:", printable(&request.dir));
+        }
+        println!("  {}\n", printable(&request.command));
+    }
     if !context.commits.is_empty() {
         println!("Commits not on any remote:");
         for commit in &context.commits {
@@ -494,11 +504,22 @@ fn approve(repo: &Repo) -> Result<i32, Error> {
     for finding in &context.findings {
         println!("found: {}", printable(&finding.text));
     }
+    if several {
+        println!(
+            "Your answer covers all {}, each for one use.",
+            requests.len()
+        );
+    }
     if prompt::confirm("Allow this once?") {
-        approve::grant(repo, request)?;
-        println!("ok approved for ten minutes. Tell the agent to repeat the command");
+        approve::grant(repo, &requests)?;
+        let commands = if several {
+            "each command"
+        } else {
+            "the command"
+        };
+        println!("ok approved for ten minutes. Tell the agent to repeat {commands}");
     } else {
-        approve::clear(repo)?;
+        approve::refuse(repo, &requests)?;
         println!("ok refused");
     }
     Ok(0)

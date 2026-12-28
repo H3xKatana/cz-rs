@@ -9,6 +9,8 @@ const PR: &str = "Open pull requests through cz-rs. Run: cz-rs pr --why \"<why>\
 const ISSUE: &str =
     "Open issues through cz-rs. Run: cz-rs issue bug --help, or cz-rs issue feature --help";
 const KEEP_HOOKS: &str = "Hooks cannot be skipped. Remove the option that skips them.";
+pub(crate) const PUSHES: Stop = Stop::Ask("pushes to a remote");
+pub(crate) const OPENS_PR: Stop = Stop::Own("opens or changes a pull request");
 const MAX_DEPTH: usize = 20;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,6 +21,10 @@ pub enum Stop {
     Ask(&'static str),
     /// Makes a commit, which needs a person only under some rules.
     Commit,
+    /// Publishes through cz-rs, which shows the text and asks by itself.
+    Own(&'static str),
+    /// Different ones of the above in one command line, in order. Never a refusal.
+    Several(Vec<Stop>),
 }
 
 impl From<&str> for Stop {
@@ -43,19 +49,41 @@ pub fn inspect(command: &str) -> Option<String> {
 
 /// Decides about a whole command line. A refusal outranks a question.
 pub fn review(command: &str) -> Option<Stop> {
+    let asks_itself = |stop: &Stop| matches!(stop, Stop::Own(_));
+    match stops(command)? {
+        Stop::Several(all) => join(all.into_iter().filter(|s| !asks_itself(s)).collect()),
+        one => Some(one).filter(|s| !asks_itself(s)),
+    }
+}
+
+/// `review`, and also what cz-rs asks about by itself.
+pub(crate) fn stops(command: &str) -> Option<Stop> {
     inspect_at(command, 0)
 }
 
+/// The refusal, or else each different thing once.
 fn strictest(stops: impl Iterator<Item = Stop>) -> Option<Stop> {
-    let mut found = None;
+    let mut found = Vec::new();
     for stop in stops {
-        match (&stop, &found) {
-            (Stop::Deny(_), _) => return Some(stop),
-            (Stop::Ask(_), None | Some(Stop::Commit)) | (Stop::Commit, None) => found = Some(stop),
-            _ => {}
+        let parts = match stop {
+            Stop::Deny(_) => return Some(stop),
+            Stop::Several(all) => all,
+            one => vec![one],
+        };
+        for part in parts {
+            if !found.contains(&part) {
+                found.push(part);
+            }
         }
     }
-    found
+    join(found)
+}
+
+fn join(mut found: Vec<Stop>) -> Option<Stop> {
+    match found.len() {
+        0 | 1 => found.pop(),
+        _ => Some(Stop::Several(found)),
+    }
 }
 
 fn inspect_at(command: &str, depth: usize) -> Option<Stop> {
@@ -698,6 +726,19 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
     match sub {
         "commit" if checked && skips_hooks => Some(KEEP_HOOKS.into()),
         "commit" if checked => (!harmless(given)).then_some(Stop::Commit),
+        "pr" | "ship" | "issue" | "stack" | "queue" if ours => {
+            if !only_dir || harmless(rest) {
+                return None;
+            }
+            match (sub, rest.first().map(String::as_str)) {
+                ("pr" | "ship", _) => Some(OPENS_PR),
+                ("issue", _) => Some(Stop::Own("opens an issue")),
+                ("stack", Some("submit")) => Some(Stop::Own("pushes a stack")),
+                ("stack", Some("land")) => Some(Stop::Own("merges a pull request")),
+                ("queue", Some("add" | "remove")) => Some(Stop::Own("changes the merge queue")),
+                _ => None,
+            }
+        }
         "approve" if ours => Some("Only the user can approve. Ask them to run it.".into()),
         "commit" => {
             // Finishing a merge or amending content writes no new message.
@@ -719,9 +760,7 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
         {
             Some("Force-push is blocked. Add a new commit and push normally.".into())
         }
-        "push" if !(short('n') || has("--dry-run") || has("--help")) => {
-            Some(Stop::Ask("pushes to a remote"))
-        }
+        "push" if !(short('n') || has("--dry-run") || has("--help")) => Some(PUSHES),
         "reset" if has("--hard") => {
             Some("reset --hard discards work. Run: git stash push -u".into())
         }
@@ -995,6 +1034,41 @@ mod tests {
             "docker build .",
         ] {
             assert_eq!(review(c), None, "{c}");
+        }
+    }
+
+    #[test]
+    fn a1_every_action_in_a_chain_is_named() {
+        let Some(Stop::Several(all)) = review(
+            "cz-rs commit -m 'fix: a b' && git push && git push origin b && gh pr comment 3 -b x",
+        ) else {
+            panic!();
+        };
+        let says = Stop::Ask("posts publicly under your name");
+        assert_eq!(all, [Stop::Commit, PUSHES, says]);
+    }
+
+    #[test]
+    fn what_cz_publishes_is_known() {
+        for c in [
+            "cz-rs pr --tested x",
+            "cd x && cz ship",
+            "cz-rs issue bug --title x",
+            "cz-rs stack submit",
+            "cz-rs stack land",
+            "bash -c 'cz-rs queue add'",
+        ] {
+            assert!(matches!(stops(c), Some(Stop::Own(_))), "{c}");
+            assert_eq!(review(c), None, "{c}");
+        }
+        for c in [
+            "cz-rs stack",
+            "cz-rs queue",
+            "cz-rs stack create x",
+            "cz-rs pr --help",
+            "git pr",
+        ] {
+            assert_eq!(stops(c), None, "{c}");
         }
     }
 

@@ -8,14 +8,14 @@ The committed version applies. Commit `cz.toml`, then the change counts. See [wh
 
 ## The agent asks for approval again after I approved
 
-An approval covers one exact command. It is lost when:
+An approval covers the exact commands you were shown, each once. It is lost when:
 
 - the agent changes the command, even by one space
 - a new commit moves `HEAD`
-- the agent asks for another command first, because the newest request replaces the old one
+- the agent asks for something else after your answer, because that starts a new set
 - ten minutes pass
 
-Tell the agent to repeat the exact command, and nothing else, right after `cz-rs approve`.
+Tell the agent to repeat the exact commands, and nothing else, right after `cz-rs approve`.
 
 ## `exec: cz-rs: not found`
 

@@ -1,7 +1,11 @@
 //! What the tool costs the people and agents who use it: refusals that say how to go on, and
 //! questions asked once.
+mod common;
+
+use serde_json::{json, Value};
 use std::{
     fs,
+    io::Write,
     path::Path,
     process::{Command, Output, Stdio},
 };
@@ -69,9 +73,39 @@ impl Repo {
         self.write(name, name);
         self.git(&["add", name]);
     }
+    fn user_config(&self, text: &str) {
+        self.write(".git/no-home/.config/cz/config.toml", text);
+    }
     fn message(&self) -> String {
         out(&self.git(&["log", "-1", "--format=%B"]))
     }
+    /// The decision and reason of the agent hook, for an event with these extra fields.
+    fn decide(&self, command: &str, extra: Value) -> (String, String) {
+        let mut event = json!({"cwd": self.path(), "tool_input": {"command": command}});
+        let fields = event.as_object_mut().unwrap();
+        fields.extend(extra.as_object().unwrap().clone());
+        let mut hook = self.command("cz-rs", &["agent-hook"]);
+        let hook = hook.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = hook.spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(event.to_string().as_bytes()).unwrap();
+        drop(input);
+        let text = out(&child.wait_with_output().unwrap());
+        let answer: Value = serde_json::from_str(&text).unwrap_or_default();
+        let get = |key: &str| {
+            let value = &answer["hookSpecificOutput"][key];
+            value.as_str().unwrap_or_default().to_string()
+        };
+        (get("permissionDecision"), get("permissionDecisionReason"))
+    }
+    fn approve(&self, key: &str) -> String {
+        let command = |program: &str, args: &[&str]| self.command(program, args);
+        common::answer(command, &["approve"], "Allow this once?", key)
+    }
+}
+
+fn claude() -> Value {
+    json!({"hook_event_name": "PreToolUse"})
 }
 
 // Refusals
@@ -286,4 +320,146 @@ fn the_command_and_the_hook_accept_the_same_messages() {
     r.git(&["merge", "-q", "--no-commit", "--no-ff", "side"]);
     r.ok(&["commit", "-m", "Integrate the side"]);
     assert_eq!(r.message(), "Integrate the side");
+}
+
+// Questions
+
+#[test]
+fn one_answer_covers_the_actions_it_lists() {
+    let r = Repo::new();
+    let first = "git push origin main";
+    let second = "gh pr comment 3 --body 'one\ntwo'";
+    for command in [first, second] {
+        let (decision, reason) = r.decide(command, json!({}));
+        assert_eq!(decision, "deny");
+        assert!(
+            reason.contains("Try them all first") && reason.len() <= 200,
+            "{reason}"
+        );
+    }
+    let shown = r.approve("y");
+    for part in [
+        "these 2 things",
+        "1.",
+        first,
+        "2.",
+        "one",
+        "two",
+        "covers all 2",
+    ] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    // In any order, each once, and nothing else.
+    assert_eq!(r.decide(second, json!({})).0, "");
+    assert_eq!(r.decide(first, json!({})).0, "");
+    for command in [first, second, "git push"] {
+        assert_eq!(r.decide(command, json!({})).0, "deny", "{command}");
+    }
+}
+
+#[test]
+fn a_set_ends_with_its_answer_and_with_its_commit() {
+    let r = Repo::new();
+    let ask = |command: &str| r.decide(command, json!({})).0;
+    ask("git push");
+    ask("npm publish");
+    assert!(r.approve("n").contains("ok refused"));
+    assert!(r.ok(&["approve"]).contains("nothing is waiting"));
+    // A new request after the answer drops what was not used.
+    ask("git push");
+    ask("npm publish");
+    r.approve("y");
+    assert_eq!(ask("cargo publish"), "deny");
+    assert_eq!(ask("git push"), "deny");
+    // A set never outlives its commit.
+    r.approve("y");
+    r.git(&["commit", "-q", "--allow-empty", "-m", "fix: x y"]);
+    assert_eq!(ask("git push"), "deny");
+    let shown = r.approve("n");
+    assert!(
+        shown.contains("to do this") && !shown.contains("cargo publish"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_set_stays_readable() {
+    let r = Repo::new();
+    for number in 1..=9 {
+        r.decide(&format!("gh pr comment {number} -b x"), json!({}));
+    }
+    // A corrected text takes the place of the first one.
+    r.decide("gh pr comment 9 -b x\necho corrected", json!({}));
+    r.decide("gh pr comment 9 -b x\necho again", json!({}));
+    let shown = r.approve("n");
+    assert!(
+        shown.contains("these 5 things") && shown.contains("again"),
+        "{shown}"
+    );
+    assert!(
+        !shown.contains("corrected") && !shown.contains("comment 4"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn agents_running_at_once_each_use_their_own_part_of_a_set() {
+    let r = Repo::new();
+    let commands: Vec<_> = (1..=5).map(|n| format!("gh pr comment {n} -b x")).collect();
+    for command in &commands {
+        r.decide(command, json!({}));
+    }
+    r.approve("y");
+    std::thread::scope(|s| {
+        let all: Vec<_> = commands
+            .iter()
+            .map(|c| s.spawn(|| r.decide(c, json!({})).0))
+            .collect();
+        for answer in all {
+            assert_eq!(answer.join().unwrap(), "");
+        }
+    });
+}
+
+#[test]
+fn a_chain_asks_once_and_names_every_action() {
+    let r = Repo::new();
+    let chain = "cz-rs commit -m 'fix: x y' && git push && gh pr comment 3 -b x";
+    let (decision, reason) = r.decide(chain, claude());
+    assert_eq!(decision, "ask");
+    assert_eq!(
+        reason,
+        "cz-rs: this commits, then pushes to a remote, then posts publicly under your name."
+    );
+    // Without a dialog the same chain also needs one answer.
+    assert_eq!(r.decide(chain, json!({})).0, "deny");
+    r.approve("y");
+    assert_eq!(r.decide(chain, json!({})).0, "");
+    // A push does not hide that the commit changes the rules.
+    r.write("cz.toml", "max_header = 90\n");
+    let (_, reason) = r.decide(chain, claude());
+    assert!(
+        reason.contains("changes the rules in cz.toml, then pushes"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_push_before_cz_pr_would_ask_twice() {
+    let r = Repo::new();
+    for command in [
+        "git push -u origin x && cz-rs pr --tested x",
+        "bash -c 'git push; cz ship'",
+    ] {
+        let (decision, reason) = r.decide(command, claude());
+        assert_eq!(decision, "deny", "{command}");
+        assert!(
+            reason.contains("leave out `git push`") && reason.len() <= 200,
+            "{reason}"
+        );
+    }
+    assert_eq!(r.decide("cz-rs pr --tested x", claude()).0, "");
+    assert_eq!(r.decide("git push && cz-rs watch", claude()).0, "ask");
+    r.user_config("[rules]\napproval = 'off'\n");
+    assert_eq!(r.decide("git push && cz-rs pr --tested x", claude()).0, "");
 }

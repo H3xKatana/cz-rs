@@ -133,6 +133,8 @@ Default: `block`. An agent wants to run something that other people see, or that
 
 **Allow it:** answer the agent's own dialog. If it has none, run [`cz-rs approve`](commands.md#cz-rs-approve) and tell the agent to repeat the command.
 
+An agent's question lists every action of one command line, for example "commits, then pushes to a remote". `cz-rs pr` and `cz-rs ship` push the branch too, so `git push && cz-rs pr` is refused while this rule is on: it would ask twice.
+
 ## Refusals without a setting
 
 The guard refuses these commands from an agent, also inside chains, `bash -c`, `$(...)` and wrappers such as `timeout`. They cannot be configured. Commands that you type yourself are not affected.

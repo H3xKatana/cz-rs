@@ -3,15 +3,17 @@
 use crate::{git::at, scan, Config, Error, Finding, Level, Repo};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs,
+    fs::{self, File},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 const LIFETIME: u64 = 10 * 60;
+/// Actions one answer can cover. More would be approved unread.
+const MOST: usize = 5;
 
 /// An action an agent wants to take.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Request {
     pub command: String,
     head: String,
@@ -19,6 +21,22 @@ pub struct Request {
     /// The folder the agent is in, relative to the root: `npm publish` depends on it.
     pub dir: String,
     approved_at: Option<u64>,
+    #[serde(default)]
+    asked_at: u64,
+    /// Set only in the file, where the newest request holds the ones asked before it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier: Vec<Request>,
+}
+
+impl Request {
+    /// A new wording of the same action takes the place of the old one.
+    fn replaces(&self, other: &Self) -> bool {
+        self.dir == other.dir && self.command.lines().next() == other.command.lines().next()
+    }
+
+    fn is_here(&self, head: &str, branch: &str) -> bool {
+        self.head == head && self.branch == branch
+    }
 }
 
 fn path(repo: &Repo) -> Result<PathBuf, String> {
@@ -40,22 +58,51 @@ fn dir(repo: &Repo) -> String {
     dir.unwrap_or_default()
 }
 
-/// The request waiting for a decision, if there is one.
-pub fn pending(repo: &Repo) -> Result<Option<Request>, Error> {
-    Ok(load(&path(repo)?))
-}
-
-fn load(path: &Path) -> Option<Request> {
-    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
-}
-
-fn save(repo: &Repo, request: &Request) -> Result<(), Error> {
+/// Reads the requests, oldest first, and writes back what `change` leaves of them. Agents can run
+/// at once, so all of this happens under a lock, which ends with the process at the latest.
+fn update<T>(repo: &Repo, change: impl FnOnce(&mut Vec<Request>) -> T) -> Result<T, Error> {
     let path = path(repo)?;
-    let json = serde_json::to_string(request).expect("strings serialise");
-    Ok(fs::write(&path, json).map_err(|e| at(&path, e))?)
+    let lock = path.with_extension("lock");
+    let _held = File::create(&lock)
+        .and_then(|file| file.lock().map(|()| file))
+        .map_err(|e| at(&lock, e))?;
+    let mut all = load(&path);
+    let before = all.clone();
+    let done = change(&mut all);
+    if all != before {
+        save(&path, all).map_err(|e| at(&path, e))?;
+    }
+    Ok(done)
 }
 
-/// Records what the agent asked for, so the person can see it.
+fn load(path: &Path) -> Vec<Request> {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    let Ok(mut newest) = serde_json::from_str::<Request>(&text) else {
+        return Vec::new();
+    };
+    let mut all = std::mem::take(&mut newest.earlier);
+    all.push(newest);
+    all
+}
+
+fn save(path: &Path, mut all: Vec<Request>) -> std::io::Result<()> {
+    let Some(mut newest) = all.pop() else {
+        return fs::remove_file(path);
+    };
+    newest.earlier = all;
+    let json = serde_json::to_string(&newest).expect("strings serialise");
+    fs::write(path, json)
+}
+
+/// The requests waiting for a decision, oldest first.
+pub fn pending(repo: &Repo) -> Result<Vec<Request>, Error> {
+    let mut all = update(repo, |all| all.clone())?;
+    all.retain(|r| r.approved_at.is_none());
+    Ok(all)
+}
+
+/// Records what the agent asked for, so the person can see it. Requests made at the same commit
+/// within ten minutes wait together. An answer closes that set: what is left of it ends here.
 pub fn ask(repo: &Repo, command: &str) -> Result<(), Error> {
     let request = Request {
         command: command.into(),
@@ -63,40 +110,39 @@ pub fn ask(repo: &Repo, command: &str) -> Result<(), Error> {
         branch: branch(repo),
         dir: dir(repo),
         approved_at: None,
+        asked_at: now(),
+        earlier: Vec::new(),
     };
-    save(repo, &request)
+    update(repo, |all| {
+        all.retain(|r| {
+            let age = request.asked_at.checked_sub(r.asked_at);
+            r.approved_at.is_none()
+                && age.is_some_and(|a| a <= LIFETIME)
+                && r.is_here(&request.head, &request.branch)
+                && !request.replaces(r)
+        });
+        if all.len() >= MOST {
+            all.remove(0);
+        }
+        all.push(request);
+    })
 }
 
 /// Uses up the approval for this command. False when there is none, or it no longer applies.
 pub fn take(repo: &Repo, command: &str) -> Result<bool, Error> {
-    let applies = |request: Option<Request>| {
-        let Some(request) = request else {
-            return false;
-        };
+    let (head, branch, dir) = (repo.head(), branch(repo), dir(repo));
+    let applies = |request: &Request| {
         // An approval from the future means the clock was set back, so its age is unknown.
         let age = request.approved_at.and_then(|t| now().checked_sub(t));
         age.is_some_and(|a| a <= LIFETIME)
             && request.command == command
-            && request.head == repo.head()
-            && request.branch == branch(repo)
-            && request.dir == dir(repo)
+            && request.is_here(&head, &branch)
+            && request.dir == dir
     };
-    if !applies(pending(repo)?) {
-        return Ok(false);
-    }
-    // Moved first, then read again: of several agents asking at once only one gets this file,
-    // and it can be a newer request by then.
-    let path = path(repo)?;
-    let mine = path.with_extension(std::process::id().to_string());
-    if fs::rename(&path, &mine).is_err() {
-        return Ok(false);
-    }
-    let valid = applies(load(&mine));
-    let _ = match valid {
-        true => fs::remove_file(&mine),
-        false => fs::rename(&mine, &path),
-    };
-    Ok(valid)
+    update(repo, |all| {
+        let found = all.iter().position(applies);
+        found.map(|at| all.remove(at)).is_some()
+    })
 }
 
 /// Shows a text to the person at the terminal and returns their answer. `None` without one.
@@ -116,19 +162,25 @@ pub fn require(repo: &Repo, config: &Config, text: &str, person: Person) -> Resu
     Err(Error::NeedsApproval(next.into()))
 }
 
-pub fn clear(repo: &Repo) -> Result<(), Error> {
-    let _ = fs::remove_file(path(repo)?);
-    Ok(())
+/// Drops the requests a person was shown and said no to.
+pub fn refuse(repo: &Repo, shown: &[Request]) -> Result<(), Error> {
+    update(repo, |all| all.retain(|r| !shown.contains(r)))
 }
 
-pub fn grant(repo: &Repo, mut request: Request) -> Result<(), Error> {
-    if request.head != repo.head() || request.branch != branch(repo) {
-        clear(repo)?;
+/// Approves exactly the requests a person was shown, each for one use.
+pub fn grant(repo: &Repo, shown: &[Request]) -> Result<(), Error> {
+    let (head, branch) = (repo.head(), branch(repo));
+    if !shown.iter().all(|r| r.is_here(&head, &branch)) {
+        refuse(repo, shown)?;
         let why = "HEAD has moved since the agent asked. Let it ask again";
         return Err(Error::Other(why.into()));
     }
-    request.approved_at = Some(now());
-    save(repo, &request)
+    let at = now();
+    update(repo, |all| {
+        for request in all.iter_mut().filter(|r| shown.contains(r)) {
+            request.approved_at = Some(at);
+        }
+    })
 }
 
 /// What the person should look at before deciding.
