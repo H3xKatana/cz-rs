@@ -37,10 +37,10 @@ A stage is an order of work, not a version. "Built" means that the code and its 
 | github | PRs, issues, quality checks, `ship`, `watch`, safe network retries. See [SPEC-github.md](SPEC-github.md) | approval | 2, built |
 | protect | Code owners, branch protection in `cz.toml`, checked before a push and applied to the server. See [SPEC-protect.md](SPEC-protect.md) | approval, github | 2, built |
 | lint | Run the repo's linters on staged files, as a warning first | commit-core | 2 |
-| workspace | `start`, `sync`, `finish`, worktrees, cleanup, `undo` | commit-core | 3 |
+| workspace | `start`, `sync`, `finish`, `trees`, `undo`. See [SPEC-flow.md](SPEC-flow.md) | commit-core | 3, built |
 | stacks | Chains of small PRs, and GitHub's merge queue. See [SPEC-stacks.md](SPEC-stacks.md) | approval | 3 |
-| routing | Split a messy tree when asked. The default is few commits | commit-core | 4 |
-| release | Next version, changelog, tag, release. See [SPEC-release.md](SPEC-release.md) | approval | 2 |
+| routing | `split` proposes few commits for a messy tree, when asked. See [SPEC-flow.md](SPEC-flow.md) | commit-core | 4, built |
+| release | Next version, changelog, tag, release. See [SPEC-release.md](SPEC-release.md) | approval, github | 2, built |
 | upgrade | New releases of `cz-rs` itself: notice, upgrade, rollback. See [SPEC-upgrade.md](SPEC-upgrade.md) | approval | 2, built |
 | evidence | Speed and token benchmarks. Limits in [SPEC-velocity.md](SPEC-velocity.md) | all | 4 |
 

@@ -1,8 +1,8 @@
-//! Commands for branches, worktrees, undo and releases.
+//! Commands for branches, worktrees, undo, releases and splitting.
 
 use crate::github;
 use clap::{Args, Subcommand};
-use cz_core::{changelog, config, flow, release, undo, Error, Repo};
+use cz_core::{changelog, config, flow, release, split, undo, Error, Repo};
 use std::path::PathBuf;
 
 #[derive(Subcommand)]
@@ -34,6 +34,8 @@ pub enum Cmd {
     Finish(Finish),
     /// Reverse the last commit, start, sync or finish made here
     Undo,
+    /// Propose how to split changed files into few commits. Changes nothing
+    Split,
     /// Show changelog entries for everything since the last release
     Changelog {
         /// Add the new ones to CHANGELOG.md, as drafts to edit
@@ -107,6 +109,7 @@ pub fn run(repo: &Repo, command: Cmd) -> Result<i32, Error> {
             Ok(0)
         }
         Cmd::Finish(args) => finish(repo, args),
+        Cmd::Split => split(repo),
         Cmd::Changelog { write } => changelog(repo, write),
         Cmd::Release {
             version,
@@ -206,4 +209,24 @@ fn release(repo: &Repo, version: Option<&str>, push: bool, branch: bool) -> Resu
         eprintln!("not ready: {blocker}");
     }
     Ok(i32::from(!plan.blockers.is_empty()))
+}
+
+fn split(repo: &Repo) -> Result<i32, Error> {
+    let groups = split::propose(repo)?;
+    match groups.len() {
+        0 => println!("ok nothing has changed"),
+        1 => println!("ok one commit is enough"),
+        n => println!(
+            "{n} commits proposed. Nothing has changed yet: run these, or commit all at once"
+        ),
+    }
+    for group in groups.iter().filter(|_| groups.len() > 1) {
+        // `:/` counts from the top of the repository, wherever this runs.
+        let quote = |f: &String| format!("':/{}'", f.replace('\'', "'\\''"));
+        let files: Vec<_> = group.files.iter().map(quote).collect();
+        println!("\ngit add -- {}", files.join(" "));
+        let kind = group.kind.unwrap_or("<type>");
+        println!("cz-rs commit --type {kind} --subject \"<what changed>\"");
+    }
+    Ok(0)
 }

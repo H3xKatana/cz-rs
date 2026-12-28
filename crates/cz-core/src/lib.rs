@@ -42,6 +42,7 @@ pub mod queue;
 pub mod release;
 pub mod scan;
 pub mod setup;
+pub mod split;
 pub mod stack;
 mod template;
 pub mod undo;

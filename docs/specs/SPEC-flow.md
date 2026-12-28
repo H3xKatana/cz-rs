@@ -48,8 +48,8 @@ These names hide git aliases of the same name. `git <alias>` still runs them.
 - **F18** `branch-name` (warn) checks the current branch on every commit. `main`, `master`, `develop`, the base and a detached `HEAD` pass. `[branch] types` changes the prefixes. In strict mode it blocks, as every warning does.
 
 ## Split
-- **F25** Only on request. It groups changed files into at most four commits (dependencies and build, CI, documentation, everything else), because code and its tests belong together. It prints the commands and changes nothing. The caller runs them or not.
-- **F26** One group means one commit, and it says so.
+- **F25** Only on request. It groups changed files into at most three commits: CI, documentation, and everything else, because code, its tests and its dependencies belong together. It prints the commands and changes nothing. The caller runs them or not.
+- **F26** One group means one commit, and it says so. Staged files are a choice already, so it refuses until they are committed or unstaged.
 
 ## Not included
 - Stacked branches: another module builds them. `start` always starts from the base.

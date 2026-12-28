@@ -299,6 +299,9 @@ fn f6_a_failing_or_killed_start_can_be_cleaned_up() {
     assert!(w.no(&["start", "feat/a", "-w"]).contains("broken"));
     assert!(w.branches() == "main" && !w.tree("feat-a").exists());
 
+    if !cfg!(target_os = "linux") {
+        return; // The next part needs /proc.
+    }
     // The hook kills cz-rs, its grandparent, once the folder exists.
     write(
         &hook,
@@ -1019,6 +1022,7 @@ fn l6_a_refused_push_changes_nothing() {
     assert_eq!(w.remote(&["tag"]), "v0.1.0");
 }
 
+#[cfg(target_os = "linux")] // The hook needs /proc.
 #[test]
 fn l6_a_killed_release_continues() {
     let w = World::released();
@@ -1048,4 +1052,30 @@ fn l5_approval_is_for_this_version_and_these_notes() {
         .no(&["release", "--push", "--version", "0.9.0"])
         .contains("needs the user"));
     assert_eq!(w.remote(&["tag"]), "v0.1.0");
+}
+
+// Split
+
+#[test]
+fn f25_f26_split_prints_commands_that_work_and_changes_nothing() {
+    let w = World::new();
+    assert!(w.ok(&["split"]).contains("nothing has changed"));
+    write(w.app().join("src/it's [a].rs"), "x");
+    fs::remove_file(w.app().join("base")).unwrap();
+    assert!(w.ok(&["split"]).contains("one commit is enough"));
+    write(w.app().join("README.md"), "x");
+    let before = w.git(&["status", "--porcelain"]);
+    let text = w.ok_in(&w.app().join("src"), &["split"]);
+    assert_eq!(w.git(&["status", "--porcelain"]), before);
+    let script = text.lines().skip(1).collect::<Vec<_>>().join("\n");
+    let script = script
+        .replace("<type>", "feat")
+        .replace("<what changed>", "add parser");
+    let o = w.run(&w.app().join("src"), "sh", &["-ec", &script]);
+    assert!(o.status.success(), "{script}\n{}", err(&o));
+    assert_eq!(w.git(&["status", "--porcelain"]), "");
+    let log = w.git(&["log", "-2", "--format=%s"]);
+    assert_eq!(log, "feat: add parser\ndocs: add parser");
+    w.stage("b", "x");
+    assert!(w.no(&["split"]).contains("staged already"));
 }
