@@ -3,6 +3,7 @@
 use crate::{check, printable, prompt, warn};
 use clap::{Args, Subcommand, ValueEnum};
 use cz_core::{
+    approve::Person,
     brief, config,
     issue::{self, Draft, Kind},
     pr::{self, Details, Done, Merge},
@@ -193,15 +194,20 @@ fn person_is_here() -> bool {
         && !AGENTS.iter().any(|name| env::var_os(name).is_some())
 }
 
+/// Who can approve right here, or nobody.
+pub fn person() -> Person<'static> {
+    let person: &dyn Fn(&str) -> bool = &agrees;
+    person_is_here().then_some(person)
+}
+
 fn agrees(text: &str) -> bool {
     println!("This will:\n\n  {}\n", printable(text));
     prompt::confirm("Go ahead?")
 }
 
 fn publish(repo: &Repo, args: PrArgs, merge: Option<Merge>) -> Result<Done, Error> {
-    let person: &dyn Fn(&str) -> bool = &agrees;
-    let person = person_is_here().then_some(person);
-    let done = pr::publish(repo, &config::load(repo)?, &[args.details()], merge, person)?;
+    let config = config::load(repo)?;
+    let done = pr::publish(repo, &config, &[args.details()], merge, person())?;
     warn(&done.warnings);
     for pr in &done.prs {
         println!(
@@ -299,9 +305,7 @@ pub fn issue(repo: &Repo, command: IssueCmd) -> Result<i32, Error> {
             ..empty(Kind::Feature, shared)
         },
     };
-    let person: &dyn Fn(&str) -> bool = &agrees;
-    let person = person_is_here().then_some(person);
-    let done = issue::open(repo, &config::load(repo)?, &draft, person)?;
+    let done = issue::open(repo, &config::load(repo)?, &draft, person())?;
     warn(&done.warnings);
     println!("ok opened #{} {}", done.number, done.url);
     Ok(0)

@@ -224,8 +224,8 @@ fn start() -> Result<i32, Error> {
         Some(Cmd::Stack { action }) => stack(&repo, action),
         Some(Cmd::Queue { action }) => report(match action {
             None => queue::status(&repo),
-            Some(QueueCmd::Add) => queue::add(&repo, &config::load(&repo)?, None),
-            Some(QueueCmd::Remove) => queue::remove(&repo, &config::load(&repo)?, None),
+            Some(QueueCmd::Add) => queue::add(&repo, &config::load(&repo)?, github::person()),
+            Some(QueueCmd::Remove) => queue::remove(&repo, &config::load(&repo)?, github::person()),
         }?),
         Some(Cmd::PreCommit) => {
             warn(&hooks::pre_commit(&repo, &config::load(&repo)?)?);
@@ -263,9 +263,11 @@ fn stack(repo: &Repo, action: Option<StackCmd>) -> Result<i32, Error> {
                 draft,
                 ..pr::Details::default()
             };
-            stack::submit(repo, &config::load(repo)?, &new, None)
+            stack::submit(repo, &config::load(repo)?, &new, github::person())
         }
-        Some(StackCmd::Land { method }) => stack::land(repo, &config::load(repo)?, &method, None),
+        Some(StackCmd::Land { method }) => {
+            stack::land(repo, &config::load(repo)?, &method, github::person())
+        }
     }?)
 }
 
