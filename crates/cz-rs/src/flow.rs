@@ -98,6 +98,9 @@ pub fn run(repo: &Repo, command: Cmd) -> Result<i32, Error> {
                 done.hash,
                 place.unwrap_or_default()
             );
+            for note in done.notes {
+                println!("{note}");
+            }
             Ok(0)
         }
         Cmd::Sync { offline } => {

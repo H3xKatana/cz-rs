@@ -270,6 +270,44 @@ pub(crate) fn by_hand_line(name: &str, call: &str) -> String {
     }
 }
 
+fn has_hook(agent: Agent, root: &Path) -> bool {
+    let path = agent.file(root);
+    let current = agent.plan(&path, Source::Repo, Path::new(""), false);
+    current.is_ok_and(|changes| changes.is_empty()) || !agent.left(&path).is_empty()
+}
+
+/// Installs in a new worktree the agent hooks that the other folders have and it lacks.
+pub(crate) fn follow(from: &[PathBuf], to: &Repo) -> Result<Vec<&'static str>, Error> {
+    let root = to.root()?;
+    let missing = |a: &Agent| from.iter().any(|f| has_hook(*a, f)) && !has_hook(*a, &root);
+    let agents: Vec<_> = Agent::ALL.into_iter().filter(missing).collect();
+    if !agents.is_empty() {
+        run(to, &agents, false)?;
+    }
+    Ok(agents.into_iter().map(Agent::name).collect())
+}
+
+/// Whether the only uncommitted change in this file is our hook, so removing it loses nothing.
+pub(crate) fn is_only_ours(repo: &Repo, root: &Path, file: &str, tracked: bool) -> bool {
+    let plans = Agent::ALL
+        .into_iter()
+        .filter_map(|a| {
+            a.plan(&a.file(root), Source::Repo, Path::new(""), true)
+                .ok()
+        })
+        .flatten();
+    let Some((_, rest)) = plans.into_iter().find(|(path, _)| *path == root.join(file)) else {
+        return false;
+    };
+    if !tracked {
+        return rest.is_none();
+    }
+    let read = |text: &str| serde_json::from_str::<Value>(text).ok();
+    let before = repo.output(&["show", &format!("HEAD:{file}")]).ok();
+    let before = before.and_then(|text| read(&text));
+    before.is_some() && before == read(rest.as_deref().unwrap_or("{}"))
+}
+
 pub(crate) fn common_dir(repo: &Repo) -> Result<PathBuf, String> {
     let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
     repo.output(&args).map(PathBuf::from)

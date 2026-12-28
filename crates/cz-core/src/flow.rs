@@ -1,11 +1,13 @@
 //! Branches and worktrees: start one, keep it up to date, remove it once it is merged.
 
 use crate::{
-    scan,
+    git::at,
+    scan, setup,
     undo::{self, Action, Removed},
     Config, Error, Level, Repo,
 };
 use std::{
+    fs,
     path::{Path, PathBuf},
     thread,
     time::Duration,
@@ -172,14 +174,54 @@ pub(crate) fn refuse_busy(repo: &Repo) -> Result<(), String> {
     }
 }
 
-/// Changed files, with untracked ones unless `tracked_only`.
-fn changes(repo: &Repo, tracked_only: bool) -> Result<usize, String> {
+/// Uncommitted files, from the top of the repository.
+#[derive(Default)]
+pub(crate) struct Changes {
+    pub files: Vec<String>,
+    /// Files whose only change is our own agent hook, and whether git tracks them.
+    hooks: Vec<(String, bool)>,
+}
+
+/// Takes no lock and writes nothing, so it never gets in the way of a running agent.
+pub(crate) fn changes(repo: &Repo, tracked_only: bool) -> Result<Changes, String> {
+    let root = repo.root()?;
+    let repo = Repo::at(&root);
     let untracked = match tracked_only {
         true => "--untracked-files=no",
         false => "--untracked-files=normal",
     };
-    let list = repo.output(&["status", "--porcelain", untracked])?;
-    Ok(list.lines().count())
+    let status = ["--no-optional-locks", "status", "--porcelain", "-z"];
+    let list = repo.output(&[&status[..], &["--no-renames", untracked]].concat())?;
+    let mut found = Changes::default();
+    for (state, file) in list.split('\0').filter_map(|e| e.split_at_checked(3)) {
+        let is_agent = [".claude/", ".codex/", ".opencode/", ".pi/"];
+        let is_agent = is_agent.iter().any(|f| file.starts_with(f));
+        // Git shows a new folder as one entry, so its files are looked up.
+        let files = match state == "?? " && is_agent {
+            true => {
+                let list = [
+                    "ls-files",
+                    "--others",
+                    "--exclude-standard",
+                    "-z",
+                    "--",
+                    file,
+                ];
+                repo.output(&list)?
+            }
+            false => file.into(),
+        };
+        for file in files.split('\0').filter(|f| !f.is_empty()) {
+            let tracked = state == " M ";
+            let unstaged = tracked || state == "?? ";
+            if is_agent && unstaged && setup::is_only_ours(&repo, &root, file, tracked) {
+                found.hooks.push((file.into(), tracked));
+            } else {
+                found.files.push(file.into());
+            }
+        }
+    }
+    Ok(found)
 }
 
 // Branch names
@@ -295,34 +337,21 @@ pub(crate) fn unsafe_to_remove(path: &Path, discard_ignored: bool) -> Result<(),
     if let Some(what) = busy(&repo)? {
         return Err(format!("a {what} is in progress in {}", path.display()));
     }
-    let mode = match discard_ignored {
-        true => "--ignored=no",
-        false => "--ignored=matching",
-    };
-    let list = [
-        "status",
-        "--porcelain",
-        "-z",
-        "--untracked-files=normal",
-        mode,
-    ];
-    let list = repo.output(&list)?;
-    let is_junk = |file: &str| {
-        let mut folders = file.split('/').rev().skip(1);
-        scan::junk_file(file).is_some() || folders.any(|f| BUILD_FOLDERS.contains(&f))
-    };
+    if !changes(&repo, false)?.files.is_empty() {
+        let place = path.display();
+        return Err(format!("uncommitted or untracked files in {place}"));
+    }
     let mut ignored = Vec::new();
-    for entry in list.split('\0').filter(|e| !e.is_empty()) {
-        match entry.strip_prefix("!! ") {
-            None => {
-                return Err(format!(
-                    "uncommitted or untracked files in {}",
-                    path.display()
-                ))
-            }
-            Some(file) if !is_junk(file) => ignored.push(file),
-            Some(_) => {}
-        }
+    if !discard_ignored {
+        let list = ["--no-optional-locks", "status", "--porcelain", "-z"];
+        let list = [&list[..], &["--ignored=matching"]].concat();
+        let list = repo.output(&list)?;
+        let is_junk = |file: &str| {
+            let mut folders = file.split('/').rev().skip(1);
+            scan::junk_file(file).is_some() || folders.any(|f| BUILD_FOLDERS.contains(&f))
+        };
+        let entries = list.split('\0').filter_map(|e| e.strip_prefix("!! "));
+        ignored.extend(entries.filter(|f| !is_junk(f)).map(String::from));
     }
     if let Some(first) = ignored.first() {
         return Err(format!(
@@ -365,6 +394,21 @@ pub struct Started {
     pub base: String,
     pub hash: String,
     pub worktree: Option<PathBuf>,
+    /// What else was set up in the new worktree, or why not.
+    pub notes: Vec<String>,
+}
+
+/// Gives a new worktree what git does not: the agent hooks the other folders have.
+pub(crate) fn equip(repo: &Repo, path: &Path) -> Vec<String> {
+    let from = [main_worktree(repo).ok(), repo.root().ok()];
+    let from: Vec<_> = from.into_iter().flatten().collect();
+    match setup::follow(&from, &Repo::at(path)) {
+        Ok(names) if names.is_empty() => Vec::new(),
+        Ok(names) => vec![format!("agent hooks installed there: {}", names.join(" "))],
+        Err(e) => vec![format!(
+            "agent hooks are missing there, agents run unchecked: {e}"
+        )],
+    }
 }
 
 pub fn start(
@@ -376,7 +420,7 @@ pub fn start(
     let branch = new_name(config, name, options.issue.as_deref())?;
     if options.worktree.is_none() {
         refuse_busy(repo)?;
-        if !options.carry && changes(repo, false)? > 0 {
+        if !options.carry && !changes(repo, false)?.files.is_empty() {
             let why = "uncommitted changes would move to the new branch. Leave them here with --worktree, or take them along with --carry";
             return Err(Error::Other(why.into()));
         }
@@ -415,11 +459,13 @@ pub fn start(
     };
     let home = worktree.as_ref().map_or(repo.clone(), Repo::at);
     undo::remember(&home, &action)?;
+    let notes = worktree.as_ref().map(|path| equip(repo, path));
     Ok(Started {
         branch,
         base: base.name(),
         hash: short(&at).into(),
         worktree,
+        notes: notes.unwrap_or_default(),
     })
 }
 
@@ -478,7 +524,7 @@ pub fn sync(repo: &Repo, config: &Config, offline: bool) -> Result<Synced, Error
         return Err(Error::Other(why.into()));
     }
     refuse_busy(repo)?;
-    if changes(repo, true)? > 0 {
+    if !changes(repo, true)?.files.is_empty() {
         let why = "there are uncommitted changes. Commit them first, then sync";
         return Err(Error::Other(why.into()));
     }
@@ -709,7 +755,7 @@ fn judge(
         }
         if tree.main {
             refuse_busy(main)?;
-            if changes(main, false)? > 0 {
+            if !changes(main, false)?.files.is_empty() {
                 return Err("there are uncommitted or untracked files".into());
             }
         } else {
@@ -757,11 +803,25 @@ fn remove(
 
 pub(crate) fn remove_worktree(main: &Repo, path: &Path) -> Result<(), String> {
     let text = path.to_str().ok_or("the folder name is not UTF-8")?;
-    main.output(&["worktree", "remove", "--", text])?;
+    let repo = Repo::at(path);
+    if path.exists() {
+        // Git refuses changed files, and our own agent hooks count as such.
+        for (file, tracked) in changes(&repo, false)?.hooks {
+            match tracked {
+                true => drop(repo.output(&["checkout", "--quiet", "--", &file])?),
+                false => fs::remove_file(path.join(&file)).map_err(|e| at(path, e))?,
+            }
+        }
+    }
+    if let Err(e) = main.output(&["worktree", "remove", "--", text]) {
+        // It stays in use, so it gets its hooks back.
+        let _ = setup::follow(&[PathBuf::from(&main.root()?)], &repo);
+        return Err(e);
+    }
     // Only succeeds when it is empty: the shared folder goes with its last worktree.
     let is_shared = |p: &&Path| p.to_string_lossy().ends_with("-worktrees");
     if let Some(folder) = path.parent().filter(is_shared) {
-        let _ = std::fs::remove_dir(folder);
+        let _ = fs::remove_dir(folder);
     }
     Ok(())
 }

@@ -1084,9 +1084,12 @@ impl World {
     /// What the agent hook answers when an agent in `dir` wants to run `command`.
     fn decide(&self, dir: &Path, command: &str) -> String {
         let event = serde_json::json!({ "tool_input": { "command": command }, "cwd": dir });
-        write(self.0.path().join("event"), &event.to_string());
-        let ask = "cz-rs agent-hook <\"$HOME/../event\"";
-        out(&self.run(dir, "sh", &["-c", ask]))
+        let file = self.0.path().join("event");
+        write(&file, &event.to_string());
+        let ask = ["-c", "cz-rs agent-hook <\"$0\"", file.to_str().unwrap()];
+        let o = self.run(dir, "sh", &ask);
+        assert!(o.status.success(), "{}", err(&o));
+        out(&o)
     }
 }
 
@@ -1124,4 +1127,64 @@ fn l5_a_release_branch_needs_approval_in_strict_mode() {
         "{answer}"
     );
     assert_eq!(w.decide(&w.app(), "cz-rs release"), "");
+}
+
+#[test]
+fn f6a_a_new_worktree_keeps_the_guard() {
+    let raw = "git commit -m x";
+    // The files are untracked, or change a settings file that is committed.
+    for committed in [false, true] {
+        let w = World::new();
+        if committed {
+            w.save(
+                &w.app(),
+                ".claude/settings.json",
+                "{\n  \"model\": \"x\"\n}\n",
+                "chore: configure",
+            );
+            w.git(&["push", "-q"]);
+        }
+        w.ok(&["setup", "--agent", "claude", "--agent", "opencode"]);
+        let text = w.ok(&["start", "feat/a", "-w"]);
+        assert!(
+            text.contains("agent hooks installed there: claude opencode"),
+            "{text}"
+        );
+        let dir = w.tree("feat-a");
+        assert!(dir.join(".opencode/plugins/cz-rs.ts").exists());
+        // Runs the command that the agent would find in its settings.
+        let settings = fs::read_to_string(dir.join(".claude/settings.json")).unwrap();
+        let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
+        let hook = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        assert_eq!(hook, "cz-rs agent-hook");
+        assert!(w.decide(&dir, raw).contains("deny"));
+        // Our own files are no reason to refuse sync or finish.
+        w.save(&dir, "a", "a\n", "feat: add a");
+        w.upstream("new", "x");
+        w.ok_in(&dir, &["sync"]);
+        w.squash("feat/a");
+        w.ok(&["finish", "feat/a"]);
+        assert!(!dir.exists());
+        assert!(w.app().join(".claude/settings.json").exists());
+        // Other content in the same file is.
+        w.ok(&["start", "feat/b", "-w"]);
+        let dir = w.tree("feat-b");
+        w.save(&dir, "b", "b\n", "feat: add b");
+        w.squash("feat/b");
+        write(dir.join(".claude/settings.json"), "{\"mine\": 1}");
+        assert!(w
+            .no(&["finish", "feat/b"])
+            .contains("uncommitted or untracked"));
+    }
+    // Committed hooks come with the checkout.
+    let w = World::new();
+    w.ok(&["setup", "--agent", "claude"]);
+    w.git(&["add", "-A"]);
+    w.git(&["commit", "-qm", "chore: add agent hooks"]);
+    w.git(&["push", "-q"]);
+    let text = w.ok(&["start", "feat/a", "-w"]);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert_eq!(w.git_in(&w.tree("feat-a"), &["status", "--porcelain"]), "");
 }
