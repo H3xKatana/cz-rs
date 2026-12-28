@@ -263,7 +263,7 @@ pub fn is_changed(repo: &Repo) -> bool {
         "--",
         ":/cz.toml",
     ];
-    repo.has_ref("HEAD") && repo.output(&status).is_ok_and(|s| !s.is_empty())
+    repo.output(&status).is_ok_and(|s| !s.is_empty()) && repo.has_ref("HEAD")
 }
 
 fn read(path: &Path) -> Result<Option<String>, String> {
