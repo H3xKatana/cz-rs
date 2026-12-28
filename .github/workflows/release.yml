@@ -1,5 +1,7 @@
 name: release
 
+# Nothing is published unless every system below built and tested its own binaries.
+# When no Mac was free, nothing is public yet: use "Re-run failed jobs", finished builds are kept.
 on:
   push:
     tags: ["v*"]
@@ -7,66 +9,126 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  build:
-    strategy:
-      matrix:
-        include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
-          - { os: macos-latest, target: aarch64-apple-darwin }
-          - { os: macos-latest, target: x86_64-apple-darwin }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
-    env:
-      TARGET: ${{ matrix.target }}
+  notes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Check that the tag matches the version
-        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
-      - run: rustup target add "$TARGET"
-      - run: cargo build --release --locked --target "$TARGET"
-      - name: Run the binary and package it
+        run: grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - name: Take the notes from the changelog
         run: |
-          mkdir dist
-          cd "target/$TARGET/release"
-          if [ "$RUNNER_OS" = Windows ]; then
-            ./cz-rs.exe --version
-            7z a "$GITHUB_WORKSPACE/dist/cz-rs-$TARGET.zip" cz.exe cz-rs.exe
-          else
-            ./cz-rs --version
-            tar -czf "$GITHUB_WORKSPACE/dist/cz-rs-$TARGET.tar.gz" cz cz-rs
-          fi
+          awk -v v="## [${GITHUB_REF_NAME#v}]" 'index($0, v) == 1 {on=1; next} /^## / || /^\[[^]]*\]: / {on=0} on' CHANGELOG.md > notes.md
+          grep -q '^- ' notes.md || { echo "::error::CHANGELOG.md has no entries for $GITHUB_REF_NAME"; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.target }}
-          path: dist/*
-          if-no-files-found: error
+          name: notes
+          path: notes.md
+          overwrite: true
 
-  publish:
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
+  build:
+    needs: notes
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, tests: --workspace }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, tests: --workspace }
+          - { os: macos-15-intel, target: x86_64-apple-darwin, tests: --workspace }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, tests: -p cz-core }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/package
+        with:
+          target: ${{ matrix.target }}
+          tests: ${{ matrix.tests }}
+
+  # GitHub cancels a job after 15 minutes when no arm64 Mac picks it up, and that happens often:
+  # https://github.com/actions/runner-images/issues/15291. Two labels try, and one is enough.
+  macos-arm-26:
+    needs: notes
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/package
+        with:
+          target: aarch64-apple-darwin
+
+  macos-arm-15:
+    needs: notes
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/package
+        with:
+          target: aarch64-apple-darwin
+
+  publish:
+    needs: [build, macos-arm-26, macos-arm-15]
+    # A cancelled arm64 job never got a machine. A failed one found a bug, and then nothing is published.
+    if: >-
+      !cancelled() && needs.build.result == 'success'
+      && needs.macos-arm-26.result != 'failure' && needs.macos-arm-15.result != 'failure'
+      && (needs.macos-arm-26.result == 'success' || needs.macos-arm-15.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: dist
-          merge-multiple: true
+          pattern: build-*
+          path: builds
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
+      # Both arm64 jobs may have built the same file: take the first. A missing file is an error.
+      - name: Collect the archives and their checksums
+        run: |
+          mkdir dist
+          find builds -type f | sort | while read -r file; do
+            name="dist/$(basename "$file")"
+            [ -e "$name" ] || cp "$file" "$name"
+          done
+          cd dist
+          sha256sum \
+            cz-rs-x86_64-unknown-linux-musl.tar.gz \
+            cz-rs-aarch64-unknown-linux-musl.tar.gz \
+            cz-rs-aarch64-apple-darwin.tar.gz \
+            cz-rs-x86_64-apple-darwin.tar.gz \
+            cz-rs-x86_64-pc-windows-msvc.zip > SHA256SUMS
+      # Verify a download with: gh attestation verify <file> --repo H3xKatana/cz-rs
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/cz-rs-*
+      # gh uploads to a draft and publishes it last, so a failed upload leaves nothing public.
       - env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          (cd dist && sha256sum cz-rs-* > SHA256SUMS)
-          awk -v v="## [${GITHUB_REF_NAME#v}]" 'index($0, v) == 1 {on=1; next} /^(## )?\[/ {on=0} /^## / {on=0} on' CHANGELOG.md > notes.md
-          grep -q '^- ' notes.md
-          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag
+          options=()
+          case "$GITHUB_REF_NAME" in *-*) options+=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag "${options[@]}"

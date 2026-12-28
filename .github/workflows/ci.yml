@@ -9,24 +9,63 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+# macOS is in macos.yml, because its runners are often missing. release.yml tests it as well.
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  check:
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: runner.os == 'Linux'
-        run: |
-          cargo fmt --check
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-      # The command tests use POSIX shells and hooks, so Windows runs the library tests only.
-      - run: cargo test --locked ${{ runner.os == 'Windows' && '-p cz-core' || '--workspace' }}
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
+        with:
+          tool: just@1.60.0
+          fallback: none
+      - run: rustup toolchain install
+      - run: just cargo=cargo check
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      # The command tests need POSIX shells, so Windows runs the library tests and builds the rest.
+      - run: cargo test -p cz-core --locked
+      - run: cargo build --workspace --locked
+      - run: target/debug/cz-rs.exe --version
+
+  # The oldest Rust that Cargo.toml promises.
+  rust-version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          version="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
+          rustup toolchain install "$version" --profile minimal
+          cargo "+$version" check --workspace --locked
+
+  scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
+        with:
+          tool: just@1.60.0
+          fallback: none
+      - run: just lint-scripts
