@@ -18,7 +18,7 @@ dev/run.sh cz-rs --help                  # run the result, in a sandbox
 
 With [just](https://just.systems) installed, `just setup` prepares everything and `just check` runs all the checks CI runs.
 
-**With Rust.** Version 1.85 or later, and git. CI runs the same commands:
+**With Rust.** Version 1.89 or later, and git. CI runs the same commands:
 
 ```sh
 cargo test --workspace --locked
