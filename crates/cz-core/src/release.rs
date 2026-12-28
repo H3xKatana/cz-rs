@@ -7,15 +7,15 @@ use crate::{
     commit,
     flow::{self, Base},
     git::at,
+    host::{self, State},
     undo,
     versions::{self, Version},
-    Config, Error, Level, Message, Repo,
+    Config, Error, Message, Repo,
 };
 use std::{
     collections::HashSet,
     fs,
     path::PathBuf,
-    process::Command,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -145,48 +145,38 @@ fn remote_tags(repo: &Repo, remote: &str) -> Result<HashSet<String>, String> {
 
 /// What CI says about a commit. `Err` is a reason to wait.
 fn ci(repo: &Repo, commit: &str) -> Result<String, String> {
-    let root = repo.root()?;
-    let list = [
-        "run",
-        "list",
-        "--limit",
-        "50",
-        "--json",
-        "workflowName,status,conclusion",
-    ];
-    let run = Command::new("gh")
-        .args(list)
-        .args(["--commit", commit])
-        .current_dir(root)
-        .output();
-    let answer = run.ok().filter(|o| o.status.success());
-    let runs =
-        answer.and_then(|o| serde_json::from_slice::<Vec<serde_json::Value>>(&o.stdout).ok());
-    let Some(runs) = runs else {
-        return Ok("CI: unknown, gh gave no answer".into());
+    let place = host::find(repo);
+    let look = place.and_then(|(host, place)| {
+        host::retry(|| host.look(repo, &place.slug, commit, None, host::LIMIT))
+    });
+    let look = match look {
+        Ok(look) => look,
+        Err(why) => return Ok(format!("CI: unknown, {why}")),
     };
-    let mut seen = HashSet::new();
-    // Newest first, so a repeated run counts once with its latest result.
-    for run in &runs {
-        let name = run["workflowName"].as_str().unwrap_or_default();
-        if !seen.insert(name) {
-            continue;
-        }
-        if run["status"] != "completed" {
-            return Err(format!(
-                "CI is still running on {}: {name}",
-                flow::short(commit)
-            ));
-        }
-        let result = run["conclusion"].as_str().unwrap_or_default();
-        if !["success", "skipped", "neutral"].contains(&result) {
-            return Err(format!("CI failed on {}: {name}", flow::short(commit)));
+    let short = flow::short(commit);
+    for (state, says) in [
+        (State::Failed, "CI failed on"),
+        (State::Pending, "CI is still running on"),
+        (State::Held, "CI waits for a person on"),
+    ] {
+        let found = look.checks.iter().find(|c| c.state == state);
+        let name = found.map(|c| host::line(&c.name, 120));
+        let hidden = || (look.unlisted == Some(state)).then(|| "a check".into());
+        if let Some(name) = name.or_else(hidden) {
+            return Err(format!("{says} {short}: {name}"));
         }
     }
-    Ok(match seen.len() {
-        0 => format!("CI: no runs for {}", flow::short(commit)),
-        n => format!("CI: {n} workflows passed"),
+    Ok(match look.checks.len() {
+        0 => format!("CI: no checks for {short}"),
+        n => format!("CI: {} passed", host::count(n, "check")),
     })
+}
+
+/// The page of the release that the project's CI made for this tag, if there is one.
+pub fn page(repo: &Repo, tag: &str) -> Result<Option<String>, Error> {
+    let (host, place) = host::find(repo)?;
+    let page = host.release_page(repo, &place.slug, tag)?;
+    Ok(page.map(|url| host::line(&url, 200)))
 }
 
 /// Works out the next release. Changes nothing but remote-tracking branches and tags.
@@ -455,8 +445,8 @@ pub fn branch(repo: &Repo, config: &Config, plan: &Plan, person: Person) -> Resu
     Ok(name)
 }
 
-/// Commits, tags and pushes, once a person approved exactly this plan.
-pub fn publish(repo: &Repo, config: &Config, plan: &Plan, person: Person) -> Result<(), Error> {
+/// Commits, tags and pushes, once a person approved exactly this plan. Returns the commit.
+pub fn publish(repo: &Repo, config: &Config, plan: &Plan, person: Person) -> Result<String, Error> {
     refuse(plan)?;
     let repo = &Repo::at(repo.root()?);
     let remote = plan
@@ -465,11 +455,7 @@ pub fn publish(repo: &Repo, config: &Config, plan: &Plan, person: Person) -> Res
         .as_deref()
         .ok_or("there is no remote to publish to".to_string())?;
     let question = format!("cz-rs release --push\n\n{plan}");
-    if config.rules.approval != Level::Off && !approve::take(repo, &question)? {
-        approve::ask(repo, &question)?;
-        let why = "a release needs the user. Ask them to run `cz-rs approve` in a terminal here, then repeat this exact command";
-        return Err(Error::Other(why.into()));
-    }
+    approve::require(repo, config, &question, person)?;
     let before = repo.head();
     let commit = match &plan.commit {
         Some(commit) => commit.clone(),
@@ -497,11 +483,11 @@ pub fn publish(repo: &Repo, config: &Config, plan: &Plan, person: Person) -> Res
     let push = ["push", "--quiet", "--atomic", remote, &branch, &tag_ref];
     let Err(e) = repo.output(&push) else {
         undo::forget(repo)?;
-        return Ok(());
+        return Ok(commit);
     };
     // Only what the remote surely does not have is taken back.
     match remote_tags(repo, remote) {
-        Ok(tags) if tags.contains(&plan.tag) => Ok(()),
+        Ok(tags) if tags.contains(&plan.tag) => Ok(commit),
         Ok(_) => {
             repo.output(&["tag", "--delete", &plan.tag])?;
             if plan.commit.is_none() && repo.head() == commit {

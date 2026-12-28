@@ -1,6 +1,6 @@
 //! Commands for branches, worktrees, undo, releases and splitting.
 
-use crate::github;
+use crate::github::{self, WatchArgs};
 use clap::{Args, Subcommand};
 use cz_core::{changelog, config, flow, release, split, trees, undo, Error, Repo};
 use std::path::PathBuf;
@@ -55,12 +55,14 @@ pub enum Cmd {
         /// Use this version instead of the one the commits lead to
         #[arg(long)]
         version: Option<String>,
-        /// Commit, tag and push, after the user approved it
+        /// Commit, tag and push after the user approved it, then wait for CI as `watch` does
         #[arg(long, conflicts_with = "branch")]
         push: bool,
         /// Only commit, on a local release branch for a pull request
         #[arg(long)]
         branch: bool,
+        #[command(flatten)]
+        watch: WatchArgs,
     },
 }
 
@@ -147,7 +149,11 @@ pub fn run(repo: &Repo, command: Cmd) -> Result<i32, Error> {
             version,
             push,
             branch,
-        } => release(repo, version.as_deref(), push, branch),
+            watch,
+        } => {
+            let push = push.then_some(&watch);
+            release(repo, version.as_deref(), push, branch)
+        }
         Cmd::Trees { command, json } => trees(repo, command, json),
         Cmd::Undo => {
             println!("ok {}", undo::undo(repo, &config::load(repo)?)?);
@@ -223,13 +229,31 @@ fn changelog(repo: &Repo, write: bool) -> Result<i32, Error> {
     Ok(0)
 }
 
-fn release(repo: &Repo, version: Option<&str>, push: bool, branch: bool) -> Result<i32, Error> {
+fn release(
+    repo: &Repo,
+    version: Option<&str>,
+    push: Option<&WatchArgs>,
+    branch: bool,
+) -> Result<i32, Error> {
     let config = config::load(repo)?;
     let plan = release::plan(repo, &config, version)?;
-    if push {
-        release::publish(repo, &config, &plan, github::person())?;
+    if let Some(args) = push {
+        let commit = release::publish(repo, &config, &plan, github::person())?;
         println!("ok pushed {}", plan.tag);
-        return Ok(0);
+        // The release is out, so from here on nothing is a reason to say that it failed.
+        let code = match github::watch(repo, None, Some(commit), args) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("warning: pushed, but CI was not watched: {e}");
+                return Ok(0);
+            }
+        };
+        match release::page(repo, &plan.tag) {
+            Ok(Some(url)) => println!("release: {url}"),
+            Ok(None) => println!("no release page for {} yet", plan.tag),
+            Err(e) => eprintln!("warning: {e}"),
+        }
+        return Ok(code);
     }
     if branch {
         let name = release::branch(repo, &config, &plan, github::person())?;

@@ -393,10 +393,14 @@ fn a_host_without_branch_rules_or_known_owner_patterns_says_so() {
 }
 
 #[test]
-fn a_host_without_stacks_or_a_queue_says_so() {
+fn a_host_says_what_it_lacks() {
     let (_dir, repo) = clone();
     let error = crate::queue::status(&repo).unwrap_err().to_string();
     assert_eq!(error, "cz-rs cannot work with stacks on Forge");
     let error = Fake.enqueue(&repo, 1, "").unwrap_err();
     assert_eq!(error, "cz-rs cannot use a merge queue on Forge");
+    let error = crate::release::page(&repo, "v1.0.0")
+        .unwrap_err()
+        .to_string();
+    assert_eq!(error, "cz-rs cannot find releases on Forge");
 }

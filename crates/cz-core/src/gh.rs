@@ -340,6 +340,14 @@ impl Host for Github {
             .ok_or_else(|| "gh did not print the address of the new issue".into())
     }
 
+    fn release_page(&self, repo: &Repo, slug: &str, tag: &str) -> Result<Option<String>, String> {
+        let args = ["release", "view", tag, "--repo", slug, "--json", "url"];
+        match json(repo, &args) {
+            Err(why) if why.contains("release not found") => Ok(None),
+            page => page.map(|page| Some(text(&page, "url"))),
+        }
+    }
+
     fn pulls(&self, repo: &Repo, wanted: &Pulls) -> Result<Vec<Pull>, String> {
         let state = match wanted.state {
             PullState::Open => "open",

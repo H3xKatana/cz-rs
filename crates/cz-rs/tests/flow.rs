@@ -847,9 +847,15 @@ impl World {
         write(&path, text);
         self.run(self.0.path(), "chmod", &["+x", path.to_str().unwrap()]);
     }
+    /// Runs a command that must stop for approval, and returns what it says.
+    fn asks(&self, args: &[&str]) -> String {
+        let o = self.cz(args);
+        assert_eq!(o.status.code(), Some(5), "{} {}", out(&o), err(&o));
+        err(&o)
+    }
     /// Asks for the push, approves it as the person, and repeats the command.
     fn push_release(&self, args: &[&str]) -> Output {
-        assert!(self.no(args).contains("cz-rs approve"));
+        assert!(self.asks(args).contains("cz-rs approve"));
         let shown = self.approve(&self.app());
         assert!(
             shown.contains("notes:") && shown.contains("release"),
@@ -874,7 +880,7 @@ fn l1_l3_l5_a_release_is_shown_approved_and_pushed() {
         assert!(text.contains(part), "{part}: {text}");
     }
     let push = ["release", "--push"];
-    assert!(w.no(&push).contains("needs the user"));
+    assert!(w.asks(&push).contains("needs the user"));
     assert_eq!(
         w.git(&["rev-parse", "HEAD"]),
         head,
@@ -929,32 +935,81 @@ fn l3_says_everything_that_is_not_ready() {
     assert!(World::local().no(&["release"]).contains("no remote"));
 }
 
+impl World {
+    /// A `gh` that knows one check on the commit `of`, and the page of v0.1.1 if `page`.
+    fn fake_gh(&self, of: &str, status: &str, result: &str, page: bool) {
+        let check = format!(
+            r#"{{"__typename":"CheckRun","name":"build","status":"{status}","conclusion":"{result}"}}"#
+        );
+        let look = format!(
+            r#"{{"data":{{"repository":{{"object":{{"statusCheckRollup":{{"contexts":{{"totalCount":1,"nodes":[{check}]}}}}}}}}}}}}"#
+        );
+        let page = match page {
+            true => "echo '{\"url\":\"https://github.com/acme/app/releases/tag/v0.1.1\"}'",
+            false => "echo 'release not found' >&2; exit 1",
+        };
+        let gh = format!(
+            r#"#!/bin/sh
+case "$*" in
+  "repo view"*) echo '{{"nameWithOwner":"acme/app","defaultBranchRef":{{"name":"main"}}}}' ;;
+  "release view v0.1.1 --repo acme/app"*) {page} ;;
+  *"oid=$(git rev-parse '{of}')"*) echo '{look}' ;;
+  "api graphql"*) echo '{{}}' ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+"#
+        );
+        self.hook(self.0.path().join("bin/gh"), &gh);
+    }
+}
+
 #[test]
 fn l3_ci_must_have_passed() {
     let w = World::released();
-    let gh = |runs: &str| {
-        w.hook(
-            w.0.path().join("bin/gh"),
-            &format!("#!/bin/sh\necho '{runs}'\n"),
-        )
-    };
-    let run = |name: &str, status: &str, result: &str| {
-        format!(
-            "{{\"workflowName\":\"{name}\",\"status\":\"{status}\",\"conclusion\":\"{result}\"}}"
-        )
-    };
-    gh(&format!("[{}]", run("test", "completed", "failure")));
-    assert!(w.no(&["release"]).contains("CI failed on"));
-    gh(&format!("[{}]", run("test", "in_progress", "")));
-    assert!(w.no(&["release"]).contains("still running"));
-    let (new, old) = (
-        run("test", "completed", "success"),
-        run("test", "completed", "failure"),
+    w.fake_gh("HEAD", "COMPLETED", "FAILURE", false);
+    let text = w.no(&["release"]);
+    assert!(
+        text.contains("not ready: CI failed on ") && text.contains(": build"),
+        "{text}"
     );
-    gh(&format!("[{new},{old}]"));
-    assert!(w.ok(&["release"]).contains("1 workflows passed"));
-    gh("[]");
-    assert!(w.ok(&["release"]).contains("no runs"));
+    w.fake_gh("HEAD", "IN_PROGRESS", "", false);
+    assert!(w.no(&["release"]).contains("still running"));
+    w.fake_gh("HEAD", "WAITING", "", false);
+    assert!(w.no(&["release"]).contains("waits for a person"));
+    w.fake_gh("HEAD", "COMPLETED", "SUCCESS", false);
+    assert!(w.ok(&["release"]).contains("CI: 1 check passed"));
+    w.fake_gh("HEAD~1", "COMPLETED", "SUCCESS", false);
+    assert!(w.ok(&["release"]).contains("CI: no checks for"));
+}
+
+#[test]
+fn l7_the_run_after_the_tag_is_watched() {
+    let page = "release: https://github.com/acme/app/releases/tag/v0.1.1";
+    for (result, has_page, code, says, last) in [
+        ("SUCCESS", true, 0, "ok 1 check passed", page),
+        (
+            "SUCCESS",
+            false,
+            0,
+            "ok 1 check passed",
+            "no release page for v0.1.1 yet",
+        ),
+        (
+            "FAILURE",
+            false,
+            3,
+            "failed: 1 of 1 check failed",
+            "no release page for v0.1.1 yet",
+        ),
+    ] {
+        let w = World::released();
+        w.fake_gh("v0.1.1^{commit}", "COMPLETED", result, has_page);
+        let o = w.push_release(&["release", "--push", "--every", "1s"]);
+        let text = out(&o);
+        assert_eq!(o.status.code(), Some(code), "{text} {}", err(&o));
+        assert!(text.starts_with("ok pushed v0.1.1\n"), "{text}");
+        assert!(text.contains(says) && text.ends_with(last), "{text}");
+    }
 }
 
 #[test]
@@ -1149,10 +1204,10 @@ fn l6_a_killed_release_continues() {
 #[test]
 fn l5_approval_is_for_this_version_and_these_notes() {
     let w = World::released();
-    w.no(&["release", "--push"]);
+    w.asks(&["release", "--push"]);
     w.approve(&w.app());
     assert!(w
-        .no(&["release", "--push", "--version", "0.9.0"])
+        .asks(&["release", "--push", "--version", "0.9.0"])
         .contains("needs the user"));
     assert_eq!(w.remote(&["tag"]), "v0.1.0");
 }

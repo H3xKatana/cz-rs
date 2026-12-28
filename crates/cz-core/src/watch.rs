@@ -40,7 +40,7 @@ pub struct Options {
     /// A pull request number. The current branch when absent.
     pub number: Option<u64>,
     /// The commit at the head of `number`, for a caller that just pushed it. The host may
-    /// still name the one before.
+    /// still name the one before. Without a number, only the checks of this commit count.
     pub commit: Option<String>,
     pub timeout: Duration,
     /// The first pause between two looks. It grows.
@@ -63,6 +63,8 @@ impl Subject {
                 None => target.host.head_of(repo, &target.slug, number)?,
             };
             (target.slug, sha, Some(number))
+        } else if let Some(sha) = &options.commit {
+            (target.slug, sha.clone(), None)
         } else {
             let branch = pr::current_branch(repo)?;
             let head = target.head(repo, &branch)?;

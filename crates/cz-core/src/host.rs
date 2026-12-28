@@ -114,6 +114,16 @@ pub(crate) trait Host: Sync {
         labels: &[String],
     ) -> Result<(u64, String), String>;
 
+    /// The address of the release for this tag. `None` when there is none yet.
+    fn release_page(
+        &self,
+        _repo: &Repo,
+        _slug: &str,
+        _tag: &str,
+    ) -> Result<Option<String>, String> {
+        Err(self.unsupported("find releases"))
+    }
+
     /// Pull requests from branches of the repo itself, not of forks. For stacks.
     fn pulls(&self, _repo: &Repo, _wanted: &Pulls) -> Result<Vec<Pull>, String> {
         Err(self.unsupported("work with stacks"))
