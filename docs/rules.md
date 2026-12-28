@@ -136,6 +136,16 @@ The file is read from the commit that the remote branch has now, so a push canno
 
 **Fix:** `git switch -c <name>`, then `cz-rs pr`. GitHub then asks the owners for a review.
 
+## Workflow rules
+
+### `branch-name`
+
+Default: `warn`. The branch is not named `<type>/<lowercase-words>`, where the type is a commit type or one of [`branch.types`](configuration.md#settings).
+
+The warning comes once, at the first commit on a branch. `block` applies to every commit. These pass: the main branches, `release/`, `hotfix/`, `dependabot/`, `renovate/`, names with an issue number such as `123-login`, and branches that are on a remote or came from one. In strict mode this stays a warning.
+
+**Fix:** run the `git branch -m` command that it prints. `cz-rs start` makes a fitting name.
+
 ## Approval rule
 
 ### `approval`
@@ -158,7 +168,8 @@ Default: `block`. An agent wants to run something that other people see, or that
 | `twine` | `upload` |
 | `docker`, `podman` | `push` |
 | `cz-rs protect --apply` | always, also when this rule is `off` |
-| `cz-rs commit` | in strict mode, or while `cz.toml` differs from `HEAD` |
+| `cz-rs commit`, `cz-rs release --branch` | in strict mode, or while `cz.toml` differs from `HEAD` |
+| `cz-rs pr`, `issue`, `ship`, `release --push`, `stack submit`, `stack land`, `queue add`, `queue remove` | always. They ask for themselves, with the exact text, also when a person runs them |
 
 **Allow it:** answer the agent's own dialog. If it has none, run [`cz-rs approve`](commands.md#cz-rs-approve) and tell the agent to repeat the command.
 

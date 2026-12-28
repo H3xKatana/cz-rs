@@ -53,6 +53,17 @@ tokens = {}
 [pr]
 max_lines = 1000
 
+[branch]
+base = ""
+types = ["feature", "bugfix", "hotfix", "release", "ai", "claude", "codex", "copilot", "cursor"]
+
+[trees]
+copy = []
+link = []
+
+[release]
+files = []
+
 [types]
 feat = "A new feature"
 fix = "A bug fix"
@@ -80,6 +91,7 @@ large-file = "block"
 ignored-file = "warn"
 wrong-author = "block"
 code-owner = "off"
+branch-name = "warn"
 approval = "block"
 subagent-publish = "block"
 ```
@@ -101,6 +113,11 @@ subagent-publish = "block"
 | `scan.allow_kinds` | list of strings | Kinds of secret that are accepted, by the name in the finding or by gitleaks rule |
 | `scan.gitleaks` | `true` or `false` | Run the installed gitleaks too. See [Coming from gitleaks](#coming-from-gitleaks) |
 | `scan.tokens` | table | Token formats of your own. See [Your own token formats](#your-own-token-formats) |
+| `pr.max_lines` | whole number | Changed lines above which a pull request needs `--size-reason`. Generated files do not count |
+| `branch.base` | string | The branch that work starts from and returns to. Empty takes the default branch of the remote |
+| `branch.types` | list of strings | Prefixes that branch names may have besides the commit types |
+| `trees.copy`, `trees.link` | lists of strings | See [Worktrees](#worktrees) |
+| `release.files` | list of strings | More files that hold the version. Each must contain it exactly once |
 | `types` | table | See [Types](#types) |
 | `protect` | table | See [Protected branches](#protected-branches) |
 | `rules` | table | `"block"`, `"warn"` or `"off"` for each rule. [Rules](rules.md) explains each one |
@@ -256,6 +273,18 @@ A push that creates a branch is allowed, also with `pull_request = true`.
 
 The check on your machine needs the `pre-push` hook, which `cz-rs setup` installs once `cz.toml` has such a table, or an agent whose commands go through the guard. It catches mistakes early, and `git push --no-verify` skips the hook. Only the server can enforce a rule. [`cz-rs protect`](commands.md#cz-rs-protect) compares the two and brings the server up to date. It uses the repo's `cz.toml` only, never your own file.
 
+### Worktrees
+
+A new worktree has no ignored files. Name the ones it needs, as paths from the top of the repo:
+
+```toml
+[trees]
+copy = [".env"]
+link = ["node_modules"]
+```
+
+`copy` is for single files and `link` for files or folders that all worktrees share. Only paths that git ignores are taken, nothing is overwritten, and the content is never printed.
+
 ## Strict mode
 
 Strict mode is for work where a mistake is public, such as a contribution to someone else's project. It is on when one of these is true:
@@ -266,8 +295,8 @@ Strict mode is for work where a mistake is public, such as a contribution to som
 
 It changes three things:
 
-- Every `warn` becomes `block`.
+- Every `warn` becomes `block`, except for `branch-name`.
 - An agent needs approval for each commit, and `approval` cannot be turned off.
 - AI credit lines are never removed, because a person has to decide about disclosure.
 
-A rule that is `off` stays off in strict mode, also when the repo turned it off.
+A rule that your own file turns off stays off. One that only the repo loosened goes back to its default, and then the first point applies.

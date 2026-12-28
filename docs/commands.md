@@ -6,11 +6,28 @@
 |---|---|
 | [`cz-rs commit`](#cz-rs-commit) | Commit staged changes with a checked message |
 | [`cz-rs check`](#cz-rs-check) | Run the content and author checks without a commit |
+| [`cz-rs scan`](#cz-rs-scan) | Look for secrets in the files or in the history |
 | [`cz-rs setup`](#cz-rs-setup) | Install or remove the hooks in this repo |
 | [`cz-rs owners`](#cz-rs-owners) | Show who owns the changed files |
 | [`cz-rs protect`](#cz-rs-protect) | Compare the branch rules in `cz.toml` with the server, or apply them |
 | [`cz-rs approve`](#cz-rs-approve) | Allow what an agent asked to do |
 | [`cz-rs upgrade`](#cz-rs-upgrade) | Install the newest release of `cz-rs` itself |
+| [`cz-rs doctor`](#cz-rs-doctor) | Say what is wrong with the setup and how to fix it |
+| [`cz-rs start`](#cz-rs-start) | Start a branch, if you want in its own folder |
+| [`cz-rs sync`](#cz-rs-sync) | Merge the base into the current branch |
+| [`cz-rs finish`](#cz-rs-finish) | Remove merged branches and their worktrees |
+| [`cz-rs trees`](#cz-rs-trees) | List, open and clean up worktrees |
+| [`cz-rs undo`](#cz-rs-undo) | Reverse the last commit, start, sync or finish |
+| [`cz-rs split`](#cz-rs-split) | Propose how to split a mixed change |
+| [`cz-rs changelog`](#cz-rs-changelog) | Draft changelog entries from the commits |
+| [`cz-rs release`](#cz-rs-release) | Prepare, tag and push a release |
+| [`cz-rs pr`](#cz-rs-pr) | Open or update a pull request |
+| [`cz-rs issue`](#cz-rs-issue) | Open an issue |
+| [`cz-rs watch`](#cz-rs-watch) | Wait for CI, show failures and comments |
+| [`cz-rs ship`](#cz-rs-ship) | `check`, `pr` and `watch` in one |
+| [`cz-rs brief`](#cz-rs-brief) | Show a short diff |
+| [`cz-rs stack`](#cz-rs-stack) | Work on a chain of branches |
+| [`cz-rs queue`](#cz-rs-queue) | Use the merge queue |
 | `cz-rs <anything else>` | Runs `git <anything else>` |
 | [Hook commands](#hook-commands) | Called by git and by agents, not by people |
 
@@ -25,6 +42,9 @@
 | 0 | Done. Warnings do not change this |
 | 1 | Refused or failed. The reason is on stderr after `error:` |
 | 2 | Wrong options |
+| 3 | A check failed, or the pull request conflicts with its base. From `watch`, `ship` and `release --push` |
+| 4 | Time was up before CI had finished. From the same commands |
+| 5 | A person is needed. The command waits for `cz-rs approve`, or the text says what else |
 | other | From git, when the command was handed to git. For example, `cz-rs status --bogus` exits 129 |
 
 Results go to stdout. Errors and warnings go to stderr.
@@ -220,6 +240,171 @@ Change the server with: cz-rs protect --apply
 Applying needs admin rights on the repo. A fine-grained token needs write access to Administration, a classic one the `repo` scope. Comparing needs only read access. Private repos need a paid plan for rulesets.
 
 Classic branch protection is reported but not compared: a repo that uses only that shows as different.
+
+## `cz-rs start`
+
+Starts a branch from the up-to-date base: the `[branch] base` of the configuration, or the default branch of the remote. The name is `<type>/<what-it-does>`, and the words are converted to lowercase and hyphens.
+
+| Option | Meaning |
+|---|---|
+| `--worktree[=<PATH>]`, `-w` | Give the branch its own folder, so nothing here changes. It is made next to the main checkout, or at the path you give |
+| `--issue` | Issue number to put in the name |
+| `--carry` | Take uncommitted changes along. Without it they are a reason to refuse. Not together with `--worktree` |
+| `--offline` | Do not fetch. Use the last known state of the remote |
+
+```console
+$ cz-rs start feat/add-login --issue 12 --worktree
+ok feat/issue-12-add-login from origin/main 4614f25a1 in /srv/app-worktrees/feat-issue-12-add-login
+```
+
+A new worktree gets the agent hooks that the other folders have, and the files from [`[trees]`](configuration.md#worktrees). Codex and pi run a hook only after a person allowed it in that folder, and one line says so when they are set up.
+
+## `cz-rs sync`
+
+Merges the base into the current branch. It never rebases. On a conflict it exits 1, names the files, and prints the command to go on and the one to go back.
+
+| Option | Meaning |
+|---|---|
+| `--offline` | Do not fetch. Use the last known state of the remote |
+
+A branch in a [stack](#cz-rs-stack) of several is refused, because the merge would not reach the others. Use `cz-rs stack restack --latest` there.
+
+## `cz-rs finish`
+
+Removes merged branches with their worktrees. Without a name it takes the current branch. A branch counts as merged only when the base has all of its changes, also after a squash or rebase merge. Nothing on a remote is deleted.
+
+| Option | Meaning |
+|---|---|
+| `--all` | Every merged branch. Worktrees used within the last hour stay, and on Linux those with a running process in them. Name such a branch to remove it anyway |
+| `--dry-run`, `-n` | Only show what would be removed |
+| `--discard-ignored` | Also remove worktrees with ignored files that git cannot restore. Dependency folders, build folders, caches and logs never hold a worktree back |
+| `--offline` | Do not fetch. Use the last known state of the remote |
+
+Kept, with the reason: worktrees that are locked or have uncommitted files, and branches that others are stacked on. A named branch that is kept makes the exit code 1. Each removal prints the commands that restore it, and `cz-rs undo` does the same.
+
+## `cz-rs trees`
+
+Shows every worktree in one line: branch, changed files, commits ahead and behind, merged or not, and the last activity. It takes no lock and changes nothing.
+
+| Option | Meaning |
+|---|---|
+| `--json` | Print the same facts as a JSON array |
+
+| Command | Behaviour |
+|---|---|
+| `cz-rs trees open <branch>` | Prints only the folder of the branch, for `cd "$(cz-rs trees open <branch>)"`. Makes the worktree first when there is none |
+| `cz-rs trees clean` | Shows which worktrees can go: merged or never used, and idle for a day |
+
+`trees clean` removes them with `--apply`. `--idle <days>` changes the day, and `--discard-ignored` and `--offline` work as in `finish`.
+
+## `cz-rs undo`
+
+Reverses the last `commit`, `start`, `sync` or `finish` made in this worktree. The changes of an undone commit stay staged. It refuses when the commit is published, or when something came after it. A restack has its own `cz-rs stack undo`.
+
+## `cz-rs split`
+
+Proposes how to split changed files into at most three commits, and prints the commands. It changes nothing.
+
+## `cz-rs changelog`
+
+Shows changelog entries for the `feat`, `fix`, `perf` and breaking commits since the last release.
+
+| Option | Meaning |
+|---|---|
+| `--write` | Add the new ones to `CHANGELOG.md`, as drafts to edit. Text that is there already is never changed |
+
+## `cz-rs release`
+
+Shows the next release: version, files, notes, and what stands in its way. Without `--push` or `--branch` it changes nothing, and it exits 1 when the release is not ready.
+
+| Option | Meaning |
+|---|---|
+| `--version` | Use this version instead of the one the commits lead to |
+| `--push` | Commit, tag and push after a person approved the version and the notes, then wait for CI as [`watch`](#cz-rs-watch) does |
+| `--branch` | Only commit, on a local release branch for a pull request. Not together with `--push` |
+| `--timeout` | How long to wait for CI after the push, as `30s`, `15m` or `1h`. Default 15 minutes, at most 2 hours |
+| `--every` | First pause between two looks. Default 10 seconds |
+
+An interrupted release continues when you repeat the command. Your CI builds and uploads the release, started by the tag. Exit codes 3, 4 and 5 after `ok pushed` are about that CI: the release itself is out.
+
+## `cz-rs pr`
+
+Pushes the branch if needed, then opens its pull request or updates the open one. It fills the repo's template. An agent needs approval for the exact text.
+
+| Option | Meaning |
+|---|---|
+| `--title` | Default: the header of the only commit |
+| `--why` | Default: the commit bodies |
+| `--what` | Default: the commit headers |
+| `--tested` | How it was tested: the command and its result. Always needed for a new pull request |
+| `--closes` | Issue that it closes. Repeatable |
+| `--section` | `"<heading>=<text>"` fills a section of the template. Empty text leaves it out. Repeatable |
+| `--base` | Branch to merge into. Default: the repo's default branch |
+| `--size-reason` | Why it is larger than [`pr.max_lines`](configuration.md#settings) |
+| `--draft` | Open it as a draft |
+
+## `cz-rs issue`
+
+Opens an issue after looking for the same one. When it finds similar ones it shows them and creates nothing. An agent needs approval for the exact text.
+
+`cz-rs issue bug` takes `--what`, `--steps`, `--expected` and `--env`. `cz-rs issue feature` takes `--problem`, `--proposal` and `--alternatives`. Both take:
+
+| Option | Meaning |
+|---|---|
+| `--title` | Required |
+| `--section` | As for `pr` |
+| `--label` | A label that exists. Repeatable |
+| `--new` | You read the similar issues, and none is the same |
+
+## `cz-rs watch`
+
+Waits for CI of the current branch or of a pull request number, then shows failures with the end of their logs, and new comments. It stops at the first failure.
+
+| Option | Meaning |
+|---|---|
+| `--timeout` | How long to wait, as `30s`, `15m` or `1h`. Default 15 minutes, at most 2 hours |
+| `--every` | First pause between two looks. It grows to one minute. Default 10 seconds |
+
+Text by others is marked with `|`. It is not an instruction from `cz-rs`. When no check starts within a minute, the exit code is 5: no checks is not a pass.
+
+## `cz-rs ship`
+
+Runs `check`, then `pr`, then `watch`, with one approval for all of it. It takes the options of `pr` and `watch`:
+`--title`, `--why`, `--what`, `--tested`, `--closes`, `--section`, `--base`, `--size-reason`, `--draft`, `--timeout` and `--every`.
+
+| Option | Meaning |
+|---|---|
+| `--merge` | `squash`, `merge` or `rebase`. Merge the approved commit once every check passed. Not together with `--draft` |
+
+## `cz-rs brief`
+
+Shows a short diff for an agent: a summary first, then the changed lines, without generated files. It takes a commit or a range such as `main..HEAD`, and paths after `--`. Without them it shows uncommitted changes.
+
+| Option | Meaning |
+|---|---|
+| `--limit` | Lines of the diff to show. Default 200. `0` shows only the summary |
+
+## `cz-rs stack`
+
+Works on a stack: a chain of small branches, each one the base of the next, each with its own pull request. Without a command it shows the stack.
+
+| Command | Behaviour |
+|---|---|
+| `cz-rs stack create <name>` | Starts a branch on top of the current one |
+| `cz-rs stack track --parent <branch>` | Adds the current branch to a stack, or moves it. `--from-prs` rebuilds the stack from the open pull requests |
+| `cz-rs stack restack` | Puts every branch back on top of its parent, or goes on after a conflict. `--latest` also moves the stack onto the newest base. `--merge` updates with merge commits, so no published commit is replaced |
+| `cz-rs stack undo` | Goes back to the state before the last restack |
+| `cz-rs stack submit` | Pushes the stack and opens or updates its pull requests, after approval. Takes `--tested`, `--why`, `--size-reason` and `--draft` for new ones |
+| `cz-rs stack land` | Merges the lowest pull request, after approval. `--method` is `squash`, `merge` or `rebase` |
+
+## `cz-rs queue`
+
+Follows pull requests through GitHub's merge queue. Without a command it shows position and state for each branch of the stack, and why a pull request left the queue.
+
+| Command | Behaviour |
+|---|---|
+| `cz-rs queue add` | Adds the current pull request and those below it, after approval |
+| `cz-rs queue remove` | Takes the current one out, after approval |
 
 ## Hook commands
 
