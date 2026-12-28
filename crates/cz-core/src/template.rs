@@ -1,6 +1,6 @@
 //! Fills the pull request and issue templates of a repo.
 
-use crate::Repo;
+use crate::{host::Templates, Repo};
 use std::fs;
 
 #[derive(Debug, Default, PartialEq)]
@@ -30,13 +30,12 @@ pub(crate) struct Filled {
     pub left_out: Vec<String>,
 }
 
-/// Tracked files in the places GitHub reads templates from, relative to the root.
-pub(crate) fn files(repo: &Repo) -> Vec<String> {
-    let places = [
-        ":(top,icase,glob)*",
-        ":(top,icase,glob).github/**",
-        ":(top,icase,glob)docs/*",
-    ];
+/// Tracked files in the places the host reads templates from, relative to the root.
+pub(crate) fn files(repo: &Repo, places: &Templates) -> Vec<String> {
+    let glob = |folder: &str, what: &str| format!(":(top,icase,glob){folder}{what}");
+    let mut globs: Vec<_> = places.folders.iter().map(|f| glob(f, "*")).collect();
+    globs.push(glob(places.issues, "**"));
+    let globs: Vec<_> = globs.iter().map(String::as_str).collect();
     let list = [
         &[
             "-c",
@@ -45,7 +44,7 @@ pub(crate) fn files(repo: &Repo) -> Vec<String> {
             "--full-name",
             "--",
         ][..],
-        &places,
+        &globs,
     ];
     let list = repo.output(&list.concat()).unwrap_or_default();
     list.lines().map(String::from).collect()

@@ -2,8 +2,10 @@
 
 use crate::{
     approve::{self, Person},
-    commit, gh, message,
-    pr::{created, own_text, Target},
+    commit,
+    host::{self, line, Host, To},
+    message,
+    pr::{own_text, Target},
     scan,
     template::{self, Answer},
     Config, Error, Finding, Level, Repo,
@@ -64,7 +66,8 @@ pub fn open(repo: &Repo, config: &Config, draft: &Draft, person: Person) -> Resu
     if draft.title.contains('\n') || draft.title.chars().count() > 256 {
         missing.push("the title must be one line of at most 256 characters".into());
     }
-    let (template, title) = template(repo, draft)?;
+    let (host, _) = host::of(repo)?;
+    let (template, title) = template(repo, host, draft)?;
     let filled = body(draft, &template, &mut missing);
     let filled = match filled {
         Some(filled) if missing.is_empty() => filled,
@@ -76,12 +79,12 @@ pub fn open(repo: &Repo, config: &Config, draft: &Draft, person: Person) -> Resu
             return Err(Error::Rejected(missing.into_iter().map(block).collect()));
         }
     };
-    let body = own_text(config, filled.body)?;
+    let body = own_text(config, host, filled.body)?;
     let found = scan::text(repo, config, "issue text", &format!("{title}\n{body}"));
     let warnings = commit::sort_out(found)?;
 
     let target = Target::find(repo)?;
-    let similar = similar(repo, &target.slug, &draft.title)?;
+    let similar = similar(repo, host, &target.slug, &draft.title)?;
     let list: Vec<_> = similar
         .iter()
         .map(|s| format!("#{} {} {:?}", s.number, s.state, s.title))
@@ -89,7 +92,9 @@ pub fn open(repo: &Repo, config: &Config, draft: &Draft, person: Person) -> Resu
     if !similar.is_empty() && !draft.is_new {
         let list = list.join("\n  | ");
         return Err(Error::Other(format!(
-            "these may be the same (titles written by others on GitHub):\n  | {list}\nRead them with: gh issue view <number>. If none is the same, repeat with --new"
+            "these may be the same (titles written by others on {}):\n  | {list}\nRead them with: {}. If none is the same, repeat with --new",
+            host.name(),
+            host.command(To::ReadIssue)
         )));
     }
 
@@ -106,29 +111,16 @@ pub fn open(repo: &Repo, config: &Config, draft: &Draft, person: Person) -> Resu
     text += &format!("description:\n\n{body}");
     approve::require(repo, config, &text, person)?;
 
-    let title_option = format!("--title={title}");
-    let labels: Vec<_> = draft
-        .labels
-        .iter()
-        .map(|l| format!("--label={l}"))
-        .collect();
-    let mut args = vec!["issue", "create", "--repo", &target.slug, &title_option];
-    args.extend(["--body-file", "-"]);
-    args.extend(labels.iter().map(String::as_str));
-    let result = gh::call(repo, &args, &body, gh::LIMIT);
-    let made = match result {
-        Ok(text) => created(&text)
-            .ok_or_else(|| "gh did not print the address of the new issue".to_string()),
-        Err(why) => Err(why),
-    };
+    let made = host.create_issue(repo, &target.slug, &title, &body, &draft.labels);
     let (number, url) = match made {
         Ok(made) => made,
-        Err(why) => match find_mine(repo, &target.slug, &title, &similar) {
+        Err(why) => match find_mine(repo, host, &target.slug, &title, &similar) {
             Ok(Some(found)) => found,
             Ok(None) => return Err(format!("{why}. No issue with this title was found afterwards").into()),
             Err(e) => {
                 return Err(format!(
-                    "{why}. It is not known whether the issue was opened ({e}). Look at the list before you try again: gh issue list --author @me"
+                    "{why}. It is not known whether the issue was opened ({e}). Look at the list before you try again: {}",
+                    host.command(To::ListMyIssues)
                 )
                 .into())
             }
@@ -136,7 +128,7 @@ pub fn open(repo: &Repo, config: &Config, draft: &Draft, person: Person) -> Resu
     };
     Ok(Opened {
         number,
-        url,
+        url: line(&url, 200),
         warnings,
     })
 }
@@ -147,16 +139,17 @@ struct Template {
 }
 
 /// The repo's template for this kind of issue, and the title with the prefix it asks for.
-fn template(repo: &Repo, draft: &Draft) -> Result<(Template, String), String> {
+fn template(repo: &Repo, host: &dyn Host, draft: &Draft) -> Result<(Template, String), String> {
     let words: &[&str] = match draft.kind {
         Kind::Bug => &["bug"],
         Kind::Feature => &["feature", "enhancement", "request", "proposal"],
     };
-    let files = template::files(repo);
+    let places = host.templates();
+    let files = template::files(repo, places);
     let inside = |file: &&String| {
         let file = file.to_lowercase();
         let ending = [".md", ".yml", ".yaml"].iter().any(|e| file.ends_with(e));
-        file.starts_with(".github/issue_template/") && ending && !file.contains("/config.y")
+        file.starts_with(places.issues) && ending && !file.contains("/config.y")
     };
     let mut chosen = None;
     // The file name says it best; `name:` helps when it does not.
@@ -177,13 +170,11 @@ fn template(repo: &Repo, draft: &Draft) -> Result<(Template, String), String> {
     }
     let single = || {
         let old = |file: &&String| {
-            let name = file.to_lowercase();
-            [
-                ".github/issue_template.md",
-                "issue_template.md",
-                "docs/issue_template.md",
-            ]
-            .contains(&name.as_str())
+            let file = file.to_lowercase();
+            places.folders.iter().any(|folder| {
+                let name = file.strip_prefix(folder);
+                name.is_some_and(|name| places.issue.contains(&name))
+            })
         };
         files.iter().find(old)
     };
@@ -335,28 +326,18 @@ fn is_similar(a: &str, b: &str) -> bool {
 }
 
 /// Open and closed issues with a similar title, best guesses only.
-fn similar(repo: &Repo, slug: &str, title: &str) -> Result<Vec<Similar>, String> {
+fn similar(repo: &Repo, host: &dyn Host, slug: &str, title: &str) -> Result<Vec<Similar>, String> {
     let mut words = keywords(title);
-    // Longer words say more, and GitHub accepts at most five ORs.
+    // Longer words say more, and a host may search only the first ones.
     words.sort_by_key(|w| std::cmp::Reverse(w.len()));
-    words.truncate(6);
     if words.is_empty() {
         return Ok(Vec::new());
     }
-    let search = format!("--search={} in:title", words.join(" OR "));
-    let args = ["issue", "list", "--repo", slug, "--state", "all", &search];
-    let list = gh::json(
-        repo,
-        &[
-            &args[..],
-            &["--limit", "50", "--json", "number,title,state,url"],
-        ]
-        .concat(),
-    )?;
-    let found = list.as_array().into_iter().flatten().map(|issue| Similar {
-        number: issue["number"].as_u64().unwrap_or_default(),
-        title: gh::line(issue["title"].as_str().unwrap_or_default(), 120),
-        state: gh::line(issue["state"].as_str().unwrap_or_default(), 20).to_lowercase(),
+    let list = host.search_issues(repo, slug, &words)?;
+    let found = list.into_iter().map(|issue| Similar {
+        number: issue.number,
+        title: line(&issue.title, 120),
+        state: line(&issue.state, 20).to_lowercase(),
     });
     Ok(found
         .filter(|s| is_similar(&s.title, title))
@@ -367,27 +348,16 @@ fn similar(repo: &Repo, slug: &str, title: &str) -> Result<Vec<Similar>, String>
 /// Looks for the issue after an error, because it may have been created all the same.
 fn find_mine(
     repo: &Repo,
+    host: &dyn Host,
     slug: &str,
     title: &str,
     before: &[Similar],
 ) -> Result<Option<(u64, String)>, String> {
-    let args = [
-        "issue", "list", "--repo", slug, "--state", "all", "--author", "@me",
-    ];
-    let list = gh::json(
-        repo,
-        &[&args[..], &["--limit", "10", "--json", "number,title,url"]].concat(),
-    )?;
-    let found = list.as_array().into_iter().flatten().find(|issue| {
-        issue["title"] == title && !before.iter().any(|s| issue["number"] == s.number)
-    });
-    Ok(found.map(|issue| {
-        let url = issue["url"].as_str().unwrap_or_default();
-        (
-            issue["number"].as_u64().unwrap_or_default(),
-            gh::line(url, 200),
-        )
-    }))
+    let list = host.my_issues(repo, slug)?;
+    let found = list
+        .into_iter()
+        .find(|issue| issue.title == title && !before.iter().any(|s| issue.number == s.number));
+    Ok(found.map(|issue| (issue.number, issue.url)))
 }
 
 #[cfg(test)]

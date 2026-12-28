@@ -18,6 +18,7 @@ Records 0001 to 0012 were written after the code, from the code, the specs and t
 | [0010](0010-no-built-in-model.md) | No built-in model and no API key |
 | [0011](0011-guardrail-not-security-boundary.md) | The guard prevents mistakes, it is not a security boundary |
 | [0012](0012-unknown-commands-go-to-git.md) | Hand every unknown command to git |
+| [0032](0032-remote-hosts.md) | Keep what is special about a remote host behind one trait |
 
 ## Add a record
 

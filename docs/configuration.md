@@ -34,6 +34,7 @@ max_header = 72
 strip_ai_trailers = true
 mode = "normal"
 identity = {}
+hosts = {}
 
 [scan]
 allow_paths = []
@@ -76,6 +77,7 @@ approval = "block"
 | `strip_ai_trailers` | `true` or `false` | Remove AI co-author and "Generated with" lines. Human co-authors stay |
 | `mode` | `"normal"` or `"strict"` | See [Strict mode](#strict-mode) |
 | `identity` | table | See [Identity](#identity) |
+| `hosts` | table | See [Hosts](#hosts) |
 | `scan.allow_paths` | list of strings | Paths that the scanner skips. See [Allowed paths](#allowed-paths) |
 | `types` | table | See [Types](#types) |
 | `rules` | table | `"block"`, `"warn"` or `"off"` for each rule. [Rules](rules.md) explains each one |
@@ -108,6 +110,17 @@ email = "ann.lee@example.org"
 ```
 
 `name` and `email` are both required. This belongs in your own file, not in the repo.
+
+### Hosts
+
+Says what runs on your own git server. The key is the server name in the remote URL. `"github"` is the only value today.
+
+```toml
+[hosts]
+"git.example.com" = "github"
+```
+
+`github.com` and `*.ghe.com` are known. For any other server `cz-rs` tries `gh`, which also knows SSH aliases and GitHub Enterprise servers you are logged in to, so you rarely need an entry. When `gh` cannot use the server, `pr`, `issue`, `watch` and `ship` stop with an error that names it. Everything else works with any server.
 
 ### Allowed paths
 

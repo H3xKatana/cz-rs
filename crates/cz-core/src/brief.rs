@@ -1,6 +1,6 @@
 //! A short view of a change: summary first, limited, without generated files.
 
-use crate::{gh, Error, Repo};
+use crate::{host, Error, Repo};
 use std::{
     fmt::Write,
     io::{BufRead, BufReader, Read},
@@ -116,7 +116,7 @@ pub fn brief(
     let command = match rev {
         Some(rev) if !rev.contains("..") => {
             let about = repo.output(&["show", "-s", "--format=%h %an: %s", rev, "--"])?;
-            let _ = writeln!(text, "{}", gh::line(&about, MAX_WIDTH));
+            let _ = writeln!(text, "{}", host::line(&about, MAX_WIDTH));
             vec!["show", "--format=", "--diff-merges=first-parent", rev]
         }
         rev => vec!["diff", rev.unwrap_or("HEAD")],
@@ -134,10 +134,10 @@ pub fn brief(
     let _ = writeln!(
         text,
         "{}, +{added} -{removed}",
-        gh::count(files.len(), "file")
+        host::count(files.len(), "file")
     );
     for file in files.iter().take(MAX_FILES) {
-        let path = gh::line(&file.path, MAX_WIDTH);
+        let path = host::line(&file.path, MAX_WIDTH);
         let _ = match file.lines {
             _ if file.generated => writeln!(text, "{path} (generated, not shown)"),
             Some((added, removed)) => writeln!(text, "{path} +{added} -{removed}"),

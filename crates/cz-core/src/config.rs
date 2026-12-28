@@ -1,4 +1,4 @@
-use crate::Repo;
+use crate::{host, Repo};
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -26,6 +26,8 @@ pub struct Config {
     pub mode: Mode,
     pub scan: Scan,
     pub pr: Pr,
+    /// What runs on a server that is not known by its name.
+    pub hosts: BTreeMap<String, host::Kind>,
     /// Who commits where: `owner/repo`, `owner` or `*`.
     pub identity: BTreeMap<String, Person>,
     pub rules: Rules,
@@ -145,6 +147,7 @@ max_header = 72
 strip_ai_trailers = true
 mode = "normal"
 identity = {}
+hosts = {}
 
 [scan]
 allow_paths = []

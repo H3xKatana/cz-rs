@@ -2,14 +2,13 @@
 
 use crate::{
     approve::{self, Person},
-    brief, commit, gh, identity, message, scan,
+    brief, commit,
+    host::{self, clean, count, is_network, line, retry, Edit, Host, New, Open, To},
+    message, scan,
     template::{self, Answer},
     Config, Error, Finding, Level, Message, Repo,
 };
 use std::fmt::Write;
-
-/// GitHub refuses longer texts.
-const MAX_BODY: usize = 65_536;
 
 /// What the author says about a pull request. Commits fill in what is absent, where they can.
 #[derive(Clone, Debug, Default)]
@@ -49,7 +48,8 @@ pub enum Merge {
 }
 
 impl Merge {
-    fn option(self) -> &'static str {
+    /// As the person who approves reads it. `gh` has the same names.
+    pub(crate) fn option(self) -> &'static str {
         match self {
             Self::Squash => "--squash",
             Self::Merge => "--merge",
@@ -77,11 +77,20 @@ pub struct Done {
     pub warnings: Vec<Finding>,
     /// Set only when a person approved the merge too.
     merge: Option<Merge>,
+    host: &'static dyn Host,
     slug: String,
+}
+
+impl Done {
+    /// The name of the host, such as "GitHub".
+    pub fn host(&self) -> &'static str {
+        self.host.name()
+    }
 }
 
 /// Where pull requests go.
 pub(crate) struct Target {
+    pub host: &'static dyn Host,
     /// `owner/name` of the repo that receives them.
     pub slug: String,
     default: String,
@@ -98,26 +107,18 @@ pub(crate) struct Head {
 
 impl Target {
     pub(crate) fn find(repo: &Repo) -> Result<Self, String> {
-        let info = gh::json(
-            repo,
-            &["repo", "view", "--json", "nameWithOwner,defaultBranchRef"],
-        )?;
-        let slug = info["nameWithOwner"].as_str().unwrap_or_default();
-        if slug.is_empty() {
-            return Err("gh does not know which GitHub repo this is".into());
-        }
+        let (host, place) = host::find(repo)?;
+        let slug = place.slug;
         let remotes = repo.output(&["remote"])?;
         let holds = |remote: &&str| {
-            slug_of(repo, remote)
+            slug_of(repo, host, remote)
                 .is_some_and(|(o, n)| slug.eq_ignore_ascii_case(&format!("{o}/{n}")))
         };
         Ok(Self {
-            slug: slug.into(),
-            default: info["defaultBranchRef"]["name"]
-                .as_str()
-                .unwrap_or("main")
-                .into(),
             remote: remotes.lines().find(holds).unwrap_or("origin").into(),
+            host,
+            slug,
+            default: place.default_branch,
         })
     }
 
@@ -131,7 +132,7 @@ impl Target {
             .or_else(|| setting("remote.pushDefault"))
             .or_else(tracked)
             .unwrap_or_else(|| "origin".into());
-        let (owner, name) = slug_of(repo, &remote).ok_or_else(|| {
+        let (owner, name) = slug_of(repo, self.host, &remote).ok_or_else(|| {
             format!("remote {remote:?} is missing. Run: git remote add {remote} <url>")
         })?;
         Ok(Head {
@@ -142,26 +143,17 @@ impl Target {
     }
 
     fn is_fork(&self, head: &Head) -> bool {
-        let owner = self.slug.split('/').next().unwrap_or_default();
+        let owner = self.slug.rsplit_once('/').map_or("", |(owner, _)| owner);
         !head.owner.eq_ignore_ascii_case(owner)
     }
 }
 
-fn slug_of(repo: &Repo, remote: &str) -> Option<(String, String)> {
-    identity::parse_remote(
+fn slug_of(repo: &Repo, host: &dyn Host, remote: &str) -> Option<(String, String)> {
+    host.parse_url(
         &repo
             .output(&["config", &format!("remote.{remote}.url")])
             .ok()?,
     )
-}
-
-pub(crate) struct Open {
-    pub number: u64,
-    title: String,
-    body: String,
-    url: String,
-    base: String,
-    draft: bool,
 }
 
 /// The open pull request of a branch, if any.
@@ -172,36 +164,16 @@ pub(crate) fn find_open(
     branch: &str,
     base: Option<&str>,
 ) -> Result<Option<Open>, String> {
-    let fields = "number,title,body,url,baseRefName,isDraft,headRepositoryOwner";
-    let head_option = format!("--head={branch}");
-    let args = ["pr", "list", "--repo", &target.slug, &head_option];
-    let list = gh::json(
-        repo,
-        &[&args[..], &["--state", "open", "--json", fields]].concat(),
-    )?;
-    let text = |pr: &serde_json::Value, key: &str| pr[key].as_str().unwrap_or_default().to_string();
-    let mut open: Vec<_> = list
-        .as_array()
-        .into_iter()
-        .flatten()
-        // Someone else's fork may use the same branch name.
-        .filter(|pr| {
-            let owner = pr["headRepositoryOwner"]["login"].as_str();
-            owner.is_some_and(|o| o.eq_ignore_ascii_case(&head.owner))
-        })
-        .map(|pr| Open {
-            number: pr["number"].as_u64().unwrap_or_default(),
-            title: text(pr, "title"),
-            body: text(pr, "body"),
-            url: gh::line(&text(pr, "url"), 200),
-            base: text(pr, "baseRefName"),
-            draft: pr["isDraft"] == true,
-        })
-        .collect();
+    let mut open = target.host.open_changes(repo, &target.slug, branch)?;
+    // Someone else's fork may use the same branch name.
+    open.retain(|pr| pr.owner.eq_ignore_ascii_case(&head.owner));
+    for pr in &mut open {
+        pr.url = line(&pr.url, 200);
+    }
     if open.len() > 1 {
         let all: Vec<_> = open
             .iter()
-            .map(|pr| format!("#{} into {}", pr.number, gh::line(&pr.base, 100)))
+            .map(|pr| format!("#{} into {}", pr.number, line(&pr.base, 100)))
             .collect();
         open.retain(|pr| Some(pr.base.as_str()) == base);
         if open.is_empty() {
@@ -225,7 +197,7 @@ pub(crate) fn current_branch(repo: &Repo) -> Result<String, String> {
 /// The commit a remote branch points to right now.
 fn remote_sha(repo: &Repo, remote: &str, branch: &str) -> Result<Option<String>, String> {
     let name = format!("refs/heads/{branch}");
-    let list = gh::retry(|| repo.output(&["ls-remote", remote, &name]))?;
+    let list = retry(|| repo.output(&["ls-remote", remote, &name]))?;
     let mut lines = list.lines().filter_map(|l| l.split_once('\t'));
     Ok(lines.find(|(_, n)| *n == name).map(|(sha, _)| sha.into()))
 }
@@ -307,7 +279,7 @@ impl Step {
             let _ = writeln!(
                 text,
                 "push {} of {} at {:.10} to {}",
-                gh::count(commits, "commit"),
+                count(commits, "commit"),
                 self.branch,
                 self.sha,
                 self.head.slug
@@ -464,7 +436,7 @@ fn plan(
     let body = if open.is_none() || details.describes() {
         let diff = ["diff", &format!("{base_sha}...{sha}")];
         let size = brief::size(&brief::changed(repo, &diff, &[])?);
-        match body(repo, config, details, &facts, size) {
+        match body(repo, config, target.host, details, &facts, size) {
             Ok(filled) => {
                 left_out = filled.left_out;
                 Some(filled.body)
@@ -519,28 +491,20 @@ fn base_sha(repo: &Repo, target: &Target, base: &str) -> Result<String, String> 
         .is_err()
     {
         let name = format!("refs/heads/{base}");
-        gh::retry(|| repo.output(&["fetch", "--quiet", "--no-tags", remote, &name]))?;
+        retry(|| repo.output(&["fetch", "--quiet", "--no-tags", remote, &name]))?;
     }
     Ok(sha)
 }
 
 /// The template a pull request starts from, with its path.
-fn repo_template(repo: &Repo) -> Result<Option<(String, String)>, String> {
-    let files = template::files(repo);
-    // The order GitHub uses.
-    let places = [".github/", "", "docs/"];
-    let path = places.iter().find_map(|place| {
+fn repo_template(repo: &Repo, host: &dyn Host) -> Result<Option<(String, String)>, String> {
+    let places = host.templates();
+    let files = template::files(repo, places);
+    let path = places.folders.iter().find_map(|folder| {
         files.iter().find(|file| {
             let file = file.to_lowercase();
-            let name = file.strip_prefix(place);
-            matches!(
-                name,
-                Some(
-                    "pull_request_template.md"
-                        | "pull_request_template.txt"
-                        | "pull_request_template"
-                )
-            )
+            let name = file.strip_prefix(folder);
+            name.is_some_and(|name| places.change.contains(&name))
         })
     });
     let read = |path: &String| Ok((path.clone(), template::read(repo, path)?));
@@ -550,6 +514,7 @@ fn repo_template(repo: &Repo) -> Result<Option<(String, String)>, String> {
 fn body(
     repo: &Repo,
     config: &Config,
+    host: &dyn Host,
     details: &Details,
     facts: &Facts,
     size: usize,
@@ -635,7 +600,7 @@ fn body(
             ..Answer::default()
         },
     ];
-    let template = repo_template(repo).map_err(|e| vec![e])?;
+    let template = repo_template(repo, host).map_err(|e| vec![e])?;
     let (path, text) = template.unwrap_or_default();
     let filled = template::fill(
         &path,
@@ -651,19 +616,21 @@ fn body(
             return Err(missing);
         }
     };
-    let body = own_text(config, filled.body).map_err(|e| vec![e])?;
+    let body = own_text(config, host, filled.body).map_err(|e| vec![e])?;
     Ok(template::Filled { body, ..filled })
 }
 
-/// Text as it will be published: without AI credit lines, and not longer than GitHub accepts.
-pub(crate) fn own_text(config: &Config, text: String) -> Result<String, String> {
+/// Text as it will be published: without AI credit lines, and not longer than the host accepts.
+pub(crate) fn own_text(config: &Config, host: &dyn Host, text: String) -> Result<String, String> {
     let text = match config.strips_ai() {
         true => message::strip_ai(&text).trim().to_string(),
         false => text,
     };
     match text.chars().count() {
-        count if count > MAX_BODY => Err(format!(
-            "the text has {count} characters, GitHub accepts {MAX_BODY}"
+        count if count > host.max_text() => Err(format!(
+            "the text has {count} characters, {} accepts {}",
+            host.name(),
+            host.max_text()
         )),
         _ => Ok(text),
     }
@@ -700,11 +667,14 @@ pub fn publish(
     let texts = steps.iter().map(|s| s.text(&target.slug));
     let mut texts: Vec<_> = texts.filter(|t| !t.is_empty()).collect();
     if let Some(how) = merge {
+        if !target.host.can_merge(how) {
+            let what = format!("merge with {}", how.option());
+            return Err(target.host.unsupported(&what).into());
+        }
         for step in &steps {
             if step.draft || step.open.as_ref().is_some_and(|o| o.draft) {
-                return Err("a draft cannot be merged. Run: gh pr ready"
-                    .to_string()
-                    .into());
+                let ready = target.host.command(To::MarkReady);
+                return Err(format!("a draft cannot be merged. Run: {ready}").into());
             }
             texts.push(format!(
                 "merge {} at {:.10} into {} on {} with {} after every check passed\n",
@@ -734,6 +704,7 @@ pub fn publish(
         prs,
         warnings,
         merge,
+        host: target.host,
         slug: target.slug,
     })
 }
@@ -743,30 +714,24 @@ fn apply(repo: &Repo, target: &Target, step: Step) -> Result<Published, Error> {
         push(repo, &step)?;
     }
     let edits = step.edits();
-    let base = format!("--base={}", step.base);
-    let title = step.title.as_ref().map(|t| format!("--title={t}"));
-    let body = step.body.as_deref().unwrap_or_default();
     let (what, number, url) = match &step.open {
         Some(open) => {
             if edits {
-                let number = open.number.to_string();
-                let mut args = vec!["pr", "edit", &number, "--repo", &target.slug];
-                args.extend(title.as_deref());
-                if step.new_base() {
-                    args.push(&base);
-                }
-                if step.body.is_some() {
-                    args.extend(["--body-file", "-"]);
-                }
+                let edit = Edit {
+                    title: step.title.as_deref(),
+                    base: step.new_base().then_some(&step.base),
+                    body: step.body.as_deref(),
+                };
+                let host = target.host;
                 // The same edit twice has the same result, so it is safe to repeat.
-                gh::retry(|| gh::call(repo, &args, body, gh::LIMIT))?;
+                retry(|| host.edit_change(repo, &target.slug, open.number, &edit))?;
             }
             let changed = edits || step.push.is_some();
             let what = if changed { "updated" } else { "unchanged" };
             (what, open.number, open.url.clone())
         }
         None => {
-            let (number, url) = create(repo, target, &step, &base, body)?;
+            let (number, url) = create(repo, target, &step)?;
             ("opened", number, url)
         }
     };
@@ -785,7 +750,7 @@ fn push(repo: &Repo, step: &Step) -> Result<(), Error> {
     let remote = &step.head.remote;
     let refs = format!("{}:refs/heads/{}", step.sha, step.branch);
     // The approved commit, even if the branch has moved since.
-    if let Err(why) = gh::retry(|| repo.output(&["push", "--quiet", remote, &refs])) {
+    if let Err(why) = retry(|| repo.output(&["push", "--quiet", remote, &refs])) {
         // The answer may have been lost after the push arrived.
         if remote_sha(repo, remote, &step.branch)
             .ok()
@@ -793,7 +758,7 @@ fn push(repo: &Repo, step: &Step) -> Result<(), Error> {
             .as_ref()
             != Some(&step.sha)
         {
-            return Err(format!("git push failed: {}", gh::clean(&why, 1500)).into());
+            return Err(format!("git push failed: {}", clean(&why, 1500)).into());
         }
     }
     let upstream = format!("--set-upstream-to={remote}/{}", step.branch);
@@ -802,30 +767,19 @@ fn push(repo: &Repo, step: &Step) -> Result<(), Error> {
     Ok(())
 }
 
-fn create(
-    repo: &Repo,
-    target: &Target,
-    step: &Step,
-    base: &str,
-    body: &str,
-) -> Result<(u64, String), Error> {
-    let head = match step.fork {
-        true => format!("--head={}:{}", step.head.owner, step.branch),
-        false => format!("--head={}", step.branch),
+fn create(repo: &Repo, target: &Target, step: &Step) -> Result<(u64, String), Error> {
+    let new = New {
+        branch: &step.branch,
+        fork: step.fork.then_some(&step.head.owner),
+        base: &step.base,
+        title: step.title.as_deref().unwrap_or_default(),
+        body: step.body.as_deref().unwrap_or_default(),
+        draft: step.draft,
     };
-    let title = format!("--title={}", step.title.as_deref().unwrap_or_default());
-    let mut args = vec!["pr", "create", "--repo", &target.slug, &head, base, &title];
-    args.extend(["--body-file", "-"]);
-    if step.draft {
-        args.push("--draft");
-    }
     let mut tries = 1;
     loop {
-        let failed = match gh::call(repo, &args, body, gh::LIMIT) {
-            Ok(text) => match created(&text) {
-                Some(done) => return Ok(done),
-                None => "gh did not print the address of the new pull request".into(),
-            },
+        let failed = match target.host.create_change(repo, &target.slug, &new) {
+            Ok((number, url)) => return Ok((number, line(&url, 200))),
             Err(why) => why,
         };
         // It may exist all the same, so look before trying again.
@@ -835,59 +789,27 @@ fn create(
         })?;
         match open {
             Some(open) => return Ok((open.number, open.url)),
-            None if tries == 1 && gh::is_network(&failed) => tries += 1,
+            None if tries == 1 && is_network(&failed) => tries += 1,
             None => return Err(failed.into()),
         }
     }
 }
 
-/// Number and address from what `gh pr create` or `gh issue create` prints.
-pub(crate) fn created(text: &str) -> Option<(u64, String)> {
-    let url = text.lines().rev().find(|l| l.starts_with("https://"))?;
-    let number = url.trim().rsplit('/').next()?.parse().ok()?;
-    Some((number, gh::line(url, 200)))
-}
-
-/// Merges what `publish` got approval to merge, at exactly the approved commit. False when GitHub
-/// accepted it but has not merged yet, as with a merge queue.
+/// Merges what `publish` got approval to merge, at exactly the approved commit. False when the
+/// host accepted it but has not merged yet, as with a merge queue.
 pub fn merge(repo: &Repo, done: &Done) -> Result<bool, Error> {
     let Some(how) = done.merge else {
         return Err("the merge was not approved".to_string().into());
     };
     let mut merged = true;
     for pr in &done.prs {
-        let number = pr.number.to_string();
-        let args = ["pr", "merge", &number, "--repo", &done.slug, how.option()];
-        let result = gh::call(
-            repo,
-            &[&args[..], &["--match-head-commit", &pr.sha]].concat(),
-            "",
-            gh::LIMIT,
-        );
-        let view = [
-            "pr", "view", &number, "--repo", &done.slug, "--json", "state",
-        ];
-        let done = gh::json(repo, &view).is_ok_and(|v| v["state"] == "MERGED");
+        let (host, slug) = (done.host, &done.slug);
+        let result = host.merge_change(repo, slug, pr.number, &pr.sha, how);
+        let done = host.is_merged(repo, slug, pr.number).unwrap_or(false);
         match result {
             Err(why) if !done => return Err(why.into()),
             _ => merged &= done,
         }
     }
     Ok(merged)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn t2_reads_the_address_of_what_was_created() {
-        let text = "Warning: 1 uncommitted change\nhttps://github.com/a/b/pull/12\n";
-        assert_eq!(
-            created(text),
-            Some((12, "https://github.com/a/b/pull/12".into()))
-        );
-        assert_eq!(created("https://github.com/a/b/tree/x"), None);
-        assert_eq!(created(""), None);
-    }
 }

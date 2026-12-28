@@ -258,7 +258,10 @@ pub fn ship(repo: &Repo, args: ShipArgs) -> Result<i32, Error> {
     if code == 0 && merge.is_some() {
         match pr::merge(repo, &done)? {
             true => println!("ok merged"),
-            false => println!("ok GitHub accepted the merge, but it has not happened yet"),
+            false => println!(
+                "ok {} accepted the merge, but it has not happened yet",
+                done.host()
+            ),
         }
     }
     Ok(code)
