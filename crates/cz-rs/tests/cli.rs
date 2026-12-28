@@ -1,4 +1,6 @@
 //! Runs the built binary against real repositories. Test names start with the spec requirement.
+mod common;
+
 use std::{
     fs,
     io::Write,
@@ -668,6 +670,10 @@ fn r6_agent_hook_stays_small_on_long_commands() {
         "cat <<A\n",
         "git -c a=b ",
         "a; ",
+        "cat <<A | bash\n",
+        "a | ",
+        "\"\\a",
+        "npm --prefix ",
     ] {
         let command = part.repeat(5_000);
         let input = serde_json::json!({ "tool_input": { "command": command } }).to_string();
@@ -701,12 +707,10 @@ impl Repo {
         let get = |key: &str| answer[key].as_str().unwrap_or_default().to_string();
         (get("permissionDecision"), get("permissionDecisionReason"))
     }
-    /// Answers `cz-rs approve` in a real pseudo-terminal.
+    /// Answers `cz-rs approve` in a real pseudo-terminal, once it asks.
     fn approve(&self, key: &str) -> String {
-        let script = format!(
-            "(sleep 0.4; printf '{key}\\r'; sleep 0.4) | script -qec 'cz-rs approve' /dev/null"
-        );
-        out(&self.command("bash", &["-c", &script]).output().unwrap())
+        let command = |program: &str, args: &[&str]| self.command(program, args);
+        common::answer(command, &["approve"], "Allow this once?", key)
     }
     fn user_config(&self, text: &str) {
         self.write("no-home/.config/cz/config.toml", text);
