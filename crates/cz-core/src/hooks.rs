@@ -23,25 +23,23 @@ pub fn agent_event(repo: &Repo, input: &str) -> Option<String> {
     let what = match guard::review(command) {
         Some(Stop::Deny(reason)) => return Some(answer("deny", &reason)),
         Some(Stop::Ask(what)) => Some(what),
-        None => None,
+        Some(Stop::Commit) => None,
+        None => return None,
     };
     let config = match config::load(&repo) {
         Ok(config) => config,
-        Err(e) if what.is_some() || guard::commits(command) => return Some(answer("deny", &e)),
-        Err(_) => return None,
+        Err(e) => return Some(answer("deny", &short(&e))),
     };
     let what = what.or_else(|| {
-        let commits = guard::commits(command);
-        let rules = commits
-            && repo
-                .output(&["diff", "--quiet", "HEAD", "--", ":/cz.toml"])
-                .is_err();
-        match () {
-            () if rules && repo.has_ref("HEAD") => Some("changes the rules in cz.toml"),
-            () if commits && config.mode == Mode::Strict => {
-                Some("commits, and this repo is in strict mode")
-            }
-            () => None,
+        // An earlier step of the same command line can be what writes the file.
+        let before = command.split("commit").next().unwrap_or_default();
+        let edits = before.contains("cz.toml") && repo.has_ref("HEAD");
+        if edits || config::is_changed(&repo) {
+            Some("changes the rules in cz.toml")
+        } else if config.mode == Mode::Strict {
+            Some("commits, and this repo is in strict mode")
+        } else {
+            None
         }
     })?;
     if config.rules.approval == Level::Off || approve::take(&repo, command).unwrap_or(false) {
@@ -53,8 +51,12 @@ pub fn agent_event(repo: &Repo, input: &str) -> Option<String> {
     if has_dialog {
         return Some(answer("ask", &format!("cz-rs: this {what}.")));
     }
+    if repo.git_path("HEAD").is_err() {
+        let why = "There is no repo here to keep an approval in. Run it inside the repo it is about, or ask the user to run it.";
+        return Some(answer("deny", why));
+    }
     if let Err(e) = approve::ask(&repo, command) {
-        return Some(answer("deny", &e.to_string()));
+        return Some(answer("deny", &short(&e.to_string())));
     }
     let next =
         "Ask the user to run `cz-rs approve` in a terminal here, then repeat this exact command.";
@@ -64,9 +66,18 @@ pub fn agent_event(repo: &Repo, input: &str) -> Option<String> {
     ))
 }
 
+/// Cuts an error to what fits the 200 bytes an agent gets.
+fn short(text: &str) -> String {
+    if text.len() <= 200 {
+        return text.into();
+    }
+    let end = (0..=197).rev().find(|&at| text.is_char_boundary(at));
+    format!("{}...", &text[..end.unwrap_or_default()])
+}
+
 /// The `pre-commit` hook: checks content and author, whichever tool made the commit.
 pub fn pre_commit(repo: &Repo, config: &Config) -> Result<Vec<Finding>, Error> {
-    check(repo, config, false)
+    check(repo, config, &[])
 }
 
 /// The `commit-msg` hook: cleans the file git passed, then checks it. Returns the warnings.

@@ -6,7 +6,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+/// From strict to loose, so the smaller of two is the stricter one.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
     Block,
@@ -47,6 +48,52 @@ pub struct Rules {
     pub wrong_author: Level,
     /// Publishing needs a person. Only `block` and `off` make sense here.
     pub approval: Level,
+}
+
+impl Rules {
+    fn levels(&mut self) -> [&mut Level; 13] {
+        // Naming every field makes the compiler ask about a new one.
+        let Self {
+            header_length,
+            unknown_type,
+            unknown_scope,
+            vague_subject,
+            trailing_period,
+            secret,
+            personal_data,
+            risky_file,
+            junk_file,
+            large_file,
+            ignored_file,
+            wrong_author,
+            approval,
+        } = self;
+        [
+            header_length,
+            unknown_type,
+            unknown_scope,
+            vague_subject,
+            trailing_period,
+            secret,
+            personal_data,
+            risky_file,
+            junk_file,
+            large_file,
+            ignored_file,
+            wrong_author,
+            approval,
+        ]
+    }
+
+    /// Undoes what a repo loosened: no rule ends up looser than its default, unless the user's
+    /// own config is.
+    fn keep_strict(&mut self, mut own: Rules) {
+        let mut default = from_layers(&[]).expect("built-in defaults parse").rules;
+        let limits = own.levels().into_iter().zip(default.levels());
+        for (rule, (own, default)) in self.levels().into_iter().zip(limits) {
+            *rule = (*rule).min((*own).max(*default));
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -161,23 +208,35 @@ pub fn from_layers(layers: &[(String, String)]) -> Result<Config, String> {
 
 /// Defaults, then the user's file, then the repo's `cz.toml`.
 ///
-/// Once `cz.toml` is committed, edits to it apply only after they are committed too. Committing
-/// it needs approval, so an agent cannot loosen the rules it works under.
+/// A new or edited `cz.toml` applies once it is committed. Committing it needs approval, so an
+/// agent cannot loosen the rules it works under. Only before the first commit, or when the
+/// committed file cannot be read, does the one in the working tree count.
 pub fn load(repo: &Repo) -> Result<Config, String> {
-    let user = env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    let dir = |name| {
+        let dir = env::var_os(name).filter(|d| !d.is_empty());
+        dir.map(PathBuf::from)
+    };
+    let home = || dir("HOME").or_else(|| dir("USERPROFILE"));
+    let user = dir("XDG_CONFIG_HOME")
+        .or_else(|| home().map(|h| h.join(".config")))
         .map(|d| d.join("cz/config.toml"));
     let mut layers = Vec::new();
     if let Some(path) = user {
         layers.extend(read(&path)?.map(|text| (path.display().to_string(), text)));
     }
     let own = from_layers(&layers)?;
-    if let Ok(text) = repo.output(&["show", "HEAD:cz.toml"]) {
-        layers.push(("cz.toml".into(), text));
-    } else if let Ok(root) = repo.root() {
-        layers.extend(read(&root.join("cz.toml"))?.map(|text| ("cz.toml".into(), text)));
+    let valid = |text: &String| from_layers(&[("cz.toml".into(), text.clone())]).is_ok();
+    let mut rules = repo.output(&["show", "HEAD:cz.toml"]).ok();
+    let copy_counts = match &rules {
+        Some(text) => !valid(text),
+        None => !repo.has_ref("HEAD"),
+    };
+    if let (true, Ok(root)) = (copy_counts, repo.root()) {
+        let copy = read(&root.join("cz.toml"))?;
+        let copy = copy.filter(|text| rules.is_none() || valid(text));
+        rules = copy.or(rules);
     }
+    layers.extend(rules.map(|text| ("cz.toml".into(), text)));
     let mut config = from_layers(&layers)?;
     // A repo can ask for more care than the user does, never for less.
     if own.mode == Mode::Strict || repo.output(&["config", "remote.upstream.url"]).is_ok() {
@@ -186,7 +245,22 @@ pub fn load(repo: &Repo) -> Result<Config, String> {
     if own.rules.approval != Level::Off || config.mode == Mode::Strict {
         config.rules.approval = Level::Block;
     }
+    if config.mode == Mode::Strict {
+        config.rules.keep_strict(own.rules);
+    }
     Ok(config)
+}
+
+/// Whether `cz.toml` differs from the committed one, or is new.
+pub fn is_changed(repo: &Repo) -> bool {
+    let status = [
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--",
+        ":/cz.toml",
+    ];
+    repo.has_ref("HEAD") && repo.output(&status).is_ok_and(|s| !s.is_empty())
 }
 
 fn read(path: &Path) -> Result<Option<String>, String> {

@@ -7,6 +7,7 @@ A commit made by a person or an agent is well formed, linted and free of AI attr
 | Command | Behaviour |
 |---|---|
 | `cz commit` | Prompts in a terminal. With `--type` and `--subject` it never prompts. |
+| `cz commit --dry-run` | Prints the message. Refuses `--all`, `--amend` and git options, which it would ignore. |
 | `cz commit --retry` | Reuses the message of the last failed commit. |
 | `cz setup` | Installs both hooks in this repo. `--undo` removes only what it added. |
 | `cz <anything else>` | Runs `git <anything else>` unchanged, with git's exit code. |
@@ -18,15 +19,15 @@ Setup is not called `init`: `cz init` must stay `git init`.
 - **R1** Invalid messages exit 1 and create no commit. The error states the problem and the fix.
 - **R2** Without a terminal, `cz` never waits for input.
 - **R3** Success prints one line: `ok <hash> <header>`.
-- **R4** Output budget, enforced by tests: success at most 120 bytes plus the header, each guard denial at most 200 bytes. Bytes stand in for tokens.
+- **R4** Output budget, enforced by tests: success at most 120 bytes plus the header, each guard denial at most 200 bytes, errors in the config included. Bytes stand in for tokens.
 - **R5** AI co-author and "Generated with" lines are removed. Human co-authors are kept, including people named Claude.
 - **R6** The guard denies raw `git commit`, `--no-verify`, force-push, `reset --hard` and `clean -f`, including through `cz`. It allows text that only mentions them.
 - **R7** `commit-msg` applies the same rules to commits that bypass the guard. Merge, revert, fixup and squash messages pass.
-- **R8** Config layers: defaults, user, repo, flags. An unknown key is an error naming its file.
-- **R9** `setup` is idempotent and keeps other settings and hooks. It never edits a hook it did not write, one that was edited since, or one outside the repo: it installs the agent hook, prints the line to add, and exits 1 until that line is there.
-- **R12** `--retry` replays the last attempt with its options. A newer attempt replaces it, and it refuses once `HEAD` has moved.
+- **R8** Config layers: defaults, user, repo, flags. An unknown key is an error naming its file. Once the repo has a commit, only the committed `cz.toml` counts, also when there is none. If the committed one cannot be read, a valid copy in the working tree counts, so the mistake can be corrected. A `cz.toml` with a mistake cannot be committed through `cz-rs` or its hooks.
+- **R9** `setup` is idempotent and keeps other settings and hooks. It replaces what an earlier version installed. `--undo` restores a settings file byte for byte when nothing else changed it. It never edits a hook it did not write, one that was edited since, or one outside the repo: it installs the agent hook, prints the line to add, and exits 1 until that line is there.
+- **R12** `--retry` replays the last attempt with its options. A newer attempt replaces it, and it refuses once `HEAD` has moved or its folder is gone.
 - **R10** (stage 2) Lint runs configured commands on staged files only, never installs a linter, and never stages unrelated edits. Commands from a repo's config stay off until the user trusts them, and any change to them needs trust again.
-- **R11** (stage 2) An agent cannot weaken its own rules: changed repo config takes effect for agents only after the user approves it.
+- **R11** (stage 2) An agent cannot weaken its own rules: changed repo config takes effect only once committed, and an agent needs approval for that commit. `cz-rs check` says when a change is waiting.
 
 - **R13** Claude Code, Codex, opencode and pi are supported from the first release. `setup` installs for the agents it finds, or for those named with `--agent`. All four use the same rules through `cz-rs agent-hook`.
 

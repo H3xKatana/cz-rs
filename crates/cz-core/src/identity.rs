@@ -2,7 +2,8 @@
 
 use crate::{message::is_agent_email, Config, Repo};
 
-/// Coding agents that have signed commits as themselves. "claude" alone is a person's name.
+/// Coding agents that have signed commits as themselves. "claude" and "devin" alone are names of
+/// people.
 const AGENTS: &[&str] = &[
     "claude code",
     "codex",
@@ -14,22 +15,47 @@ const AGENTS: &[&str] = &[
     "aider",
     "gemini",
     "gemini cli",
-    "devin",
+    "devin ai",
     "pi",
 ];
 
 /// Returns why the author is wrong and how to fix it.
-pub fn problem(repo: &Repo, config: &Config) -> Result<Option<String>, String> {
-    // Resolves the environment, `--author` and every config file, exactly as the commit will.
-    let ident = repo.output(&["var", "GIT_AUTHOR_IDENT"])?;
+pub fn problem(
+    repo: &Repo,
+    config: &Config,
+    git_args: &[String],
+) -> Result<Option<String>, String> {
+    let mut args = git_args.iter();
+    let chosen = args.find_map(|a| match a.strip_prefix("--author") {
+        Some("") => Some(None),
+        Some(value) => value.strip_prefix('=').map(Some),
+        None => None,
+    });
+    let chosen = chosen.and_then(|value| value.or_else(|| args.next().map(String::as_str)));
+    // Without `--author`, git resolves the environment and every config file. In a hook that
+    // includes the option.
+    let ident = match chosen {
+        Some(author) => author.to_string(),
+        // Git explains a missing name in ten lines.
+        None => repo.output(&["var", "GIT_AUTHOR_IDENT"]).map_err(|_| {
+            "git does not know who you are. Run: git config user.name \"<name>\" && git config user.email \"<email>\""
+        })?,
+    };
     let (name, rest) = ident.split_once(" <").unwrap_or((&ident, ""));
     let email = rest.split('>').next().unwrap_or_default();
     let expected = remote(repo).and_then(|(owner, project)| {
-        let people = &config.identity;
-        let exact = people.get(&format!("{owner}/{project}"));
-        exact.or_else(|| people.get(&owner))
+        // Hosts such as GitHub ignore the case of both.
+        let person = |name: &str| {
+            let mut people = config.identity.iter();
+            let found = people.find(|(key, _)| key.eq_ignore_ascii_case(name));
+            found.map(|(_, person)| person)
+        };
+        person(&format!("{owner}/{project}")).or_else(|| person(&owner))
     });
-    let expected = expected.or_else(|| config.identity.get("*"));
+    let expected = expected
+        .or_else(|| config.identity.get("*"))
+        // A picked commit keeps the author who wrote it.
+        .filter(|_| !repo.has_ref("CHERRY_PICK_HEAD"));
     if let Some(person) = expected {
         if person.name == name && person.email.eq_ignore_ascii_case(email) {
             return Ok(None);

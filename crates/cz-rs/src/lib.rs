@@ -166,7 +166,7 @@ struct CommitArgs {
     #[arg(long, exclusive = true)]
     retry: bool,
     /// Print the message without committing
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["all", "amend", "git_args"])]
     dry_run: bool,
     /// Stage every tracked change first
     #[arg(short, long)]
@@ -413,11 +413,14 @@ fn diagnose(repo: &Repo) -> i32 {
 
 fn check(repo: &Repo) -> Result<i32, Error> {
     let config = config::load(repo)?;
+    if config::is_changed(repo) {
+        println!("cz.toml has changes, they are ignored until it is committed");
+    }
     let missing = scan::missing_ignores(repo)?;
     if !missing.is_empty() {
         println!("add to .gitignore:\n{}", missing.join("\n"));
     }
-    warn(&commit::check(repo, &config, false)?);
+    warn(&commit::check(repo, &config, &[])?);
     println!("ok nothing blocks a commit");
     Ok(0)
 }

@@ -17,6 +17,8 @@ pub enum Stop {
     Deny(String),
     /// Allowed once a person agrees. Says what the command does.
     Ask(&'static str),
+    /// Makes a commit, which needs a person only under some rules.
+    Commit,
 }
 
 impl From<&str> for Stop {
@@ -44,34 +46,16 @@ pub fn review(command: &str) -> Option<Stop> {
     inspect_at(command, 0)
 }
 
-/// Whether the command line commits through `cz`.
-pub fn commits(command: &str) -> bool {
-    let mut parser = Parser {
-        chars: command.chars().peekable(),
-        done: Vec::new(),
-        depth: 0,
-        quoted: 0,
-    };
-    let _ = parser.list(None);
-    parser
-        .done
-        .iter()
-        .filter_map(|c| unwrap(&c.words))
-        .any(|words| {
-            let ours = matches!(program(&words[0]), "cz" | "cz-rs");
-            ours && words.iter().any(|w| w == "commit")
-        })
-}
-
 fn strictest(stops: impl Iterator<Item = Stop>) -> Option<Stop> {
-    let mut asked = None;
+    let mut found = None;
     for stop in stops {
-        match stop {
-            Stop::Deny(_) => return Some(stop),
-            Stop::Ask(_) => asked = asked.or(Some(stop)),
+        match (&stop, &found) {
+            (Stop::Deny(_), _) => return Some(stop),
+            (Stop::Ask(_), None | Some(Stop::Commit)) | (Stop::Commit, None) => found = Some(stop),
+            _ => {}
         }
     }
-    asked
+    found
 }
 
 fn inspect_at(command: &str, depth: usize) -> Option<Stop> {
@@ -85,7 +69,12 @@ fn inspect_at(command: &str, depth: usize) -> Option<Stop> {
     if !readable {
         return Some("This command is nested too deeply to check. Split it up.".into());
     }
-    let stop = strictest(parser.done.iter().filter_map(|c| inspect_one(c, depth)))?;
+    let mut before: Option<&Simple> = None;
+    let stop = strictest(parser.done.iter().filter_map(|command| {
+        // `cat <<EOF | bash` runs the text that `cat` was given.
+        let piped = before.replace(command).filter(|c| c.piped);
+        inspect_one(command, piped.and_then(|c| c.heredoc.as_deref()), depth)
+    }))?;
     let Stop::Deny(reason) = stop else {
         return Some(stop);
     };
@@ -103,6 +92,8 @@ struct Simple {
     heredoc: Option<String>,
     /// False for a command inside `$(...)`.
     top: bool,
+    /// The next command reads what this one prints.
+    piped: bool,
 }
 
 /// Finds the simple commands in shell text. It understands quoting, substitution, comments,
@@ -190,6 +181,11 @@ impl Parser<'_> {
                 '\n' | ';' | '&' | '|' | '(' | ')' => {
                     words.extend(word.take());
                     self.finish(&mut words, &mut heredocs);
+                    if c == '|' && self.chars.next_if_eq(&'|').is_none() {
+                        if let Some(last) = self.done.last_mut() {
+                            last.piped = true;
+                        }
+                    }
                     if c == '(' {
                         self.list(Some(')'))?;
                     }
@@ -218,6 +214,7 @@ impl Parser<'_> {
             words,
             heredoc: None,
             top: self.quoted == 0,
+            piped: false,
         });
     }
 
@@ -225,7 +222,12 @@ impl Parser<'_> {
         while let Some(c) = self.chars.next() {
             match c {
                 '"' => break,
-                '\\' => word.extend(self.chars.next()),
+                '\\' => match self.chars.next() {
+                    Some('\n') | None => {}
+                    Some(c @ ('$' | '`' | '"' | '\\')) => word.push(c),
+                    // Kept before anything else, as in a Windows path.
+                    Some(c) => word.extend(['\\', c]),
+                },
                 '$' if self.chars.peek() == Some(&'(') => self.substitution()?,
                 '`' => self.nested('`')?,
                 c => word.push(c),
@@ -360,10 +362,10 @@ fn unwrap(mut words: &[String]) -> Option<&[String]> {
     }
 }
 
-fn inspect_one(command: &Simple, depth: usize) -> Option<Stop> {
+fn inspect_one(command: &Simple, piped: Option<&str>, depth: usize) -> Option<Stop> {
     let words = unwrap(&command.words)?;
     if program(&words[0]) != "find" {
-        return inspect_program(words, command.heredoc.as_deref(), depth);
+        return inspect_program(words, command.heredoc.as_deref().or(piped), depth);
     }
     // `find` runs what follows each `-exec`. Splitting once keeps very long commands cheap.
     let runs = |a: &String| matches!(a.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir");
@@ -383,15 +385,32 @@ fn inspect_program(words: &[String], heredoc: Option<&str>, depth: usize) -> Opt
         "git" => inspect_git(args, false, depth),
         "cz" | "cz-rs" => inspect_git(args, true, depth),
         "gh" => inspect_gh(args),
-        "npm" | "pnpm" | "yarn" | "bun" | "cargo" | "poetry" | "uv"
-            if args.iter().find(|a| !a.starts_with(['-', '+']))? == "publish" =>
-        {
+        "npm" | "pnpm" | "yarn" | "bun" | "cargo" | "poetry" | "uv" if publishes(args) => {
             Some(Stop::Ask("publishes a package"))
         }
         "twine" if args.first()? == "upload" => Some(Stop::Ask("publishes a package")),
         "docker" | "podman" if args.first()? == "push" => Some(Stop::Ask("publishes an image")),
         _ => None,
     }
+}
+
+/// Whether a package manager was asked to publish for real.
+fn publishes(args: &[String]) -> bool {
+    let harmless = ["--dry-run", "--help", "-h", "-n"];
+    if args.iter().any(|a| harmless.contains(&a.as_str())) {
+        return false;
+    }
+    let valued = ["--prefix", "--filter", "-F", "-C", "--dir", "--cwd"];
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if valued.contains(&arg.as_str()) {
+            rest.next();
+        } else if arg != "npm" && !arg.starts_with(['-', '+']) {
+            // `yarn npm publish` is how newer versions of yarn spell it.
+            return arg == "publish";
+        }
+    }
+    false
 }
 
 /// Finds `gh` commands that change something other people see.
@@ -406,7 +425,7 @@ fn inspect_gh(args: &[String]) -> Option<Stop> {
         }
     }
     let has = |long: &str| args.iter().any(|a| a == long);
-    if has("--help") {
+    if has("--help") || has("-h") || has("--dry-run") {
         return None;
     }
     let what = match (*words.first()?, words.get(1).copied().unwrap_or_default()) {
@@ -419,6 +438,7 @@ fn inspect_gh(args: &[String]) -> Option<Stop> {
         ("pr" | "issue", "comment" | "edit" | "review" | "reopen" | "ready") => {
             "posts publicly under your name"
         }
+        ("pr", "revert" | "update-branch") => "changes a pull request",
         ("release", "create" | "new" | "edit" | "delete" | "upload" | "delete-asset") => {
             "changes a public release"
         }
@@ -437,11 +457,8 @@ fn inspect_gh(args: &[String]) -> Option<Stop> {
                     _ => a.strip_prefix("--method=").or_else(|| a.strip_prefix("-X")),
                 });
             let sends = ["-f", "-F", "--field", "--raw-field", "--input"];
-            let sends = args.iter().any(|a| {
-                sends
-                    .iter()
-                    .any(|s| a == s || a.starts_with(&format!("{s}=")))
-            });
+            // The value can be attached: `-ftitle=x`, `--field=title=x`.
+            let sends = args.iter().any(|a| sends.iter().any(|s| a.starts_with(s)));
             let query =
                 words.get(1) == Some(&"graphql") && !args.iter().any(|a| a.contains("mutation"));
             let reads = match method {
@@ -459,7 +476,7 @@ fn inspect_gh(args: &[String]) -> Option<Stop> {
 }
 
 /// Whether a short option is set, alone or in a cluster such as `-an`.
-fn has_short(sub: &str, args: &[String], flag: char) -> bool {
+pub(crate) fn has_short(sub: &str, args: &[String], flag: char) -> bool {
     // Options whose value is the rest of the cluster or the next word, then those whose
     // value can only be the rest of the cluster.
     let (valued, attached) = match sub {
@@ -551,20 +568,27 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
     };
     let has = |long: &str| rest.iter().any(|a| a == long);
     let short = |flag| has_short(sub, rest, flag);
+    let harmless = |args: &[String]| {
+        let modes = ["--help", "-h", "--dry-run"];
+        args.iter().any(|a| modes.contains(&a.as_str()))
+    };
     let has_hooks = matches!(sub, "commit" | "push" | "merge" | "rebase" | "am" | "pull");
     let skips_hooks =
         (has_hooks && has("--no-verify")) || (matches!(sub, "commit" | "am") && short('n'));
     match sub {
-        "commit" if checked => skips_hooks.then(|| KEEP_HOOKS.into()),
+        "commit" if checked && skips_hooks => Some(KEEP_HOOKS.into()),
+        "commit" if checked => (!harmless(&args[i + 1..])).then_some(Stop::Commit),
         "approve" if ours => Some("Only the user can approve. Ask them to run it.".into()),
         "commit" => {
             // Finishing a merge or amending content writes no new message.
             let long = |a: &String| a.starts_with("--message") || a.starts_with("--file");
             let writes = rest.iter().any(long) || short('m') || short('F');
             let keeps_message = has("--no-edit") && !writes && !skips_hooks;
-            let harmless = has("--help") || has("-h") || has("--dry-run");
-            (!keeps_message && !harmless)
-                .then(|| format!("Commit through cz-rs. Run: {RECIPE}").into())
+            match keeps_message {
+                _ if harmless(rest) => None,
+                true => Some(Stop::Commit),
+                false => Some(format!("Commit through cz-rs. Run: {RECIPE}").into()),
+            }
         }
         _ if skips_hooks => Some(KEEP_HOOKS.into()),
         "push"
@@ -886,5 +910,58 @@ mod tests {
     fn finds_every_exec_and_shell_options_with_values() {
         assert!(inspect("find . -exec echo {} \\; -exec git reset --hard \\;").is_some());
         assert!(inspect("bash -O extglob -c 'git reset --hard'").is_some());
+    }
+
+    #[test]
+    fn follows_a_heredoc_through_a_pipe() {
+        for c in [
+            "cat <<EOF | bash\ngit reset --hard\nEOF",
+            "cat <<'EOF' | sudo bash -s\ngit reset --hard\nEOF",
+            "cat <<EOF |\ngit reset --hard\nEOF\nsh",
+        ] {
+            assert!(inspect(c).is_some(), "{c}");
+        }
+        for c in [
+            "cat <<EOF | grep x\ngit reset --hard\nEOF",
+            "cat <<EOF || bash\ngit reset --hard\nEOF",
+            "cat <<EOF; bash\ngit reset --hard\nEOF",
+            "cat <<EOF | bash x.sh\ngit reset --hard\nEOF",
+        ] {
+            assert_eq!(inspect(c), None, "{c}");
+        }
+    }
+
+    #[test]
+    fn backslashes_in_double_quotes_follow_the_shell() {
+        for c in [
+            "bash -c \"git \\\nreset --hard\"",
+            "\"C:\\Program Files\\Git\\bin\\git.exe\" reset --hard",
+        ] {
+            assert!(inspect(c).is_some(), "{c}");
+        }
+        assert_eq!(inspect("echo \"\\\"; git reset --hard\""), None);
+    }
+
+    #[test]
+    fn a1_harmless_modes_need_nobody_and_other_spellings_do() {
+        for c in [
+            "npm publish --dry-run",
+            "cargo publish -n",
+            "cargo publish --help",
+            "gh pr create -h",
+            "gh pr create --dry-run",
+            "cargo test publish",
+        ] {
+            assert_eq!(review(c), None, "{c}");
+        }
+        for c in [
+            "npm --prefix web publish",
+            "pnpm --filter web publish",
+            "yarn npm publish",
+            "gh api repos/a/b/issues -ftitle=x",
+            "gh pr update-branch 3",
+        ] {
+            assert!(matches!(review(c), Some(Stop::Ask(_))), "{c}");
+        }
     }
 }

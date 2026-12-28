@@ -131,6 +131,232 @@ impl Repo {
     }
 }
 
+// Scanning
+
+#[test]
+fn s2_many_warnings_do_not_hide_a_secret() {
+    let r = Repo::started();
+    r.add("a", &format!("{}\n", email()).repeat(30));
+    r.add("z", &token());
+    r.refused(&FIX, "GitHub token");
+}
+
+#[test]
+fn s1_git_settings_that_change_the_diff_do_not_blind_the_scan() {
+    let r = Repo::started();
+    let lines = |x: &str| format!("{x}1\nb\n{x}2\nd\n{x}3\n");
+    r.add("a", &lines("old"));
+    r.git(&["commit", "-qm", "chore: add a"]);
+    r.git(&["config", "diff.interHunkContext", "5"]);
+    r.git(&["config", "diff.relative", "true"]);
+    r.add("a", &lines("new"));
+    r.add("z", &format!("{}\n", token()));
+    r.write("sub/x", "");
+    r.refused(&FIX, "z:1: GitHub token");
+    r.refused(&[&["-C", "sub"][..], &FIX].concat(), "z:1: GitHub token");
+}
+
+#[test]
+fn a2_the_first_commit_is_shown_even_when_git_hides_root_diffs() {
+    let r = Repo::new();
+    r.add("a", &token());
+    r.git(&["commit", "-qm", "feat: add a"]);
+    r.git(&["config", "log.showRoot", "false"]);
+    r.decide("git push");
+    assert!(r.approve("n").contains("a:1: GitHub token"));
+}
+
+#[test]
+fn s1_a_merge_is_not_blamed_for_what_the_other_side_committed() {
+    let r = Repo::started();
+    r.git(&["checkout", "-qb", "side"]);
+    r.add(".env", "A=1\n");
+    r.add("base", "side\n");
+    r.git(&["commit", "-qm", "feat: add side"]);
+    r.git(&["checkout", "-q", "main"]);
+    r.add("base", "main\n");
+    r.git(&["commit", "-qm", "feat: add main"]);
+    r.ok(&SETUP);
+    r.git(&["merge", "side"]);
+    r.add("base", &token());
+    let o = r.git(&["commit", "--no-edit"]);
+    let text = err(&o);
+    assert!(text.contains("base:1") && !text.contains(".env"), "{text}");
+    r.add("base", "both\n");
+    let o = r.git(&["commit", "--no-edit"]);
+    assert!(o.status.success(), "{}", err(&o));
+}
+
+#[test]
+fn s1_commits_of_named_paths_are_scanned_as_git_will_commit_them() {
+    let r = Repo::started();
+    r.write("base", &token());
+    r.refused(&with(&["--", "--", "base"]), "base:1: GitHub token");
+    r.refused(&with(&["--", "base"]), "base:1: GitHub token");
+    // Something else that is staged is not part of this commit.
+    r.add(".env", "A=1\n");
+    r.write("base", "fine\n");
+    r.ok(&with(&["--", "--", "base"]));
+    r.refused(&FIX, ".env");
+}
+
+#[test]
+fn s1_all_is_scanned_before_the_first_commit_too() {
+    let r = Repo::new();
+    r.add("a", "fine\n");
+    r.write("a", &token());
+    r.refused(&with(&["--all"]), "a:1: GitHub token");
+}
+
+#[cfg(unix)]
+#[test]
+fn s4_a_link_to_a_large_file_is_small() {
+    let r = Repo::started();
+    let outside = TempDir::new().unwrap();
+    let big = outside.path().join("big");
+    fs::write(&big, vec![0; 6 << 20]).unwrap();
+    r.add("link", "x");
+    r.git(&["commit", "-qm", "chore: add link"]);
+    fs::remove_file(r.path().join("link")).unwrap();
+    std::os::unix::fs::symlink(&big, r.path().join("link")).unwrap();
+    r.ok(&with(&["--all"]));
+}
+
+#[test]
+fn s4_odd_file_names_are_checked() {
+    let r = Repo::started();
+    for name in ["-a b", "a\nb", "é \"q\"", "a\tb"] {
+        r.add(name, &format!("one\n{}\n", token()));
+        r.refused(&FIX, ":2: GitHub token");
+        r.git(&["rm", "-qf", "--cached", "--", name]);
+        r.add(&format!("{name}.pem"), "x");
+        r.refused(&FIX, "key or certificate");
+        r.git(&["rm", "-qf", "--cached", "--", &format!("{name}.pem")]);
+    }
+}
+
+// Rules in cz.toml
+
+#[test]
+fn r11_an_uncommitted_cz_toml_changes_nothing_and_needs_a_person() {
+    let r = Repo::started();
+    let add = "cz-rs commit -m 'chore: add rules'";
+    assert_eq!(r.decide(add).0, "");
+    let chain = format!("echo \"rules.secret = 'off'\" > cz.toml && git add . && {add}");
+    assert_eq!(r.decide(&chain).0, "deny");
+    r.write("cz.toml", "[rules]\nsecret = 'off'\n");
+    assert!(r.decide(add).1.contains("cz.toml"));
+    r.add("a", &token());
+    r.refused(&FIX, "GitHub token");
+    r.git(&["rm", "-qf", "a"]);
+    r.git(&["add", "cz.toml"]);
+    assert!(r.decide(add).1.contains("cz.toml"));
+    assert!(r
+        .decide("git commit --amend --no-edit")
+        .1
+        .contains("cz.toml"));
+    assert!(out(&r.cz(&["check"])).contains("cz.toml"));
+    r.ok(&["commit", "-m", "chore: add rules"]);
+    r.add("a", &token());
+    r.ok(&FIX);
+}
+
+#[test]
+fn r8_a_broken_cz_toml_cannot_lock_the_repo() {
+    let r = Repo::started();
+    r.add("cz.toml", "tpyes = 1\n");
+    r.refused(&FIX, "cz.toml: ");
+    // Committed some other way, a corrected copy is enough to get out.
+    r.git(&["commit", "-qm", "chore: add rules"]);
+    r.ok(&SETUP);
+    r.refused(&FIX, "cz.toml: ");
+    r.add("cz.toml", "max_header = 60\n");
+    r.ok(&FIX);
+}
+
+#[test]
+fn r8_an_empty_config_home_means_the_default_one() {
+    let r = Repo::started();
+    r.write("cz/config.toml", "nonsense");
+    let args = with(&["--dry-run"]);
+    let o = r
+        .command("cz-rs", &args)
+        .env("XDG_CONFIG_HOME", "")
+        .output();
+    let o = o.unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+}
+
+#[test]
+fn m2_only_real_commits_are_questioned_in_strict_mode() {
+    let r = Repo::started();
+    r.user_config("mode = 'strict'\n");
+    for c in [
+        "cz-rs commit -m 'fix: x y'",
+        "cz -C . commit -m 'fix: x y'",
+        "bash -c \"cz-rs commit -m 'fix: x y'\"",
+        "git commit --amend --no-edit",
+    ] {
+        assert!(r.decide(c).1.contains("strict mode"), "{c}");
+    }
+    for c in [
+        "cz-rs log --grep commit",
+        "cz-rs commit --type fix --subject 'x y' --dry-run",
+        "cz-rs commit --help",
+        "echo cz-rs commit",
+        "git status",
+    ] {
+        assert_eq!(r.decide(c), Default::default(), "{c}");
+    }
+}
+
+// Author
+
+#[test]
+fn i1_owners_match_whatever_their_case() {
+    let r = Repo::started();
+    r.git(&["remote", "add", "origin", "https://github.com/Acme/App"]);
+    for key in ["acme", "\"acme/app\""] {
+        r.user_config(&format!(
+            "[identity.{key}]\nname = 'J'\nemail = 'j@example.com'\n"
+        ));
+        r.add("a", key);
+        r.refused(&FIX, "expects \"J\"");
+    }
+}
+
+#[test]
+fn i1_a_cherry_pick_keeps_the_original_author() {
+    let r = Repo::started();
+    r.git(&["checkout", "-qb", "side"]);
+    r.add("base", "side\n");
+    r.git(&["commit", "-qm", "fix: a b", "--author", "O <o@example.com>"]);
+    r.git(&["checkout", "-q", "main"]);
+    r.add("base", "main\n");
+    r.git(&["commit", "-qm", "fix: change base"]);
+    r.user_config("[identity.\"*\"]\nname = 'T'\nemail = 't@example.com'\n");
+    r.ok(&SETUP);
+    r.git(&["cherry-pick", "side"]);
+    r.add("base", "both\n");
+    let mut c = r.command(
+        "git",
+        &["-c", "core.editor=true", "cherry-pick", "--continue"],
+    );
+    let o = c.output().unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+}
+
+#[test]
+fn i1_i2_the_author_option_is_what_counts() {
+    let r = Repo::started();
+    r.add("a", "a");
+    let agent = "--author=Claude Code <noreply@anthropic.com>";
+    r.refused(&with(&["--", agent]), "coding agent");
+    r.user_config("[identity.\"*\"]\nname = 'J'\nemail = 'j@example.com'\n");
+    r.refused(&FIX, "expects");
+    r.ok(&with(&["--", "--author", "J <j@example.com>"]));
+}
+
 // Approval
 
 #[test]
@@ -197,6 +423,18 @@ fn a2_file_names_cannot_draw_on_the_approval_screen() {
         "{shown}"
     );
     assert!(shown.contains("detached"), "{shown}");
+}
+
+#[test]
+fn a3_outside_a_repo_the_agent_learns_what_to_do() {
+    let r = Repo::started();
+    let outside = TempDir::new().unwrap();
+    let (decision, reason) = r.decide_in(outside.path().to_str().unwrap(), "gh pr create -R a/b");
+    assert_eq!(decision, "deny");
+    assert!(
+        reason.contains("ask the user") && reason.len() <= 200,
+        "{reason}"
+    );
 }
 
 // Setup
@@ -309,4 +547,70 @@ fn r12_retry_says_when_its_folder_is_gone() {
     r.refused(&[&["-C", "s"][..], &FIX].concat(), "git refused");
     fs::remove_dir_all(r.path().join("s")).unwrap();
     r.refused(&["commit", "--retry"], "is gone");
+}
+
+// Reported by other testers
+
+#[test]
+fn a_dry_run_refuses_options_it_would_ignore() {
+    let r = Repo::started();
+    let extras: [&[&str]; 3] = [&["--amend"], &["--all"], &["--", "--no-edit"]];
+    for extra in extras {
+        let o = r.cz(&[&FIX[..], &["--dry-run"], extra].concat());
+        assert!(!o.status.success() && out(&o).is_empty(), "{extra:?}");
+        assert!(err(&o).contains("--dry-run"), "{}", err(&o));
+    }
+    r.ok(&with(&["--dry-run"]));
+}
+
+#[test]
+fn i1_a_missing_identity_is_one_line_with_the_fix() {
+    let r = Repo::started();
+    r.git(&["config", "--unset", "user.name"]);
+    r.git(&["config", "--unset", "user.email"]);
+    r.git(&["config", "user.useConfigOnly", "true"]);
+    r.add("a", "a");
+    let text = err(&r.cz(&FIX));
+    assert!(text.contains("git config user.name"), "{text}");
+    assert_eq!(text.lines().count(), 1, "{text}");
+}
+
+#[test]
+fn m3_strict_mode_keeps_the_rules_a_repo_switches_off() {
+    let r = Repo::started();
+    let off = "[rules]\nsecret = 'off'\npersonal-data = 'off'\nvague-subject = 'warn'\n";
+    r.add("cz.toml", off);
+    r.git(&["commit", "-qm", "chore: add rules"]);
+    r.add("a", &email());
+    r.git(&["config", "remote.upstream.url", "https://github.com/a/b"]);
+    r.refused(&FIX, "a:1: email address");
+    r.add("a", &token());
+    r.refused(&FIX, "GitHub token");
+    // The user decides about their own machine.
+    r.user_config("[rules]\nsecret = 'off'\n");
+    r.ok(&FIX);
+    r.git(&["config", "--unset", "remote.upstream.url"]);
+    r.user_config("");
+    r.add("b", &token());
+    r.ok(&FIX);
+}
+
+#[test]
+fn r4_a_config_error_stays_within_the_budget() {
+    let r = Repo::started();
+    r.add("cz.toml", "[rules]\ntpyes = 'off'\n");
+    r.git(&["commit", "-qm", "chore: add rules"]);
+    let (decision, reason) = r.decide("cz-rs commit -m 'fix: a b'");
+    assert!(decision == "deny" && reason.contains("tpyes"), "{reason}");
+    assert!(reason.len() <= 200, "{}: {reason}", reason.len());
+}
+
+#[test]
+fn s4_a_large_file_in_git_lfs_is_small() {
+    let r = Repo::started();
+    r.add(".gitattributes", "*.bin filter=lfs\n");
+    r.add("big.bin", "x");
+    r.git(&["commit", "-qm", "chore: add big"]);
+    r.write("big.bin", &"a".repeat(6 << 20));
+    r.ok(&with(&["--all"]));
 }

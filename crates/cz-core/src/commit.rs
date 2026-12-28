@@ -30,19 +30,26 @@ pub fn forget_attempt(repo: &Repo) -> Result<(), Error> {
 
 /// Fails early when `git commit` with these options would have nothing to record.
 pub fn ensure_ready(repo: &Repo, git_args: &[String]) -> Result<(), Error> {
-    let staged = ["diff", "--cached", "--quiet", "--ignore-submodules=none"];
+    let staged = [
+        "diff",
+        "--cached",
+        "--quiet",
+        "--no-relative",
+        "--ignore-submodules=none",
+    ];
     if git_args.is_empty() && !repo.has_ref("MERGE_HEAD") && repo.output(&staged).is_ok() {
         return Err(Error::NothingStaged);
     }
     Ok(())
 }
 
-/// Checks the author and the content of the next commit. Returns the warnings.
-pub fn check(repo: &Repo, config: &Config, all: bool) -> Result<Vec<Finding>, Error> {
-    let mut found = scan::changes(repo, config, all)?;
+/// Checks the author and the content of what `git commit` with these options records. Returns
+/// the warnings.
+pub fn check(repo: &Repo, config: &Config, git_args: &[String]) -> Result<Vec<Finding>, Error> {
+    let mut found = scan::changes(repo, config, git_args)?;
     let level = config.rules.wrong_author;
     if level != Level::Off {
-        let author = identity::problem(repo, config)?;
+        let author = identity::problem(repo, config, git_args)?;
         let level = config.effective(level);
         found.extend(author.map(|text| Finding { level, text }));
     }
@@ -77,8 +84,7 @@ pub fn commit(
 ) -> Result<Committed, Error> {
     ensure_ready(repo, &git_args)?;
     let (message, mut warnings) = prepare(config, message)?;
-    let all = git_args.iter().any(|a| a == "--all" || a == "-a");
-    warnings.extend(check(repo, config, all)?);
+    warnings.extend(check(repo, config, &git_args)?);
     let amend = git_args.iter().any(|a| a == "--amend");
     let prefix = repo.output(&["rev-parse", "--show-prefix"])?;
     let attempt = Attempt {
