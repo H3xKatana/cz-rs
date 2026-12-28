@@ -33,7 +33,7 @@ A stage is an order of work, not a version. "Built" means that the code and its 
 | scan | Secrets, personal data and files that do not belong in a commit | commit-core | 2, built |
 | approval | A person approves push, merge, close, releases, and public text. Force-push stays refused | guard, scan | 2, built |
 | identity | The right commit author for each owner or repo | commit-core | 2, built |
-| github | PRs, issues, quality checks, `ship`, `watch`, safe network retries | approval | 2 |
+| github | PRs, issues, quality checks, `ship`, `watch`, safe network retries. See [SPEC-github.md](SPEC-github.md) | approval | 2, built |
 | lint | Run the repo's linters on staged files, as a warning first | commit-core | 2 |
 | workspace | `start`, `sync`, `finish`, worktrees, cleanup, `undo` | commit-core | 3 |
 | routing | Split a messy tree when asked. The default is few commits | commit-core | 4 |
