@@ -28,4 +28,4 @@ The guard parses text that an agent controls. During development, one long input
 
 ## Sources
 
-- `AGENTS.md`, `dev/lib.sh`, `dev/run.sh`
+- `AGENTS.md`, `dev/sandbox/docker.sh`, `dev/run.sh`

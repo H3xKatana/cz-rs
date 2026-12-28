@@ -3,14 +3,15 @@
 # Build first with `dev/cargo.sh build`. POWERSHELL_IMAGE replaces the
 # default image for the PowerShell part.
 set -euo pipefail
-source "$(dirname "$0")/lib.sh"
+source "$(dirname "$0")/sandbox/docker.sh"
+use_image cz-rs-dev "$root/dev/sandbox"
 site=$(mktemp -d)
 server="cz-rs-install-$$"
 trap 'docker rm -f "$server" >/dev/null 2>&1 || true; rm -rf "$site"' EXIT
 
 # Archives as release.yml makes them, from the debug build. A Linux program inside the Windows
 # zip runs in the Linux PowerShell container, which is enough to test the script.
-(in_docker 1g 120 --network none -v "$site:/site" -- sh -ec '
+(in_docker 1g 120 -i --network none -v "$site:/site" -- sh -es <<'SITE'
   cd "$CARGO_TARGET_DIR/debug"
   good=/site/latest/download
   mkdir -p "$good" /site/download
@@ -26,7 +27,9 @@ PY
   for v in v0.1.0 v0.1.1 v0.1.2; do cp -r "$good" "/site/download/$v"; done
   # v0.1.1 has damaged archives, v0.1.2 does not list them.
   for f in /site/download/v0.1.1/cz-rs-*; do printf x >> "$f"; done
-  echo "0000 other" > /site/download/v0.1.2/SHA256SUMS')
+  echo "0000 other" > /site/download/v0.1.2/SHA256SUMS
+SITE
+)
 
 # The other containers join its network, which has no way out.
 docker run -d --rm --name "$server" --network none --memory 256m --cap-drop ALL \

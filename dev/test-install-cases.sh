@@ -23,7 +23,13 @@ die() { echo "FAIL $1"; cat /tmp/out; exit 1; }
 passes() { name=$1; shift; "$@" >/tmp/out 2>&1 || die "$name"; }
 refuses() { name=$1; shift; if "$@" >/tmp/out 2>&1; then die "$name"; fi; }
 says() { grep -qF -- "$1" /tmp/out || die "$name: does not say $1"; }
-as() { printf '#!/bin/sh\n[ "$1" = -s ] && echo "%s" || echo "%s"\n' "$1" "$2" > /tmp/fake/uname; chmod +x /tmp/fake/uname; }
+as() {
+  cat > /tmp/fake/uname <<FAKE
+#!/bin/sh
+[ "\$1" = -s ] && echo "$1" || echo "$2"
+FAKE
+  chmod +x /tmp/fake/uname
+}
 install() { sh /w/install.sh "$@"; }
 piped() { sh -s -- "$@" < /w/install.sh; }
 
