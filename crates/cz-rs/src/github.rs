@@ -180,7 +180,7 @@ fn duration(text: &str) -> Result<Duration, String> {
 
 /// A person is only asked here when no agent started us: an agent can also hold a terminal, and
 /// must not answer for the user.
-fn person_is_here() -> bool {
+pub fn person_is_here() -> bool {
     const AGENTS: &[&str] = &[
         "CLAUDECODE",
         "CODEX_CI",

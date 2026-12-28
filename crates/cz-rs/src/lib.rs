@@ -2,6 +2,7 @@
 
 mod github;
 mod prompt;
+mod upgrade;
 
 use clap::{Args, Parser, Subcommand};
 use cz_core::setup::Agent;
@@ -78,6 +79,8 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<QueueCmd>,
     },
+    /// Install the newest release of cz-rs itself
+    Upgrade(upgrade::UpgradeArgs),
     #[command(hide = true)]
     AgentHook,
     #[command(hide = true)]
@@ -220,7 +223,22 @@ fn start() -> Result<i32, Error> {
         }
     }
     let name = OsString::from("cz-rs");
-    match Cli::parse_from(iter::once(name).chain(args)).command {
+    let command = Cli::parse_from(iter::once(name).chain(args)).command;
+    let tells_news = !matches!(
+        command,
+        Some(
+            Cmd::AgentHook | Cmd::PreCommit | Cmd::CommitMsg { .. } | Cmd::Git(_) | Cmd::Upgrade(_)
+        )
+    );
+    let code = perform(repo.clone(), command)?;
+    if tells_news {
+        upgrade::after_command(&repo);
+    }
+    Ok(code)
+}
+
+fn perform(repo: Repo, command: Option<Cmd>) -> Result<i32, Error> {
+    match command {
         None => commit(&repo, CommitArgs::default()),
         Some(Cmd::Commit(args)) => commit(&repo, args),
         Some(Cmd::Setup { agents, undo }) => setup(&repo, agents, undo),
@@ -247,6 +265,7 @@ fn start() -> Result<i32, Error> {
             warn(&hooks::commit_msg(&repo, &config::load(&repo)?, &file)?);
             Ok(0)
         }
+        Some(Cmd::Upgrade(args)) => upgrade::run(&repo, &args),
         Some(Cmd::Git(args)) => Ok(repo.passthrough(&args)?),
     }
 }

@@ -38,6 +38,7 @@ pub mod scan;
 pub mod setup;
 pub mod stack;
 mod template;
+pub mod upgrade;
 pub mod watch;
 
 pub use config::{Config, Level, Mode};

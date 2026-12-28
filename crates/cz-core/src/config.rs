@@ -24,6 +24,8 @@ pub struct Config {
     pub max_header: usize,
     pub strip_ai_trailers: bool,
     pub mode: Mode,
+    /// Read it from `own`: a repo must not decide which program runs.
+    pub upgrade: Upgrade,
     pub scan: Scan,
     pub pr: Pr,
     /// What runs on a server that is not known by its name.
@@ -117,6 +119,16 @@ pub enum Mode {
     Strict,
 }
 
+/// What to do about a newer release of cz-rs.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Upgrade {
+    Notice,
+    /// Install it after a command.
+    Auto,
+    Off,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scan {
@@ -155,6 +167,7 @@ scopes = []
 max_header = 72
 strip_ai_trailers = true
 mode = "normal"
+upgrade = "notice"
 identity = {}
 hosts = {}
 
@@ -219,12 +232,8 @@ pub fn from_layers(layers: &[(String, String)]) -> Result<Config, String> {
     Config::deserialize(table).map_err(|e| e.message().to_string())
 }
 
-/// Defaults, then the user's file, then the repo's `cz.toml`.
-///
-/// A new or edited `cz.toml` applies once it is committed. Committing it needs approval, so an
-/// agent cannot loosen the rules it works under. Only before the first commit, or when the
-/// committed file cannot be read, does the one in the working tree count.
-pub fn load(repo: &Repo) -> Result<Config, String> {
+/// The user's file, if there is one.
+fn own_layers() -> Result<Vec<(String, String)>, String> {
     let dir = |name| {
         let dir = env::var_os(name).filter(|d| !d.is_empty());
         dir.map(PathBuf::from)
@@ -237,6 +246,21 @@ pub fn load(repo: &Repo) -> Result<Config, String> {
     if let Some(path) = user {
         layers.extend(read(&path)?.map(|text| (path.display().to_string(), text)));
     }
+    Ok(layers)
+}
+
+/// Defaults, then the user's file. For what no repo decides.
+pub fn own() -> Result<Config, String> {
+    from_layers(&own_layers()?)
+}
+
+/// Defaults, then the user's file, then the repo's `cz.toml`.
+///
+/// A new or edited `cz.toml` applies once it is committed. Committing it needs approval, so an
+/// agent cannot loosen the rules it works under. Only before the first commit, or when the
+/// committed file cannot be read, does the one in the working tree count.
+pub fn load(repo: &Repo) -> Result<Config, String> {
+    let mut layers = own_layers()?;
     let own = from_layers(&layers)?;
     let valid = |text: &String| from_layers(&[("cz.toml".into(), text.clone())]).is_ok();
     let mut rules = repo.output(&["show", "HEAD:cz.toml"]).ok();

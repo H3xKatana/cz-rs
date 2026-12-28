@@ -13,6 +13,7 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     io::{Read, Write},
+    path::Path,
     process::{Command, Stdio},
     sync::mpsc,
     thread,
@@ -97,6 +98,30 @@ fn call(repo: &Repo, args: &[&str], input: &str, limit: Duration) -> Result<Stri
     } else {
         format!("gh: {why}")
     })
+}
+
+/// Fails when GitHub did not see `workflow` build this file from `git_ref`. Without a login, or
+/// with a `gh` from before attestations, nothing can be said and that is no failure.
+pub(crate) fn attested(
+    file: &Path,
+    project: &str,
+    workflow: &str,
+    git_ref: &str,
+) -> Result<(), String> {
+    let here = Repo::at(".");
+    let run = |args: &[&str]| call(&here, args, "", LIMIT);
+    let verify = ["attestation", "verify"];
+    if Github.missing("github.com").is_some() || run(&[&verify[..], &["--help"]].concat()).is_err()
+    {
+        return Ok(());
+    }
+    let file = file.display().to_string();
+    let from = ["--repo", project, "--signer-workflow", workflow];
+    let rest = ["--source-ref", git_ref, "--hostname", "github.com", &file];
+    let checks = [&verify[..], &from, &rest].concat();
+    // The reason comes after a list of what was tried.
+    let why = |e: String| e.lines().last().unwrap_or_default().to_string();
+    run(&checks).map(drop).map_err(why)
 }
 
 fn collect(mut from: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {

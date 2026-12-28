@@ -19,11 +19,12 @@ Tables merge key by key, so a file that sets one rule keeps the others. `[types]
 
 **The committed `cz.toml` applies, not your edit.** Once `HEAD` contains `cz.toml`, changes to it take effect after you commit them. An agent needs approval for a commit while `cz.toml` differs from `HEAD`. If `HEAD` has no `cz.toml`, a new file applies at once.
 
-Three settings do not follow the order above:
+These settings do not follow the order above:
 
 - `mode`: strict wins. A repo can turn it on, and cannot turn off yours.
 - `rules.approval`: only your own file can turn it off. It stays on in strict mode, and when the repo's file asks for it.
 - `rules.subagent-publish`: a repo can make it stricter than your own file, never looser.
+- `upgrade`: only your own file counts. A repo cannot decide which program runs on your machine.
 
 ## Defaults
 
@@ -34,6 +35,7 @@ scopes = []
 max_header = 72
 strip_ai_trailers = true
 mode = "normal"
+upgrade = "notice"
 identity = {}
 hosts = {}
 
@@ -78,6 +80,7 @@ subagent-publish = "block"
 | `max_header` | whole number | Longest first line, in characters, type and scope included |
 | `strip_ai_trailers` | `true` or `false` | Remove AI co-author and "Generated with" lines. Human co-authors stay |
 | `mode` | `"normal"` or `"strict"` | See [Strict mode](#strict-mode) |
+| `upgrade` | `"notice"`, `"auto"` or `"off"` | See [Upgrades](#upgrades) |
 | `identity` | table | See [Identity](#identity) |
 | `hosts` | table | See [Hosts](#hosts) |
 | `scan.allow_paths` | list of strings | Paths that the scanner skips. See [Allowed paths](#allowed-paths) |
@@ -123,6 +126,20 @@ Says what runs on your own git server. The key is the server name in the remote 
 ```
 
 `github.com` and `*.ghe.com` are known. For any other server `cz-rs` tries `gh`, which also knows SSH aliases and GitHub Enterprise servers you are logged in to, so you rarely need an entry. When `gh` cannot use the server, `pr`, `issue`, `watch` and `ship` stop with an error that names it. Everything else works with any server.
+
+### Upgrades
+
+What `cz-rs` does about a newer release of itself. Only `~/.config/cz/config.toml` sets it.
+
+| Value | Meaning |
+|---|---|
+| `"notice"` | One line on stderr after a command, at most once a day |
+| `"auto"` | Install the release after a command, and say so in one line |
+| `"off"` | Do not look for releases |
+
+`"auto"` stays within your major version, and before 1.0 within your minor version. For a larger step you get the notice, and `cz-rs upgrade` installs it. It does nothing while a merge or rebase is open, and does not install a release again that you rolled back.
+
+The lookup runs at most once a day in the background, so its answer appears after a later command. It asks GitHub for the public releases page and sends nothing about you or the repo. It runs only for a person at a terminal: never for agents, hooks, pipes or CI. The variable `DO_NOT_TRACK=1` turns it off too.
 
 ### Allowed paths
 

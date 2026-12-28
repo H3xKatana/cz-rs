@@ -8,6 +8,7 @@
 | [`cz-rs check`](#cz-rs-check) | Run the content and author checks without a commit |
 | [`cz-rs setup`](#cz-rs-setup) | Install or remove the hooks in this repo |
 | [`cz-rs approve`](#cz-rs-approve) | Allow what an agent asked to do |
+| [`cz-rs upgrade`](#cz-rs-upgrade) | Install the newest release of `cz-rs` itself |
 | `cz-rs <anything else>` | Runs `git <anything else>` |
 | [Hook commands](#hook-commands) | Called by git and by agents, not by people |
 
@@ -118,6 +119,31 @@ Requests that an agent makes at the same commit within ten minutes wait together
 | No terminal | `error: approval needs a person at a terminal`, exit 1 |
 
 Claude Code, and pi with a user interface, ask in their own dialog. You do not need this command there.
+
+## `cz-rs upgrade`
+
+Installs the newest release from GitHub in place of the running `cz-rs` and `cz`. It prints both versions and the link to the notes first.
+
+| Option | Meaning |
+|---|---|
+| `--check` | Only say whether a newer release exists |
+| `--version` | Install this release, for example `0.2.0`. It can be older, or a prerelease. Without this option you never get either |
+| `--rollback` | Go back to the program from before the last upgrade. A second time goes forward again |
+
+```console
+$ cz-rs upgrade
+cz-rs 0.1.0 -> 0.2.0 in ~/.local/bin. Notes: https://github.com/H3xKatana/cz-rs/releases/tag/v0.2.0
+ok cz-rs 0.2.0 installed in ~/.local/bin. Go back with: cz-rs upgrade --rollback
+next: run cz-rs doctor in each repo you set up, it finds hooks older than this cz-rs
+```
+
+- It needs `curl` and `tar`. A proxy comes from `HTTPS_PROXY`, and `~/.curlrc` is ignored.
+- The archive must match `SHA256SUMS`. If `gh` is installed and logged in, it must also confirm that the release workflow built the archive. The new program must start before it replaces the old one. If any of this fails, nothing changes and the exit code is 1.
+- The program from before stays in `.cz-rs-upgrade/old`, beside the installed one. If a new version does not start, run that one: `~/.local/bin/.cz-rs-upgrade/old/cz-rs upgrade --rollback`.
+- If `cargo install` or a package manager installed `cz-rs`, or you cannot write to its folder, it changes nothing and prints what to run instead. It never uses `sudo`.
+- When an agent runs it, or a script without a terminal, a person must agree with [`cz-rs approve`](#cz-rs-approve). Until then the exit code is 5.
+
+`cz-rs` also tells you about a new release after other commands, and can install it by itself. See [Upgrades](configuration.md#upgrades).
 
 ## Hook commands
 
