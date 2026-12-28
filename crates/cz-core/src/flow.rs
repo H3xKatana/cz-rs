@@ -2,6 +2,7 @@
 
 use crate::{
     git::at,
+    host::line,
     scan, setup,
     stack::{self, Stacks},
     trees,
@@ -18,9 +19,11 @@ use std::{
 const TRUNKS: [&str; 3] = ["main", "master", "develop"];
 /// What follows these is a version, or was chosen by a tool.
 const FREE_PREFIXES: [&str; 4] = ["release", "hotfix", "dependabot", "renovate"];
+const SHOWN_IGNORED: usize = 20;
 /// How far back `finish` looks for the commit that merged a branch.
 const MAX_MERGES: &str = "--max-count=200";
-/// Folders a build creates again. `scan` already knows dependency folders and caches.
+/// Folders a build creates again, when git ignores all of them. `scan` knows dependency folders
+/// and caches.
 const BUILD_FOLDERS: [&str; 4] = ["target", "dist", "build", "coverage"];
 
 /// The branch that work starts from and returns to.
@@ -139,6 +142,18 @@ pub(crate) fn retry_locked(
             done => return done,
         }
     }
+}
+
+/// Whether an ignored file or folder comes back with the next build or install.
+fn is_rebuildable(file: &str) -> bool {
+    let mut folders = file.trim_end_matches('/').split('/');
+    let is_file = !file.ends_with('/');
+    // Something else can be ignored inside a `build` folder that git tracks.
+    let built = folders.any(|f| f == "target" || (!is_file && BUILD_FOLDERS.contains(&f)));
+    let kept = [".log", ".orig", ".swp"]
+        .iter()
+        .any(|end| file.ends_with(end));
+    built || (!kept && scan::junk_file(file).is_some())
 }
 
 pub(crate) fn current_branch(repo: &Repo) -> Result<String, String> {
@@ -444,21 +459,22 @@ pub(crate) fn unsafe_to_remove(
         let list = ["--no-optional-locks", "status", "--porcelain", "-z"];
         let list = [&list[..], &["--ignored=matching"]].concat();
         let list = repo.output(&list)?;
-        let is_junk = |file: &str| {
-            let mut folders = file.split('/').rev().skip(1);
-            scan::junk_file(file).is_some() || folders.any(|f| BUILD_FOLDERS.contains(&f))
-        };
         let entries = list.split('\0').filter_map(|e| e.strip_prefix("!! "));
-        let entries = entries.filter(|f| !is_junk(f));
+        let entries = entries.filter(|f| !is_rebuildable(f));
         let main = main_worktree(&repo)?;
         let entries = entries.filter(|f| !trees::is_brought(&main, path, config, f));
-        ignored.extend(entries.map(String::from));
+        ignored.extend(entries.map(|f| line(f, 200)));
     }
-    if let Some(first) = ignored.first() {
+    if !ignored.is_empty() {
+        let more = match ignored.len().saturating_sub(SHOWN_IGNORED) {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        ignored.truncate(SHOWN_IGNORED);
         return Err(format!(
-            "{} has ignored files git cannot restore ({first}{}). Save them, or pass --discard-ignored",
+            "{} has ignored files that git cannot restore: {}{more}. Save them, or pass --discard-ignored",
             path.display(),
-            if ignored.len() > 1 { ", ..." } else { "" }
+            ignored.join(", ")
         ));
     }
     // `git status` does not show edits to files marked skip-worktree or assume-unchanged.
@@ -602,12 +618,17 @@ fn add_worktree(
     place_worktree(repo, branch, &chosen).or_else(|e| {
         // A failing checkout hook leaves the folder. The branch is ours, so it is too.
         let made = find_worktree(repo, branch)?.map(|w| w.path);
-        if let Some(path) = made.as_ref().and_then(|p| p.to_str()) {
-            repo.output(&["worktree", "remove", "--force", "--", path])?;
+        if let Some(path) = &made {
+            remove_worktree(repo, path).map_err(|why| {
+                format!(
+                    "{e}\n{branch} and {} stay, look at them first: {why}",
+                    path.display()
+                )
+            })?;
         } else if path.is_none() {
             let _ = fs::remove_dir(&chosen);
         }
-        repo.output(&["branch", "--quiet", "-D", branch])?;
+        delete_branch(repo, branch, at)?;
         Err(e)
     })
 }
@@ -1029,5 +1050,90 @@ pub(crate) fn delete_branch(main: &Repo, branch: &str, tip: &str) -> Result<(), 
     if commit_of(main, &format!("refs/heads/{branch}"))? != tip {
         return Err("it changed in the meantime. Look again".into());
     }
-    retry_locked(|| main.output(&["branch", "--quiet", "-D", branch])).map(|_| ())
+    if let Some(tree) = find_worktree(main, branch)? {
+        return Err(format!("it is open in {}", tree.path.display()));
+    }
+    let name = format!("refs/heads/{branch}");
+    if is_rebased(main, &name)? {
+        return Err("a rebase of it is in progress".into());
+    }
+    // `git branch -D` would also delete a commit that arrived since the check above.
+    let delete = ["update-ref", "--no-deref", "-d", &name, tip];
+    retry_locked(|| main.output(&delete))?;
+    let settings = main.output(&["config", "--local", "--name-only", "--list"])?;
+    let section = format!("branch.{branch}");
+    if settings
+        .lines()
+        .any(|key| key.starts_with(&format!("{section}.")))
+    {
+        stack::configure(main, &["--remove-section", &section])?;
+    }
+    Ok(())
+}
+
+/// Whether a worktree is rebasing this branch. Its `HEAD` is detached meanwhile.
+fn is_rebased(repo: &Repo, name: &str) -> Result<bool, String> {
+    let common = setup::common_dir(repo)?;
+    let linked = fs::read_dir(common.join("worktrees")).into_iter().flatten();
+    let mut all = linked.flatten().map(|d| d.path()).chain([common]);
+    Ok(all.any(|dir| {
+        ["rebase-merge", "rebase-apply"].iter().any(|kind| {
+            let head = fs::read_to_string(dir.join(kind).join("head-name"));
+            head.is_ok_and(|head| head.trim() == name)
+        })
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f13_a_branch_goes_only_at_the_commit_that_was_shown() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let repo = Repo::at(dir.path());
+        let git = |args: &[&str]| repo.output(args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        let shown = repo.head();
+        git(&["commit", "-q", "--allow-empty", "-m", "two"]);
+        git(&["branch", "x"]);
+        git(&["config", "branch.x.cz-stack", "a main"]);
+        assert!(delete_branch(&repo, "x", &shown).is_err());
+        assert!(
+            delete_branch(&repo, "main", &repo.head()).is_err(),
+            "in use"
+        );
+        assert!(repo.has_ref("refs/heads/x"));
+        delete_branch(&repo, "x", &repo.head()).unwrap();
+        assert!(!repo.has_ref("refs/heads/x"));
+        assert!(repo.output(&["config", "branch.x.cz-stack"]).is_err());
+    }
+
+    #[test]
+    fn f12_only_what_a_build_makes_is_rebuildable() {
+        for name in [
+            "target/",
+            "a/node_modules/",
+            "target/x.json",
+            "dist/",
+            "x/__pycache__/",
+            "a.pyc",
+        ] {
+            assert!(is_rebuildable(name), "{name}");
+        }
+        for name in [
+            ".env",
+            "build/.env",
+            "app.db",
+            "data/",
+            "debug.log",
+            "a.orig",
+            "dist",
+        ] {
+            assert!(!is_rebuildable(name), "{name}");
+        }
+    }
 }

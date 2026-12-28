@@ -275,9 +275,9 @@ Removes merged branches with their worktrees. Without a name it takes the curren
 
 | Option | Meaning |
 |---|---|
-| `--all` | Every merged branch. Worktrees used within the last hour stay, and on Linux those with a running process in them. Name such a branch to remove it anyway |
+| `--all` | Every merged branch. Worktrees made or used within the last day stay, and on Linux those with a running process in them. Name such a branch to remove it anyway |
 | `--dry-run`, `-n` | Only show what would be removed |
-| `--discard-ignored` | Also remove worktrees with ignored files that git cannot restore. Dependency folders, build folders, caches and logs never hold a worktree back |
+| `--discard-ignored` | Also remove worktrees with ignored files that git cannot restore. Without it they are listed by name and the worktree stays. Dependency and build folders and caches do not count |
 | `--offline` | Do not fetch. Use the last known state of the remote |
 
 Kept, with the reason: worktrees that are locked or have uncommitted files, and branches that others are stacked on. A named branch that is kept makes the exit code 1. Each removal prints the commands that restore it, and `cz-rs undo` does the same.

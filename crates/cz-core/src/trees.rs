@@ -18,8 +18,6 @@ use std::{
 /// Git locks a worktree with this reason while it is still writing the files.
 const BEING_MADE: &str = "initializing";
 const DAY: u64 = 24 * 60 * 60;
-/// `finish --all` leaves a worktree alone for this long after the last commit or switch in it.
-const RECENT: u64 = 60 * 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -84,7 +82,7 @@ pub(crate) fn in_use(path: &Path) -> Option<String> {
         return Some(format!("process {id} is running there"));
     }
     let idle = now().saturating_sub(last_activity(path, &[])?);
-    (idle < RECENT).then(|| format!("used {}", ago(idle)))
+    (idle < DAY).then(|| format!("used {}", ago(idle)))
 }
 
 /// A process whose working folder is inside. The system shows only processes of the same user.
@@ -243,7 +241,7 @@ pub fn open(repo: &Repo, config: &Config, branch: &str) -> Result<Opened, Error>
             }
             let place = tree.path.display();
             if being_made && unfinished == 0 {
-                return Err(Error::Other(format!("{place} was not finished. If nothing is creating it, remove it: git worktree remove -f -f '{place}'")));
+                return Err(Error::Other(format!("{place} was not finished. If nothing is creating it, finish it: git worktree unlock '{place}' && git -C '{place}' restore --source=HEAD --staged --worktree :/")));
             }
             if being_made {
                 unfinished -= 1;
@@ -461,7 +459,10 @@ fn clean_one(
         None => {}
     }
     let Some(branch) = &tree.branch else {
-        return Err("no branch, so its commits may exist nowhere else".into());
+        return Err(format!(
+            "no branch, so its commits may exist nowhere else. Name them: git branch <name> {}",
+            flow::short(&tree.head)
+        ));
     };
     if !tree.path.exists() {
         // The branch stays, whatever is in it.

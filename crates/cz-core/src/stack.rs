@@ -106,7 +106,7 @@ fn default_trunk(repo: &Repo) -> String {
 }
 
 /// Another program may hold git's config lock for a moment.
-fn configure(repo: &Repo, args: &[&str]) -> Result<(), String> {
+pub(crate) fn configure(repo: &Repo, args: &[&str]) -> Result<(), String> {
     let mut tries = 0;
     loop {
         match repo.output(&[&["config", "--local"], args].concat()) {

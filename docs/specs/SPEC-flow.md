@@ -28,7 +28,7 @@ These names hide git aliases of the same name. `git <alias>` still runs them.
 - **F3** Many calls at once in one repository all succeed when the names differ. With the same name exactly one succeeds.
 - **F4** Without `--worktree` a dirty tree is refused, so nobody's work moves to another branch by accident. `--carry` takes the changes along.
 - **F5** The branch has no upstream, so a plain `git push` cannot reach the base.
-- **F6** A failed start leaves no branch and no folder behind.
+- **F6** A failed start leaves no branch and no folder behind, unless a checkout hook wrote files there.
 - **F6a** A new worktree keeps the guard. Agent hooks that the main checkout has, or the folder `start` runs in, and that the new worktree lacks because they are not committed, are installed there as `cz setup` does, and the output says so. For Codex and pi one line says how to approve the hook in the new folder. An uncommitted hook of ours alone does not count as a change: it blocks neither `sync` nor `finish`.
 
 ## Sync
@@ -38,16 +38,16 @@ These names hide git aliases of the same name. `git <alias>` still runs them.
 
 ## Finish
 - **F10** A branch is merged only when that is proven: its last commit is in the base, or the base at some commit already contained every change of the branch. The second covers squash and rebase merges. A branch without commits of its own is kept: an agent may just have started it.
-- **F10a** `--all` keeps a merged worktree that someone may still work in: a commit or switch there within the last hour, or a running process whose working folder is inside, where the system shows it (Linux, processes of the same user). It says which. Naming the branch removes it.
+- **F10a** `--all` keeps a merged worktree that someone may still work in: a commit or switch there within the last day, or made within it, or a running process whose working folder is inside, where the system shows it (Linux, processes of the same user). It says which. Naming the branch removes it.
 - **F11** Kept with the reason: a dirty worktree, a locked worktree, commits that are not in the base, the base itself, and edits hidden with `skip-worktree` or `assume-unchanged`.
-- **F12** Ignored files are lost with a worktree, so they keep it, except dependency and build folders, caches and logs. `--discard-ignored` removes them too.
-- **F13** Each removal prints the commit and the commands that restore it. Nothing on a remote is deleted.
+- **F12** Ignored files are lost with a worktree, so they keep it, and their names are listed, never their content. Dependency and build folders and caches do not count. A log does. `--discard-ignored` removes them too.
+- **F13** Each removal prints the commit and the commands that restore it. Nothing on a remote is deleted. A branch is deleted only while it is at the commit that was checked. `--force` is never given to `git worktree remove`.
 - **F14** A named branch that is kept makes the command exit 1.
 
 ## Trees
 - **F27** The overview changes nothing and takes no lock, so it never disturbs a running agent. It compares with the base as last fetched. `--json` has the same facts as an array.
 - **F28** `trees open` prints only the path on stdout, so an agent can use it directly. An existing worktree is reused, one that another agent is creating is waited for, a branch that is only on the remote is fetched, and a folder deleted by hand is made again. Two calls at once get the same folder.
-- **F29** `trees clean` removes a linked worktree and its branch when the branch is merged (F10) or never had a commit, and nothing happened there for a day (`--idle <days>`): an agent may still stand in a worktree that was merged a moment ago. When only the folder is missing, git's record of it goes and the branch stays. F11 to F13 apply. The worktree it runs in, locked ones, those being created, and those without a branch are kept, and so is one with a running process in it (F10a).
+- **F29** `trees clean` removes a linked worktree and its branch when the branch is merged (F10) or never had a commit, and nothing happened there for a day (`--idle <days>`): an agent may still stand in a worktree that was merged a moment ago. When only the folder is missing, git's record of it goes and the branch stays. F11 to F13 apply. The worktree it runs in, locked ones, those being created, and those without a branch are kept, the last with the command that names their commits, and so is one with a running process in it (F10a).
 - **F30** `[trees] copy` and `link` name ignored files a new worktree needs, such as `.env` or `node_modules`. Only files inside the repository that git ignores in both places are taken, nothing is overwritten, and their content is never printed. An unchanged copy does not keep a worktree from being removed, a changed one does.
 
 ## Undo

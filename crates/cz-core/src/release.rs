@@ -436,10 +436,11 @@ pub fn branch(repo: &Repo, config: &Config, plan: &Plan, person: Person) -> Resu
         return Err(Error::Other(why));
     }
     let name = format!("release/{}", plan.tag);
+    let start = repo.head();
     repo.output(&["switch", "--quiet", "--no-track", "-c", &name])?;
     if let Err(e) = make_commit(repo, config, plan, person) {
         repo.output(&["switch", "--quiet", &plan.base.branch])?;
-        repo.output(&["branch", "--quiet", "-D", &name])?;
+        flow::delete_branch(repo, &name, &start)?;
         return Err(e);
     }
     Ok(name)

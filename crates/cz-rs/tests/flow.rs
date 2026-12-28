@@ -298,6 +298,17 @@ fn f6_a_failing_or_killed_start_can_be_cleaned_up() {
     w.run(&w.app(), "chmod", &["+x", hook.to_str().unwrap()]);
     assert!(w.no(&["start", "feat/a", "-w"]).contains("broken"));
     assert!(w.branches() == "main" && !w.tree("feat-a").exists());
+    // Nothing is forced: what the hook wrote stays, and so does the branch.
+    write(
+        &hook,
+        "#!/bin/sh\necho x > notes; echo broken >&2; exit 1\n",
+    );
+    let text = w.no(&["start", "feat/c", "-w"]);
+    assert!(
+        text.contains("feat/c and ") && text.contains("stay, look"),
+        "{text}"
+    );
+    assert!(w.tree("feat-c").join("notes").exists());
 
     if !cfg!(target_os = "linux") {
         return; // The next part needs /proc.
@@ -311,6 +322,16 @@ fn f6_a_failing_or_killed_start_can_be_cleaned_up() {
     fs::remove_file(&hook).unwrap();
     let text = w.no(&["start", "feat/a", "-w"]);
     assert!(text.contains(w.tree("feat-a").to_str().unwrap()), "{text}");
+    // What `trees open` advises for a folder that git had not finished.
+    let dir = w.tree("feat-a");
+    w.run(
+        &w.app(),
+        "git",
+        &["worktree", "unlock", dir.to_str().unwrap()],
+    );
+    let all = ["restore", "--source=HEAD", "--staged", "--worktree", ":/"];
+    w.git_in(&dir, &all);
+    assert_eq!(w.git_in(&dir, &["status", "--porcelain"]), "");
     w.ok(&["start", "feat/b", "-w"]);
     assert!(w
         .no(&["finish", "feat/a"])
@@ -490,7 +511,12 @@ fn f11_f12_f14_finish_keeps_what_cannot_be_restored() {
     w.ok(&["start", "feat/a", "-w"]);
     let dir = w.tree("feat-a");
     w.save(&dir, "a", "a\n", "feat: add a");
-    w.save(&dir, ".gitignore", ".env\nnode_modules/\n", "chore: ignore");
+    w.save(
+        &dir,
+        ".gitignore",
+        ".env\nnode_modules/\n*.db\n*.log\n",
+        "chore: ignore",
+    );
     w.squash("feat/a");
     let finish = ["finish", "feat/a"];
     write(dir.join("notes"), "x");
@@ -506,10 +532,12 @@ fn f11_f12_f14_finish_keeps_what_cannot_be_restored() {
     assert!(w.no(&finish).contains("is locked"));
     w.git(&["worktree", "unlock", dir.to_str().unwrap()]);
     write(dir.join("node_modules/x/index.js"), "x");
-    write(dir.join(".env"), "x");
+    write(dir.join(".env"), "s3cret");
+    write(dir.join("app.db"), "s3cret");
+    write(dir.join("debug.log"), "s3cret");
     let text = w.no(&finish);
     assert!(
-        text.contains("(.env)") && text.contains("--discard-ignored"),
+        text.contains("restore: .env, app.db, debug.log. Save") && !text.contains("s3cret"),
         "{text}"
     );
     assert!(dir.join("node_modules/x/index.js").exists());
@@ -1513,6 +1541,11 @@ fn f29_clean_removes_only_what_nobody_misses() {
         .contains("kept feat/merged: merged in origin/main"));
     w.age(&w.tree("feat-merged"));
     w.git(&["worktree", "add", "-q", "--detach", "../loose"]);
+    // A plain `git worktree remove` would leave this commit without any name.
+    let loose = w.0.path().join("loose");
+    w.save(&loose, "l", "x", "feat: work without a branch");
+    w.age(&loose);
+    let lone = w.git_in(&loose, &["rev-parse", "HEAD"]);
     let before = w.git(&["worktree", "list"]) + &w.branches();
 
     let text = w.ok(&["trees", "clean"]);
@@ -1524,7 +1557,10 @@ fn f29_clean_removes_only_what_nobody_misses() {
         "kept feat/open: 1 commits are not merged",
         "kept feat/new: never used, but made just now",
         "kept feat/locked: locked",
-        "no branch, so its commits",
+        &format!(
+            "no branch, so its commits may exist nowhere else. Name them: git branch <name> {}",
+            &lone[..9]
+        ),
         "ok 3 can go. Remove them: cz-rs trees clean --apply",
     ] {
         assert!(text.contains(part), "{part}: {text}");
@@ -1546,6 +1582,7 @@ fn f29_clean_removes_only_what_nobody_misses() {
         "feat/dirty feat/gone feat/locked feat/new feat/open main"
     );
     assert!(!w.tree("feat-merged").exists() && w.tree("feat-dirty").join("draft").exists());
+    assert_eq!(w.git_in(&loose, &["rev-parse", "HEAD"]), lone);
     w.ok_in(&w.tree("feat-new"), &["undo"]);
     assert_eq!(
         w.git_in(&w.tree("feat-merged"), &["rev-parse", "HEAD"]),
@@ -1604,7 +1641,7 @@ fn f30_ignored_files_come_along_only_when_named() {
     w.save(&dir, "a", "a\n", "feat: add a");
     w.squash("feat/a");
     write(dir.join(".env"), "KEY=changed\n");
-    assert!(w.no(&["finish", "feat/a"]).contains("(.env)"));
+    assert!(w.no(&["finish", "feat/a"]).contains("restore: .env. Save"));
     write(dir.join(".env"), "KEY=hidden-value\n");
     w.ok(&["finish", "feat/a"]);
     assert!(!dir.exists() && app.join("node_modules/x/index.js").exists());
