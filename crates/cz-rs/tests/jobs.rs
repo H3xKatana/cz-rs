@@ -1,0 +1,695 @@
+//! Jobs in real repositories, through real git hooks. Test names start with the requirement in
+//! docs/specs/SPEC-hooks.md.
+#![cfg(unix)]
+mod common;
+
+use std::{
+    ffi::OsStr,
+    fs,
+    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+    time::{Duration, Instant},
+};
+use tempfile::TempDir;
+
+struct World(TempDir);
+
+fn out(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+fn all(o: &Output) -> String {
+    let err = String::from_utf8_lossy(&o.stderr);
+    format!("{}\n{}", out(o), err.trim())
+}
+fn wait_for(what: &str, ready: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !ready() {
+        assert!(Instant::now() < end, "waited too long for: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+impl World {
+    /// A repo with the hooks installed and one commit that holds this `cz.toml`.
+    fn new(config: &str) -> Self {
+        let w = World(TempDir::new().unwrap());
+        fs::create_dir_all(w.app()).unwrap();
+        fs::create_dir_all(w.temp()).unwrap();
+        w.git(&["init", "-q", "-b", "main"]);
+        w.git(&["config", "user.name", "T"]);
+        w.git(&["config", "user.email", "t@example.com"]);
+        w.write("cz.toml", config);
+        w.write(".gitignore", "node_modules/\n");
+        w.git(&["add", "."]);
+        w.git(&["commit", "-qm", "chore: start"]);
+        w.ok(&["setup", "--agent", "claude"]);
+        w.write(".git/info/exclude", ".claude\n");
+        w
+    }
+    /// The same, with its jobs accepted.
+    fn accepted(config: &str) -> Self {
+        let w = Self::new(config);
+        assert!(w.accept("y").contains("ok accepted"));
+        w
+    }
+    fn app(&self) -> PathBuf {
+        self.0.path().join("my app")
+    }
+    fn temp(&self) -> PathBuf {
+        self.0.path().join("tmp")
+    }
+    fn command(&self, program: &str, args: &[&str]) -> Command {
+        let bin = Path::new(env!("CARGO_BIN_EXE_cz-rs")).parent().unwrap();
+        let path = std::env::var("PATH").unwrap();
+        let mut c = Command::new(program);
+        c.args(args)
+            .current_dir(self.app())
+            .env("PATH", format!("{}:{path}", bin.display()))
+            .env("HOME", self.0.path().join("home"))
+            .env("TMPDIR", self.temp())
+            .env_remove("XDG_CONFIG_HOME")
+            .stdin(Stdio::null());
+        c
+    }
+    fn run(&self, program: &str, args: &[&str]) -> Output {
+        self.command(program, args).output().unwrap()
+    }
+    fn cz(&self, args: &[&str]) -> Output {
+        self.run(env!("CARGO_BIN_EXE_cz-rs"), args)
+    }
+    fn ok(&self, args: &[&str]) -> String {
+        let o = self.cz(args);
+        assert!(o.status.success(), "{args:?}: {}", all(&o));
+        all(&o)
+    }
+    fn no(&self, args: &[&str]) -> String {
+        let o = self.cz(args);
+        assert_eq!(o.status.code(), Some(1), "{args:?}: {}", all(&o));
+        all(&o)
+    }
+    fn git(&self, args: &[&str]) -> String {
+        let o = self.run("git", args);
+        assert!(o.status.success(), "git {args:?}: {}", all(&o));
+        out(&o)
+    }
+    fn accept(&self, key: &str) -> String {
+        let command = |program: &str, args: &[&str]| self.command(program, args);
+        common::answer(command, &["approve"], "Allow these jobs", key)
+    }
+    fn write(&self, name: &str, text: &str) {
+        let path = self.app().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    fn stage(&self, name: &str, text: &str) {
+        self.write(name, text);
+        self.git(&["add", "--", name]);
+    }
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.app().join(name)).unwrap()
+    }
+    fn exists(&self, name: &str) -> bool {
+        self.app().join(name).exists()
+    }
+    /// Copies that a run left behind.
+    fn copies(&self) -> usize {
+        fs::read_dir(self.temp()).unwrap().count()
+    }
+    /// What the guard answers when an agent runs a good `git commit`. Empty lets it run.
+    fn guard(&self) -> String {
+        let event = r#"{"tool_input":{"command":"git commit -m 'fix: change the text'"}}"#;
+        fs::write(self.temp().join("event"), event).unwrap();
+        let line = "cz-rs agent-hook < \"$TMPDIR/event\"";
+        out(&self.run("sh", &["-c", line]))
+    }
+    fn commit(&self) -> Output {
+        self.cz(&["commit", "--type", "fix", "--subject", "change the text"])
+    }
+}
+
+const NO_BAD: &str = "[jobs.no-bad]\nrun = \"! grep -n BAD {files}\"\nfiles = ['*.txt']\n";
+const FIX: &str =
+    "[jobs.fmt]\nrun = \"sed -i 's/ugly/nice/' {files}\"\nfiles = ['*.txt']\nfix = true\n";
+
+#[test]
+fn j1_a_failed_job_stops_the_commit_and_only_its_output_is_shown() {
+    let w = World::accepted(&format!(
+        "{NO_BAD}[jobs.fine]\nrun = 'echo noise'\n[jobs.py]\nrun = 'x {{files}}'\nfiles = ['*.py']\n"
+    ));
+    w.stage("a.txt", "BAD\n");
+    let text = all(&w.commit());
+    assert!(
+        text.contains("failed no-bad") && text.contains("1:BAD"),
+        "{text}"
+    );
+    assert!(
+        text.contains("ok fine") && !text.contains("noise"),
+        "{text}"
+    );
+    assert!(text.contains("skipped py: no matching files"), "{text}");
+    w.stage("a.txt", "good\n");
+    let o = w.cz(&["commit", "--retry"]);
+    assert!(o.status.success(), "{}", all(&o));
+    assert_eq!(all(&o).trim().lines().count(), 1, "{}", all(&o));
+}
+
+#[test]
+fn j2_jobs_that_only_look_run_side_by_side() {
+    // Each waits for the other, so one after the other would run into the time limit.
+    let meet = |own: &str, other: &str| {
+        format!("run = 'touch \"$TMPDIR/{own}\"; until test -e \"$TMPDIR/{other}\"; do sleep 0.02; done'\ntimeout = 20\n")
+    };
+    let w = World::accepted(&format!(
+        "[jobs.a]\n{}[jobs.b]\n{}",
+        meet("a", "b"),
+        meet("b", "a")
+    ));
+    w.stage("a.txt", "x\n");
+    let text = w.ok(&["run"]);
+    assert!(text.contains("ok a ") && text.contains("ok b "), "{text}");
+}
+
+#[test]
+fn j3_a_job_sees_the_staged_version_and_the_edited_file_stays() {
+    let w = World::accepted(NO_BAD);
+    w.stage("a.txt", "BAD\n");
+    w.write("a.txt", "good\n");
+    let text = all(&w.commit());
+    assert!(text.contains("1:BAD"), "{text}");
+    w.stage("a.txt", "good\n");
+    w.write("a.txt", "BAD for later\n");
+    let o = w.commit();
+    assert!(o.status.success(), "{}", all(&o));
+    assert_eq!(w.read("a.txt"), "BAD for later\n");
+    assert_eq!(w.git(&["show", "HEAD:a.txt"]), "good");
+    assert_eq!(w.copies(), 0);
+}
+
+#[test]
+fn j3_a_job_for_the_whole_project_sees_no_unstaged_file_but_the_installed_packages() {
+    let run = "cat other.txt; test ! -e new.txt; test -e node_modules/dep; test ! -L a.txt";
+    let w = World::accepted(&format!("[jobs.test]\nrun = '{run}'\n"));
+    w.write("node_modules/dep", "x");
+    w.stage("a.txt", "x\n");
+    w.stage("other.txt", "x\n");
+    w.write("new.txt", "forgotten");
+    w.ok(&["run"]);
+    // A forgotten `git add` fails here and not in CI.
+    fs::remove_file(w.app().join("new.txt")).unwrap();
+    w.git(&["rm", "-q", "--cached", "other.txt"]);
+    assert!(w.no(&["run"]).contains("other.txt"));
+    assert!(w.exists("other.txt") && w.exists("node_modules/dep"));
+    assert_eq!(w.copies(), 0);
+}
+
+#[test]
+fn j3_git_commands_in_a_copy_cannot_reach_the_users_index_or_branch() {
+    let run = "test \"$(git rev-parse --show-toplevel)\" = \"$PWD\"; test -z \"$(git status --short a.txt | grep -v ^A)\"; git add -A; git -c core.hooksPath=/dev/null commit -qm inside; echo x > a.txt; git add a.txt; git log -1 --format=%s | grep inside";
+    let w = World::accepted(&format!("[jobs.git]\nrun = '''{run}'''\n"));
+    w.stage("a.txt", "staged\n");
+    w.write("a.txt", "edited\n");
+    let before = (w.git(&["write-tree"]), w.git(&["rev-parse", "main"]));
+    w.cz(&["run"]);
+    let text = all(&w.cz(&["run"]));
+    assert!(text.contains("ok git"), "{text}");
+    assert_eq!(
+        before,
+        (w.git(&["write-tree"]), w.git(&["rev-parse", "main"]))
+    );
+    assert_eq!(w.read("a.txt"), "edited\n");
+}
+
+#[test]
+fn j4_killed_at_any_moment_the_users_files_are_as_before() {
+    let run = "echo $$ > \"$TMPDIR/pid\"; echo broken > a.txt; sleep 60; echo late > \"$TMPDIR/late\"; : {files}";
+    let w = World::accepted(&format!(
+        "[jobs.slow]\nrun = '''{run}'''\nfiles = ['*.txt']\n"
+    ));
+    w.stage("a.txt", "staged\n");
+    w.write("a.txt", "staged\nmy work\n");
+    w.write("new.txt", "my new file\n");
+    let pid = w.temp().join("pid");
+    let kill = |signal: &str, pid: &str| {
+        let line = format!("kill {signal} {pid}");
+        w.run("sh", &["-c", &line]).status.success()
+    };
+    for signal in ["-INT", "-TERM", "-KILL"] {
+        let _ = fs::remove_file(&pid);
+        let mut child = w
+            .command(env!("CARGO_BIN_EXE_cz-rs"), &["run"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        wait_for("the job", || {
+            fs::read_to_string(&pid).is_ok_and(|t| t.ends_with('\n'))
+        });
+        let job = fs::read_to_string(&pid).unwrap();
+        kill(signal, &child.id().to_string());
+        assert!(!child.wait().unwrap().success());
+        let gone = || !kill("-0", job.trim());
+        wait_for("the job to stop", gone);
+        fs::remove_file(&pid).unwrap();
+        wait_for("the copy to go", || w.copies() == 0);
+        assert_eq!(w.read("a.txt"), "staged\nmy work\n", "{signal}");
+        assert_eq!(w.read("new.txt"), "my new file\n");
+        assert_eq!(w.git(&["show", ":a.txt"]), "staged");
+    }
+}
+
+#[test]
+fn j5_fixes_are_staged_only_when_asked() {
+    let w = World::accepted(FIX);
+    w.write("b.txt", "ugly\n");
+    w.git(&["add", "b.txt"]);
+    w.git(&["commit", "-qnm", "feat: add b"]);
+    w.stage("a.txt", "ugly\n");
+    let text = all(&w.commit());
+    assert!(
+        text.contains("fixed fmt") && text.contains("s: a.txt"),
+        "{text}"
+    );
+    assert_eq!(w.git(&["show", "HEAD:a.txt"]), "nice");
+    assert_eq!(w.git(&["status", "--short"]), "");
+
+    let w = World::accepted(&FIX.replace("fix = true", ""));
+    w.stage("a.txt", "ugly\n");
+    let text = all(&w.commit());
+    assert!(
+        text.contains("changes a.txt") && text.contains("fix = true"),
+        "{text}"
+    );
+    assert_eq!(w.git(&["show", ":a.txt"]), "ugly");
+}
+
+#[test]
+fn j5_a_fix_goes_in_the_commit_and_never_over_newer_text() {
+    let w = World::accepted(FIX);
+    w.stage("a.txt", "ugly\n");
+    w.stage("c.txt", "ugly\n");
+    w.write("a.txt", "ugly\nmy ugly work\n");
+    let text = all(&w.commit());
+    assert!(
+        text.contains("a.txt c.txt. Your unstaged text in 1 of them stays"),
+        "{text}"
+    );
+    assert_eq!(w.git(&["show", "HEAD:a.txt"]), "nice");
+    assert_eq!(w.read("a.txt"), "ugly\nmy ugly work\n");
+    assert_eq!(w.read("c.txt"), "nice\n");
+    assert_eq!(w.git(&["status", "--short"]), "M a.txt");
+}
+
+#[test]
+fn j5_fixes_reach_every_kind_of_commit() {
+    let w = World::accepted(FIX);
+    w.stage("a.txt", "one\n");
+    w.stage("b.txt", "one\n");
+    w.git(&["commit", "-qnm", "feat: add files"]);
+    // `-a` and paths make git use another index than the user's.
+    w.write("a.txt", "ugly a\n");
+    w.git(&["commit", "-qam", "fix: change the text"]);
+    assert_eq!(w.git(&["show", "HEAD:a.txt"]), "nice a");
+    w.write("a.txt", "ugly again\n");
+    w.stage("b.txt", "ugly b\n");
+    w.git(&["commit", "-qm", "fix: change it again", "--", "a.txt"]);
+    assert_eq!(w.git(&["show", "HEAD:a.txt"]), "nice again");
+    assert_eq!(w.git(&["show", "HEAD:b.txt"]), "one");
+    assert_eq!(w.git(&["status", "--short"]), "M  b.txt");
+    // Without a commit yet.
+    let w = World::accepted(FIX);
+    w.git(&["update-ref", "-d", "HEAD"]);
+    w.stage("a.txt", "ugly\n");
+    w.write("a.txt", "newer\n");
+    let o = w.commit();
+    assert!(o.status.success(), "{}", all(&o));
+    assert_eq!(w.git(&["show", "HEAD:a.txt"]), "nice");
+}
+
+#[test]
+fn j5_a_fix_that_leaves_nothing_to_commit_stops_it() {
+    let w = World::accepted(FIX);
+    w.stage("a.txt", "nice\n");
+    w.git(&["commit", "-qnm", "feat: add a"]);
+    w.stage("a.txt", "ugly\n");
+    assert!(all(&w.commit()).contains("nothing is left to commit"));
+}
+
+#[test]
+fn j6_strange_names_arrive_unchanged() {
+    let names = [
+        "with space.txt",
+        "new\nline.txt",
+        "-dash.txt",
+        "$(touch owned).txt",
+        "'quote\".txt",
+        "*.txt",
+        "\u{e9}.txt",
+    ];
+    let w = World::accepted(
+        "[jobs.show]\nrun = '''printf '<%s>' \"{files}\" > \"$TMPDIR/seen\"'''\nfiles = ['*.txt']\n",
+    );
+    for name in names {
+        w.write(name, "x");
+    }
+    let raw = OsStr::from_bytes(b"\xff.txt");
+    fs::write(w.app().join(raw), "x").unwrap();
+    w.git(&["add", "."]);
+    w.ok(&["run"]);
+    let seen = fs::read(w.temp().join("seen")).unwrap();
+    let has = |part: &[u8]| seen.windows(part.len()).any(|w| w == part);
+    for name in names {
+        let name = if name.starts_with('-') {
+            "./-dash.txt"
+        } else {
+            name
+        };
+        assert!(has(format!("<{name}>").as_bytes()), "{name:?}");
+    }
+    assert!(has(b"<\xff.txt>"));
+    assert!(!w.exists("owned"));
+}
+
+#[test]
+fn j6_long_lists_are_split() {
+    let w = World::accepted(
+        "[jobs.count]\nrun = 'echo $# >> \"$TMPDIR/calls\"; /bin/true {files}'\nfiles = ['*.txt']\n",
+    );
+    for n in 0..2_000 {
+        w.write(&format!("{n}{}.txt", "x".repeat(200)), "x");
+    }
+    w.git(&["add", "."]);
+    w.ok(&["run"]);
+    let calls = fs::read_to_string(w.temp().join("calls")).unwrap();
+    let calls: Vec<usize> = calls.lines().map(|l| l.parse().unwrap()).collect();
+    assert_eq!(calls.iter().sum::<usize>(), 2_000);
+    assert!(calls.len() > 1 && calls.len() < 10, "{calls:?}");
+}
+
+#[test]
+fn j6_patterns_match_in_every_folder_and_can_exclude() {
+    let w =
+        World::accepted("[jobs.a]\nrun = 'echo {files}; exit 1'\nfiles = ['*.txt', ':!vendor/']\n");
+    w.stage("deep/er/a.txt", "x");
+    w.stage("vendor/b.txt", "x");
+    w.stage("c.md", "x");
+    assert!(w.no(&["run"]).ends_with("exit 1\n  deep/er/a.txt"));
+}
+
+#[test]
+fn j7_nothing_runs_before_a_person_accepted_it() {
+    let w = World::new("[jobs.touch]\nrun = 'touch \"$TMPDIR/ran\"'\n");
+    let ran = w.temp().join("ran");
+    let stopped = |w: &World| {
+        let text = all(&w.commit());
+        assert!(text.contains("cz-rs approve"), "{text}");
+        let o = w.cz(&["run"]);
+        assert_eq!(o.status.code(), Some(5), "{}", all(&o));
+        assert!(!ran.exists());
+    };
+    w.stage("a.txt", "x\n");
+    stopped(&w);
+    assert!(all(&w.cz(&["approve"])).contains("person at a terminal"));
+    assert!(w.accept("n").contains("ok refused"));
+    stopped(&w);
+    let shown = w.accept("y");
+    assert!(shown.contains("touch on pre-commit"), "{shown}");
+    assert!(
+        shown.contains("ran") && shown.contains("ok accepted 1"),
+        "{shown}"
+    );
+    assert!(w.commit().status.success() && ran.exists());
+    assert!(w.ok(&["approve"]).contains("nothing is waiting"));
+
+    // A changed job asks again, a linked worktree does not.
+    fs::remove_file(&ran).unwrap();
+    w.git(&["worktree", "add", "-q", "../other"]);
+    let mut other = w.command(env!("CARGO_BIN_EXE_cz-rs"), &["run", "--all"]);
+    let o = other
+        .current_dir(w.0.path().join("other"))
+        .output()
+        .unwrap();
+    assert!(o.status.success() && ran.exists(), "{}", all(&o));
+    fs::remove_file(&ran).unwrap();
+    w.stage(
+        "cz.toml",
+        "[jobs.touch]\nrun = 'touch \"$TMPDIR/ran\"; :'\n",
+    );
+    w.git(&["commit", "-qnm", "chore: change the job"]);
+    w.stage("a.txt", "y\n");
+    stopped(&w);
+    // CI says so itself.
+    w.ok(&["run", "--trust"]);
+    assert!(ran.exists());
+}
+
+#[test]
+fn j7_your_own_jobs_need_no_question_and_run_in_every_repo() {
+    let w = World::new("");
+    w.write("../home/.config/cz/config.toml", NO_BAD);
+    w.stage("a.txt", "BAD\n");
+    assert!(all(&w.commit()).contains("1:BAD"));
+    // The repo's job of that name is another job.
+    w.stage("cz.toml", &NO_BAD.replace("BAD", "WORSE"));
+    w.git(&["commit", "-qnm", "chore: add a job"]);
+    w.stage("a.txt", "x\n");
+    assert!(all(&w.commit()).contains("cz-rs approve"));
+}
+
+#[test]
+fn j7_setup_and_doctor_mention_waiting_jobs() {
+    let w = World::new(NO_BAD);
+    assert!(w
+        .ok(&["setup", "--agent", "claude"])
+        .contains("cz-rs approve"));
+    assert!(w.ok(&["doctor"]).contains("1 jobs wait"));
+    w.accept("y");
+    assert!(!w
+        .ok(&["setup", "--agent", "claude"])
+        .contains("cz-rs approve"));
+    assert!(!w.ok(&["doctor"]).contains("jobs wait"));
+}
+
+#[test]
+fn j8_a_personal_file_changes_jobs_and_nothing_else() {
+    let w = World::accepted(NO_BAD);
+    w.stage("a.txt", "BAD\n");
+    w.write(".git/cz.toml", "[jobs.no-bad]\nskip = ['always']\n");
+    // An agent can write this file, so the change is a question too.
+    assert!(all(&w.commit()).contains("cz-rs approve"));
+    w.accept("y");
+    assert!(w.ok(&["run"]).contains("skipped no-bad: turned off"));
+    w.write(".git/cz.toml", "[rules]\nsecret = 'off'\n");
+    assert!(w.no(&["run"]).contains("`rules` does not belong here"));
+}
+
+#[test]
+fn j9_skips_during_merge_and_rebase() {
+    let w = World::accepted(&format!("{NO_BAD}skip = ['merge', 'rebase']\n"));
+    w.stage("a.txt", "BAD\n");
+    let head = w.git(&["rev-parse", "HEAD"]);
+    w.write(".git/MERGE_HEAD", &format!("{head}\n"));
+    assert!(w.ok(&["run"]).contains("skipped no-bad: merge"));
+    fs::remove_file(w.app().join(".git/MERGE_HEAD")).unwrap();
+    fs::create_dir(w.app().join(".git/rebase-merge")).unwrap();
+    assert!(w.ok(&["run"]).contains("skipped no-bad: rebase"));
+    fs::remove_dir(w.app().join(".git/rebase-merge")).unwrap();
+    w.no(&["run"]);
+}
+
+#[test]
+fn j10_time_and_output_are_limited() {
+    let w = World::accepted(
+        "[jobs.slow]\nrun = '(sleep 3; touch \"$TMPDIR/late\") & sleep 30'\ntimeout = 1\n[jobs.loud]\nrun = 'seq 1000; exit 3'\n[jobs.endless]\nrun = 'yes'\n",
+    );
+    w.stage("a.txt", "x\n");
+    let began = Instant::now();
+    let text = w.no(&["run"]);
+    assert!(began.elapsed() < Duration::from_secs(20));
+    assert!(
+        text.contains("slow 1.") && text.contains("stopped after 1 seconds"),
+        "{text}"
+    );
+    assert!(text.contains("stopped after 10 MB"), "{text}");
+    assert!(text.contains("s: exit 3\n  1\n"), "{text}");
+    assert!(
+        text.contains("... 980 more lines in ") && text.contains("\n  1000"),
+        "{text}"
+    );
+    assert!(text.lines().count() < 60, "{text}");
+    assert_eq!(w.read(".git/cz-jobs/loud.log").lines().count(), 1000);
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!w.temp().join("late").exists());
+}
+
+#[test]
+fn j11_by_hand_and_in_ci_over_all_files_or_a_range() {
+    let w = World::accepted(&format!(
+        "{NO_BAD}{FIX}[jobs.t]\nrun = 'true'\non = 'pre-push'\n"
+    ));
+    w.stage("old.txt", "BAD\n");
+    w.git(&["commit", "-qnm", "feat: add old"]);
+    w.git(&["switch", "-qc", "feat/x"]);
+    w.stage("a.txt", "ugly\n");
+    w.git(&["commit", "-qnm", "feat: add a"]);
+    assert!(w.ok(&["run"]).contains("skipped no-bad: no matching files"));
+    let text = w.no(&["run", "--all"]);
+    assert!(
+        text.contains("1:BAD") && text.contains("changed a.txt"),
+        "{text}"
+    );
+    w.git(&["restore", "."]);
+    let text = w.no(&["run", "--since", "main"]);
+    assert!(
+        text.contains("ok no-bad") && text.contains("changed a.txt"),
+        "{text}"
+    );
+    w.git(&["commit", "-qnam", "style: format"]);
+    w.ok(&["run", "--since", "main"]);
+    let text = w.ok(&["run", "fmt", "pre-push", "--all"]);
+    assert!(text.contains("ok fmt") && text.contains("ok t"), "{text}");
+    assert!(!text.contains("no-bad"), "{text}");
+    assert!(w.no(&["run", "nope"]).contains("There are: fmt, no-bad, t"));
+}
+
+/// A remote for `w`, with everything pushed so far.
+fn with_remote(w: &World) {
+    w.git(&["init", "-q", "--bare", "../origin.git"]);
+    w.git(&["remote", "add", "origin", "../origin.git"]);
+    w.git(&["push", "-q", "--no-verify", "origin", "main"]);
+}
+
+#[test]
+fn j12_a_push_is_scanned_then_tested_as_it_will_be() {
+    let w = World::accepted(
+        "[jobs.test]\nrun = 'if grep -r BAD src; then exit 1; fi; echo \"$#\" > \"$TMPDIR/ran\"'\non = 'pre-push'\nfiles = ['src/']\n",
+    );
+    with_remote(&w);
+    let push = |args: &[&str]| w.run("git", &[&["push", "-q", "origin"], args].concat());
+    let ran = w.temp().join("ran");
+    // No matching file: the job stays out.
+    w.stage("a.txt", "x\n");
+    w.git(&["commit", "-qnm", "feat: add a"]);
+    assert!(push(&["main"]).status.success() && !ran.exists());
+    // The pushed branch counts, not the files on disk.
+    w.git(&["switch", "-qc", "bad"]);
+    w.stage("src/a", "BAD\n");
+    w.git(&["commit", "-qnm", "feat: add bad"]);
+    w.git(&["switch", "-q", "main"]);
+    let o = push(&["bad"]);
+    assert!(
+        !o.status.success() && all(&o).contains("BAD"),
+        "{}",
+        all(&o)
+    );
+    w.stage("src/b", "good\n");
+    w.git(&["commit", "-qnm", "feat: add good"]);
+    w.write("src/b", "BAD for later\n");
+    let o = push(&["main"]);
+    assert!(o.status.success() && ran.exists(), "{}", all(&o));
+    assert_eq!(w.read("src/b"), "BAD for later\n");
+    // Nothing new to publish, nothing to test.
+    fs::remove_file(&ran).unwrap();
+    w.git(&["tag", "v1"]);
+    assert!(push(&["v1"]).status.success() && push(&[":v1"]).status.success());
+    assert!(!ran.exists());
+    // The built-in scan comes first.
+    let key = ["gh", "p_", "x7Kq2mVb9TzR4wLs8YnC", "3dHf6JgPa1Ue5oXi"].concat();
+    w.stage("src/key", &format!("id = {key}\n"));
+    w.git(&["commit", "-qnm", "feat: add a key"]);
+    let o = push(&["main"]);
+    let text = all(&o);
+    assert!(!o.status.success() && text.contains("src/key:1"), "{text}");
+    assert!(!text.contains(&key) && !ran.exists(), "{text}");
+}
+
+#[test]
+fn j12_another_pre_push_hook_keeps_its_input() {
+    let w = World::accepted("[jobs.t]\nrun = 'true'\non = 'pre-push'\n");
+    with_remote(&w);
+    let hook = w.app().join(".git/hooks/pre-push");
+    let theirs = "cat > \"$TMPDIR/seen\"\n";
+    fs::write(&hook, format!("#!/bin/sh\n{theirs}")).unwrap();
+    let text = w.no(&["setup", "--agent", "claude"]);
+    let line = text.lines().find_map(|l| l.split_once("setup again: "));
+    let line = line.unwrap_or_else(|| panic!("no line in {text}")).1;
+    fs::write(&hook, format!("#!/bin/sh\n{line}\n{theirs}")).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    w.ok(&["setup", "--agent", "claude"]);
+    w.stage("a.txt", "x\n");
+    w.git(&["commit", "-qm", "feat: add a"]);
+    w.git(&["push", "-q", "origin", "main"]);
+    let seen = fs::read_to_string(w.temp().join("seen")).unwrap();
+    assert!(seen.starts_with("refs/heads/main "), "{seen}");
+}
+
+#[test]
+fn j13_a_message_job_gets_the_file_and_its_change_is_checked() {
+    let w = World::accepted("[jobs.ticket]\non = 'commit-msg'\nrun = 'grep -q Refs: {message}'\n");
+    w.stage("a.txt", "x\n");
+    assert!(all(&w.commit()).contains("failed ticket"));
+    let o = w.run(
+        "git",
+        &["commit", "-qm", "fix: rename the text\n\nRefs: #1"],
+    );
+    assert!(o.status.success(), "{}", all(&o));
+    let w = World::accepted("[jobs.x]\non = 'commit-msg'\nrun = 'echo no type > {message}'\n");
+    w.stage("a.txt", "x\n");
+    assert!(!w.commit().status.success());
+}
+
+#[test]
+fn j14_other_hook_managers_can_call_us_from_their_own_file() {
+    let w = World::new("");
+    for (file, mark) in [
+        ("lefthook.yml", "# lefthook"),
+        (
+            ".pre-commit-config.yaml",
+            "# generated by pre-commit: https://pre-commit.com",
+        ),
+    ] {
+        let calls = ["commit-msg {1}", "pre-commit", "pre-push"];
+        for call in calls {
+            let name = call.split(' ').next().unwrap();
+            w.write(
+                &format!(".git/hooks/{name}"),
+                &format!("#!/bin/sh\n{mark}\n"),
+            );
+        }
+        assert!(w.no(&["setup", "--agent", "claude"]).contains("not ours"));
+        let text: String = calls
+            .iter()
+            .map(|c| format!("- run: cz-rs {c}\n"))
+            .collect();
+        w.write(file, &text);
+        w.ok(&["setup", "--agent", "claude"]);
+        // Their settings do not show that they really run us, so the guard relies on `cz-rs commit`.
+        assert!(w.guard().contains("Commit through cz-rs"));
+        fs::remove_file(w.app().join(file)).unwrap();
+    }
+}
+
+#[test]
+fn j15_a_job_that_could_never_work_is_refused() {
+    for (job, why) in [
+        ("[jobs.a]\nrun = 'x'\nfiles = ['*.{js,ts}']", "no braces"),
+        ("[jobs.a]\nrun = ' '", "empty"),
+        ("[jobs.pre-push]\nrun = 'x'", "name of a hook"),
+        ("[jobs.\"../a\"]\nrun = 'x'", "letters"),
+        (
+            "[jobs.a]\nrun = 'x'\non = 'pre-push'\nfix = true",
+            "only on pre-commit",
+        ),
+        (
+            "[jobs.a]\nrun = 'x {files}'\non = 'commit-msg'",
+            "{message}",
+        ),
+        ("[jobs.a]\nrun = 'x {message}'", "only a commit-msg"),
+        ("[jobs.a]\nrun = 'x'\nstage_fixed = true", "stage_fixed"),
+    ] {
+        let w = World::new("");
+        w.write("../home/.config/cz/config.toml", job);
+        let text = w.no(&["run"]);
+        assert!(text.contains(why) && text.contains("config.toml"), "{text}");
+    }
+}

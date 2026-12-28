@@ -3,6 +3,7 @@
 `cz-rs` works without a configuration file. To change something, write a TOML file:
 
 - `cz.toml` at the top of the repo, for everyone who works there
+- `cz.toml` inside the git folder, for your own changes to [jobs](jobs.md#change-jobs-for-yourself) and nothing else
 - `~/.config/cz/config.toml` for yourself, or `$XDG_CONFIG_HOME/cz/config.toml` when that variable is set
 
 A misspelled key or a wrong value stops the command, and the error names the file.
@@ -14,6 +15,7 @@ Later layers win over earlier ones:
 1. The built-in defaults
 2. Your own file
 3. The repo's `cz.toml`
+4. The jobs in `.git/cz.toml`
 
 Tables merge key by key, so a file that sets one rule keeps the others. `[types]` is the exception: a later file replaces the whole table. Lists such as `scopes` are replaced too.
 
@@ -41,6 +43,7 @@ upgrade = "notice"
 identity = {}
 hosts = {}
 protect = {}
+jobs = {}
 
 [scan]
 allow_paths = []
@@ -107,6 +110,7 @@ subagent-publish = "block"
 | `upgrade` | `"notice"`, `"auto"` or `"off"` | See [Upgrades](#upgrades) |
 | `identity` | table | See [Identity](#identity) |
 | `hosts` | table | See [Hosts](#hosts) |
+| `jobs` | table | Commands to run at git hooks. See [Jobs](jobs.md) |
 | `scan.allow_paths` | list of strings | Paths that the scanner skips. See [Allowed paths](#allowed-paths) |
 | `scan.accept` | list of strings | Findings in past commits that are accepted. See [Accept a finding](#accept-a-finding) |
 | `scan.allow_words` | list of strings | A secret that contains one of these words, in upper or lower case, is accepted. 3 characters or more |

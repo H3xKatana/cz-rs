@@ -34,6 +34,7 @@ pub mod hooks;
 pub mod host;
 pub mod identity;
 pub mod issue;
+pub mod jobs;
 pub mod message;
 pub mod owners;
 pub mod pr;

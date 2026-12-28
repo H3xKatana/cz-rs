@@ -30,6 +30,7 @@ Files are in `crates/cz-core/src`, with their unit tests. "CLI" is `crates/cz-rs
 | Guard: other program | `inspect_program`; `gh`, `glab`, `tea` in `HOST_PROGRAMS`; wrappers in `unwrap` | `a1_*`, `follows_wrappers_*` |
 | `commit` option | `CommitArgs` in CLI, and `--retry` below | `retry_*` |
 | Something only GitHub does | `Host` in `host.rs`, `gh.rs`, [ADR 0032](docs/adr/0032-remote-hosts.md) | `host/fake.rs`, `tests/github.rs`, `tests/stacks.rs` |
+| Job runner | `jobs.rs`; a built-in check before a push goes in `hooks::pre_push` | `j*` in `tests/jobs.rs` |
 | New command | `Cmd`, `start` in CLI; logic in `cz-core` | new |
 | Agent integration | `Agent` in `setup.rs`, `plugins/`, CLI `--agent` help, README table | `r13_*` |
 

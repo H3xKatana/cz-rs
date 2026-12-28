@@ -1,11 +1,11 @@
 use crate::{
     approve,
-    commit::{agree, check, corrected, prepare, read},
+    commit::{agree, check, corrected, prepare, read, sort_out},
     config, doctor,
     git::at,
     global,
     guard::{self, Stop},
-    message, protect, Config, Error, Finding, Level, Message, Mode, Repo,
+    message, protect, scan, Config, Error, Finding, Level, Message, Mode, Repo,
 };
 use std::{
     env, fs,
@@ -281,6 +281,41 @@ pub fn pre_commit(repo: &Repo, config: &Config) -> Result<Vec<Finding>, Error> {
     let found = check(repo, config, &[])?;
     agree(repo, config, &[], &found, None)?;
     Ok(found)
+}
+
+/// The last commit of each ref in the input of the `pre-push` hook, when no remote has it yet.
+/// Without input it takes the current branch.
+pub fn unpushed_tips(repo: &Repo, input: &str) -> Vec<String> {
+    let mut pushed: Vec<_> = input.lines().filter_map(|l| l.split(' ').nth(1)).collect();
+    if pushed.is_empty() {
+        pushed.push("HEAD");
+    }
+    let mut tips: Vec<String> = Vec::new();
+    for local in pushed {
+        // Fails for a deleted ref, and for a tag on something that is not a commit.
+        let commit = format!("{local}^{{commit}}");
+        let list = ["rev-list", "-n1", &commit, "--not", "--remotes", "--"];
+        let tip = repo.output(&list).unwrap_or_default();
+        if !tip.is_empty() && !tips.contains(&tip) {
+            tips.push(tip);
+        }
+    }
+    tips
+}
+
+/// The `pre-push` hook: every built-in check goes here, and runs before the first job.
+/// `input` is what git writes to it.
+pub fn pre_push(
+    repo: &Repo,
+    config: &Config,
+    remote: &str,
+    input: &str,
+) -> Result<Vec<Finding>, Error> {
+    let mut found = protect::pre_push(repo, config, remote, input)?;
+    for tip in unpushed_tips(repo, input) {
+        found.extend(scan::unpushed_from(repo, config, &tip)?);
+    }
+    sort_out(found)
 }
 
 /// The `commit-msg` hook: cleans the file git passed, then checks it. Returns the warnings.

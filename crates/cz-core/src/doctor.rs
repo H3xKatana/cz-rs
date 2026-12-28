@@ -1,7 +1,7 @@
 //! Says why cz-rs would not work here, and the command that fixes it.
 
 use crate::{
-    config, hooks, host, identity,
+    config, hooks, host, identity, jobs,
     setup::{self, Agent, Source},
     Repo,
 };
@@ -61,6 +61,13 @@ pub fn run(repo: &Repo) -> Diagnosis {
         let minutes = left.div_ceil(60);
         format!("the agent guard is paused for {minutes} more minutes. End it: cz-rs pause --end")
     }));
+    match config::load(repo).and_then(|config| jobs::waiting(repo, &config)) {
+        Ok(jobs) if !jobs.is_empty() => found.notes.push(format!(
+            "{} jobs wait until you accept them. Run: cz-rs approve",
+            jobs.len()
+        )),
+        _ => {}
+    }
     let agents = match agents.is_empty() {
         true => "none".into(),
         false => agents.join(", "),
@@ -116,7 +123,8 @@ fn program() -> Option<String> {
 /// Whether git runs both of our hooks here.
 pub(crate) fn has_git_hooks(repo: &Repo) -> bool {
     let mut hooks = setup::GIT_HOOKS.into_iter();
-    hooks.all(|(name, call)| git_hook(repo, name, call).is_none())
+    // A mention in the settings of another manager does not show that it runs us.
+    hooks.all(|(name, call)| setup::calls_us(repo, name) && git_hook(repo, name, call).is_none())
 }
 
 fn git_hook(repo: &Repo, name: &str, call: &str) -> Option<String> {

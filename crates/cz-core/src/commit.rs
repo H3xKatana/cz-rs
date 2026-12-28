@@ -10,6 +10,8 @@ pub struct Committed {
     pub hash: String,
     pub header: String,
     pub warnings: Vec<Finding>,
+    /// What jobs changed in the commit, one line each.
+    pub fixed: Vec<String>,
 }
 
 /// What `retry` replays. `head` tells whether the repo has moved on since.
@@ -207,7 +209,9 @@ pub fn commit(
     agree(repo, config, &git_args, &found, person)?;
     warnings.extend(found);
     let amend = git_args.iter().any(|a| a == "--amend");
-    repo.commit(&message.render(), &git_args)?;
+    let printed = repo.commit(&message.render(), &git_args)?;
+    let fixed = printed.lines().filter(|l| l.starts_with("fixed "));
+    let fixed = fixed.map(String::from).collect();
     forget_attempt(repo)?;
     let hash = repo.output(&["rev-parse", "--short", "HEAD"])?;
     // An amend within the same second can produce the same hash.
@@ -221,6 +225,7 @@ pub fn commit(
         hash,
         header: message.header(),
         warnings,
+        fixed,
     })
 }
 

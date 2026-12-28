@@ -7,6 +7,7 @@ mod protect;
 mod upgrade;
 
 use clap::{Args, Parser, Subcommand};
+use cz_core::jobs::{self, Hook, Scope, State};
 use cz_core::scan::Source;
 use cz_core::setup::Agent;
 use cz_core::{
@@ -16,6 +17,7 @@ use cz_core::{Config, Error, Finding, Level, Message, Repo};
 use std::{
     env,
     ffi::OsString,
+    fs,
     io::{self, IsTerminal, Read},
     iter,
     path::PathBuf,
@@ -67,7 +69,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Approve what an agent asked to do. Needs a terminal
+    /// Approve what an agent asked to do, and the jobs of this repo. Needs a terminal
     Approve,
     /// Let agents here work without the guard for a while. Needs a terminal
     ///
@@ -80,6 +82,8 @@ enum Cmd {
         #[arg(long)]
         end: bool,
     },
+    /// Run the jobs from cz.toml, as the git hooks do
+    Run(RunArgs),
     /// Push the branch if needed, then open or update its pull request
     Pr(github::PrArgs),
     /// Open an issue, after looking for the same one
@@ -140,7 +144,11 @@ enum Cmd {
     #[command(hide = true)]
     CommitMsg { file: PathBuf },
     #[command(hide = true)]
-    PrePush { remote: String, url: Option<String> },
+    PrePush {
+        /// The remote and its address, as git gives them
+        #[arg(hide = true)]
+        remote: Vec<String>,
+    },
     #[command(external_subcommand)]
     Git(Vec<OsString>),
 }
@@ -196,6 +204,21 @@ enum QueueCmd {
     Add,
     /// Take the current PR out. Needs approval
     Remove,
+}
+
+#[derive(Args)]
+struct RunArgs {
+    /// Jobs, or the hooks pre-commit and pre-push [default: pre-commit]
+    names: Vec<String>,
+    /// Look at every tracked file instead of the staged ones
+    #[arg(long)]
+    all: bool,
+    /// Look at the files changed since this branch or commit
+    #[arg(long, value_name = "REV", conflicts_with = "all")]
+    since: Option<String>,
+    /// Run jobs that nobody accepted. For CI
+    #[arg(long)]
+    trust: bool,
 }
 
 #[derive(Args, Default)]
@@ -314,6 +337,7 @@ fn perform(repo: Repo, command: Option<Cmd>) -> Result<i32, Error> {
         }) => scan_secrets(&repo, range.as_deref(), history, json),
         Some(Cmd::Approve) => approve(&repo),
         Some(Cmd::Pause { time, end }) => pause(&repo, time.as_secs(), end),
+        Some(Cmd::Run(args)) => run_by_hand(&repo, args),
         Some(Cmd::Pr(args)) => github::pr(&repo, args),
         Some(Cmd::Issue(command)) => github::issue(&repo, command),
         Some(Cmd::Watch { number, args }) => github::watch(&repo, number, None, &args),
@@ -327,18 +351,35 @@ fn perform(repo: Repo, command: Option<Cmd>) -> Result<i32, Error> {
         }?),
         Some(Cmd::Flow(command)) => flow::run(&repo, command),
         Some(Cmd::PreCommit) => {
-            warn(&hooks::pre_commit(&repo, &config::load(&repo)?)?);
-            Ok(0)
+            let config = config::load(&repo)?;
+            warn(&hooks::pre_commit(&repo, &config)?);
+            run_hook(&repo, &config, Hook::PreCommit, &Scope::Staged)
         }
         Some(Cmd::AgentHook { global }) => agent_hook(repo, global),
         Some(Cmd::CommitMsg { file }) => {
-            warn(&hooks::commit_msg(&repo, &config::load(&repo)?, &file)?);
-            Ok(0)
+            let config = config::load(&repo)?;
+            warn(&hooks::commit_msg(&repo, &config, &file)?);
+            let file = std::path::absolute(&file).map_err(|e| e.to_string())?;
+            let before = fs::read(&file).ok();
+            let scope = Scope::Message(file.clone());
+            let code = run_hook(&repo, &config, Hook::CommitMsg, &scope)?;
+            // A job may have rewritten the message.
+            if fs::read(&file).ok() != before {
+                warn(&hooks::commit_msg(&repo, &config, &file)?);
+            }
+            Ok(code)
+        }
+        Some(Cmd::PrePush { remote }) => {
+            let config = config::load(&repo)?;
+            let input = io::read_to_string(io::stdin()).map_err(|e| e.to_string())?;
+            let name = remote.first().map_or("", String::as_str);
+            warn(&hooks::pre_push(&repo, &config, name, &input)?);
+            let scope = Scope::Push(hooks::unpushed_tips(&repo, &input));
+            run_hook(&repo, &config, Hook::PrePush, &scope)
         }
         Some(Cmd::Upgrade(args)) => upgrade::run(&repo, &args),
         Some(Cmd::Owners { since }) => owners(&repo, since.as_deref()),
         Some(Cmd::Protect { apply }) => protect::protect(&repo, apply),
-        Some(Cmd::PrePush { remote, .. }) => protect::pre_push(&repo, &remote),
         Some(Cmd::Git(args)) => Ok(repo.passthrough(&args)?),
     }
 }
@@ -429,6 +470,9 @@ fn commit(repo: &Repo, args: CommitArgs) -> Result<i32, Error> {
         commit::commit(repo, &config, &message, git_args, github::person())?
     };
     warn(&done.warnings);
+    for line in &done.fixed {
+        println!("{line}");
+    }
     println!("ok {} {}", done.hash, done.header);
     Ok(0)
 }
@@ -515,6 +559,11 @@ fn setup(repo: &Repo, mut agents: Vec<Agent>, undo: bool) -> Result<i32, Error> 
     }
     if agents.contains(&Agent::Pi) {
         println!("pi: trust this project when asked, the hook stays off until then");
+    }
+    // `doctor` reports a configuration that does not load.
+    let waiting = config::load(repo).and_then(|config| jobs::waiting(repo, &config));
+    if waiting.is_ok_and(|jobs| !jobs.is_empty()) {
+        println!("jobs: this repo wants to run its own, read and accept them with: cz-rs approve");
     }
     println!("next: restart a running agent, then ask it to commit. Check with: cz-rs doctor");
     if !global::is_installed() {
@@ -678,7 +727,10 @@ fn scan_secrets(repo: &Repo, range: Option<&str>, history: bool, json: bool) -> 
 
 fn approve(repo: &Repo) -> Result<i32, Error> {
     let requests = approve::pending(repo)?;
-    if requests.is_empty() {
+
+    let config = config::load(repo)?;
+    let jobs = jobs::waiting(repo, &config)?;
+    if requests.is_empty() && jobs.is_empty() {
         println!("ok nothing is waiting for approval");
         return Ok(0);
     }
@@ -686,7 +738,23 @@ fn approve(repo: &Repo) -> Result<i32, Error> {
         let why = "approval needs a person at a terminal";
         return Err(Error::Other(why.into()));
     }
-    let context = approve::context(repo, &config::load(repo)?)?;
+    if !jobs.is_empty() {
+        println!("This repo wants to run on your machine, at its git hooks:\n");
+        for job in &jobs {
+            println!("  {}", printable(job));
+        }
+        println!("\nThe scripts these commands call can change later without a new question.");
+        if prompt::confirm("Allow these jobs until they change?") {
+            jobs::accept(repo, &jobs)?;
+            println!("ok accepted {} jobs", jobs.len());
+        } else {
+            println!("ok refused. To turn one off for yourself, see `jobs` in the docs");
+        }
+    }
+    if requests.is_empty() {
+        return Ok(0);
+    }
+    let context = approve::context(repo, &config)?;
     let branch = match context.branch.as_str() {
         "" => "on no branch (detached HEAD)".to_string(),
         name => format!("on branch {name}"),
@@ -760,6 +828,80 @@ fn pause(repo: &Repo, seconds: u64, end: bool) -> Result<i32, Error> {
         println!("ok nothing changed");
     }
     Ok(0)
+}
+
+fn run_by_hand(repo: &Repo, args: RunArgs) -> Result<i32, Error> {
+    let config = config::load(repo)?;
+    if config.jobs.is_empty() {
+        println!("ok no jobs. Add one to cz.toml, for example: [jobs.lint] run = \"<command>\"");
+        return Ok(0);
+    }
+    let names = match args.names.is_empty() {
+        true => vec![Hook::PreCommit.name().to_string()],
+        false => args.names,
+    };
+    let known =
+        |n: &String| config.jobs.contains_key(n) || Hook::ALL.iter().any(|hook| hook.name() == n);
+    if let Some(name) = names.iter().find(|n| !known(n)) {
+        let jobs: Vec<_> = config.jobs.keys().map(String::as_str).collect();
+        let why = format!("no job {name:?}. There are: {}", jobs.join(", "));
+        return Err(Error::Other(why));
+    }
+    if !args.trust {
+        jobs::ensure_accepted(repo, &config)?;
+    }
+    let mut code = 0;
+    for hook in Hook::ALL {
+        let named = |n: &String| names.contains(n) || names.iter().any(|n| n == hook.name());
+        let list = config
+            .jobs
+            .iter()
+            .filter(|(n, job)| job.on == hook && named(n));
+        let list: Vec<_> = list.collect();
+        if list.is_empty() {
+            continue;
+        }
+        let scope = match (&args.since, hook) {
+            (_, Hook::CommitMsg) => {
+                let why = "commit-msg jobs need a message, so they run only during a commit";
+                return Err(Error::Other(why.into()));
+            }
+            (Some(from), _) => Scope::Since(from.clone()),
+            _ if args.all => Scope::All,
+            (_, Hook::PreCommit) => Scope::Staged,
+            (_, Hook::PrePush) => Scope::Push(hooks::unpushed_tips(repo, "")),
+        };
+        code |= run_jobs(repo, &list, &scope)?;
+    }
+    Ok(code)
+}
+
+fn run_hook(repo: &Repo, config: &Config, hook: Hook, scope: &Scope) -> Result<i32, Error> {
+    let list: Vec<_> = config.jobs.iter().filter(|(_, j)| j.on == hook).collect();
+    if list.is_empty() {
+        return Ok(0);
+    }
+    jobs::ensure_accepted(repo, config)?;
+    run_jobs(repo, &list, scope)
+}
+
+fn run_jobs(repo: &Repo, list: &[(&String, &jobs::Job)], scope: &Scope) -> Result<i32, Error> {
+    let passed = jobs::run(repo, list, scope, &mut |done| {
+        let head = format!("{} {:.1}s", done.name, done.took.as_secs_f32());
+        match done.state {
+            State::Passed => println!("ok {head}"),
+            State::Skipped(why) => println!("skipped {}: {why}", done.name),
+            State::Failed(why) => eprintln!("failed {head}: {why}"),
+            State::Fixed(files, kept) => {
+                let note = match kept {
+                    0 => String::new(),
+                    n => format!(". Your unstaged text in {n} of them stays"),
+                };
+                println!("fixed {head}: {}{note}", files.join(" "));
+            }
+        }
+    })?;
+    Ok(i32::from(!passed))
 }
 
 /// Shows control characters instead of obeying them, so a command cannot hide part of itself.

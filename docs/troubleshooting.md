@@ -21,6 +21,14 @@ Tell the agent to repeat the exact commands, and nothing else, right after `cz-r
 
 The commits on the remote are no longer part of your branch, so a plain push cannot work. Run `cz-rs pr`: it sees what happened and names the command that keeps your files and the published history. A force-push by an agent is refused. Run it yourself if you want the old commits gone.
 
+## `this repo has new or changed jobs, and a person has to accept them once`
+
+`cz.toml` names commands to run on your machine. Read and accept them with `cz-rs approve`. See [Jobs](jobs.md#accept-jobs).
+
+## A job fails in the hook and passes by hand
+
+You have unstaged edits or a new file that is not staged, so the hook ran in a copy of the staged files. Often a `git add` is missing. See [What a job sees](jobs.md#what-a-job-sees).
+
 ## `exec: cz-rs: not found`
 
 Git cannot find `cz-rs`, and refuses the commit. The program that runs git has a different `PATH` from your terminal. Put `cz-rs` in a folder on that `PATH`.

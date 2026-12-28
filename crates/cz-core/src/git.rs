@@ -183,7 +183,8 @@ impl Repo {
     }
 
     /// Output goes to a file: with a pipe, a process a hook leaves running would keep us waiting.
-    pub(crate) fn commit(&self, message: &str, extra: &[String]) -> Result<(), Error> {
+    /// Returns what git and its hooks printed.
+    pub(crate) fn commit(&self, message: &str, extra: &[String]) -> Result<String, Error> {
         let path = self.own_file("CZ_COMMIT_OUTPUT")?;
         let log = File::create(&path).map_err(|e| at(&path, e))?;
         let log_too = log.try_clone().map_err(|e| at(&path, e))?;
@@ -205,10 +206,11 @@ impl Repo {
         let status = child.wait().map_err(cannot_run)?;
         let text = fs::read(&path).unwrap_or_default();
         let _ = fs::remove_file(&path);
-        if status.success() {
-            return Ok(());
+        let text = String::from_utf8_lossy(&text).trim().to_string();
+        match status.success() {
+            true => Ok(text),
+            false => Err(Error::Refused(text)),
         }
-        Err(Error::Refused(String::from_utf8_lossy(&text).trim().into()))
     }
 }
 

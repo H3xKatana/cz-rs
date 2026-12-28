@@ -36,7 +36,7 @@ A stage is an order of work, not a version. "Built" means that the code and its 
 | identity | The right commit author for each owner or repo | commit-core | 2, built |
 | github | PRs, issues, quality checks, `ship`, `watch`, safe network retries. See [SPEC-github.md](SPEC-github.md) | approval | 2, built |
 | protect | Code owners, branch protection in `cz.toml`, checked before a push and applied to the server. See [SPEC-protect.md](SPEC-protect.md) | approval, github | 2, built |
-| lint | Run the repo's linters on staged files, as a warning first | commit-core | 2 |
+| hooks | Run the repo's linters, formatters and tests at git hooks, by hand and in CI. See [SPEC-hooks.md](SPEC-hooks.md) | commit-core, approval | 2, built |
 | workspace | `start`, `sync`, `finish`, `trees`, `undo`. See [SPEC-flow.md](SPEC-flow.md) | commit-core | 3, built |
 | stacks | Chains of small PRs, and GitHub's merge queue. See [SPEC-stacks.md](SPEC-stacks.md) | approval | 3 |
 | routing | `split` proposes few commits for a messy tree, when asked. See [SPEC-flow.md](SPEC-flow.md) | commit-core | 4, built |
@@ -46,7 +46,7 @@ A stage is an order of work, not a version. "Built" means that the code and its 
 
 Approval and identity come first in stage 2: publishing without consent and committing as the wrong person cost users more than a badly formatted message.
 
-Stage 1 is specified in [SPEC-stage-1.md](SPEC-stage-1.md). Its lint (R10) and config approval (R11) requirements moved to stage 2. Scanning, approval, identity and strict mode are specified in [SPEC-safety.md](SPEC-safety.md). Later stages get a spec before their first line of code.
+Stage 1 is specified in [SPEC-stage-1.md](SPEC-stage-1.md). Its lint requirement (R10) became [SPEC-hooks.md](SPEC-hooks.md), and config approval (R11) moved to stage 2. Scanning, approval, identity and strict mode are specified in [SPEC-safety.md](SPEC-safety.md). Later stages get a spec before their first line of code.
 
 ## Not doing
 - Detecting whether text was written by AI. Rules check facts, not style.

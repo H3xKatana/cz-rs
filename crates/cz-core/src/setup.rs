@@ -1,4 +1,4 @@
-use crate::{config, git::at, protect, Error, Repo};
+use crate::{config, git::at, jobs::Hook, protect, Config, Error, Repo};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
@@ -13,17 +13,18 @@ pub(crate) const GIT_HOOKS: [(&str, &str); 2] = [
     ("pre-commit", "cz-rs pre-commit"),
 ];
 
-/// Installed only when the configuration asks for a check of pushes.
-const PRE_PUSH: (&str, &str) = ("pre-push", "cz-rs pre-push \"$1\"");
+/// Installed only when the configuration asks for a check of pushes, or a job runs there.
+const PRE_PUSH: (&str, &str) = ("pre-push", "cz-rs pre-push \"$@\"");
 /// The line for someone else's hook. It hands on what git wrote to the hook, because another tool
 /// such as Git LFS reads that too.
-const PRE_PUSH_BY_HAND: &str = "t=$(mktemp) && cat >\"$t\" && cz-rs pre-push \"$1\" <\"$t\" || { rm -f \"$t\"; exit 1; }; exec <\"$t\"; rm \"$t\"";
+const PRE_PUSH_BY_HAND: &str = "t=$(mktemp) && cat >\"$t\" && cz-rs pre-push \"$@\" <\"$t\" || { rm -f \"$t\"; exit 1; }; exec <\"$t\"; rm \"$t\"";
 
 /// The git hooks this repo needs.
 pub(crate) fn git_hooks(repo: &Repo) -> Vec<(&'static str, &'static str)> {
     let mut hooks = GIT_HOOKS.to_vec();
     // `doctor` reports a configuration that does not load.
-    if config::load(repo).is_ok_and(|c| protect::is_on(&c)) {
+    let has_job = |c: &Config| c.jobs.values().any(|job| job.on == Hook::PrePush);
+    if config::load(repo).is_ok_and(|c| protect::is_on(&c) || has_job(&c)) {
         hooks.push(PRE_PUSH);
     }
     hooks
@@ -419,6 +420,32 @@ pub(crate) fn on_path(program: &str) -> bool {
     find(program).is_some()
 }
 
+/// The file people edit for this hook.
+fn active_hook(repo: &Repo, name: &str) -> Result<PathBuf, String> {
+    if repo.output(&["config", "core.hooksPath"]).is_err() {
+        return Ok(common_dir(repo)?.join("hooks").join(name));
+    }
+    let dir = repo.git_path("hooks")?;
+    // Husky 9 generates `.husky/_`; the hooks people edit are one level up.
+    let dir = match dir.parent() {
+        Some(parent) if dir.ends_with("_") => parent.to_path_buf(),
+        _ => dir,
+    };
+    Ok(dir.join(name))
+}
+
+fn has_call(text: &str, name: &str) -> bool {
+    let call = format!("cz-rs {name}");
+    let mut lines = text.lines();
+    lines.any(|l| !l.trim_start().starts_with('#') && l.contains(&call))
+}
+
+/// Whether the hook file itself calls us.
+pub(crate) fn calls_us(repo: &Repo, name: &str) -> bool {
+    let text = active_hook(repo, name).and_then(|path| read(&path));
+    matches!(text, Ok(Some(text)) if has_call(&text, name))
+}
+
 /// Returns the change to make, and a hook the user has to edit instead, if any.
 pub(crate) fn plan_git_hook(
     repo: &Repo,
@@ -429,22 +456,20 @@ pub(crate) fn plan_git_hook(
     let common = common_dir(repo)?;
     let own = common.join("hooks").join(name);
     let redirected = repo.output(&["config", "core.hooksPath"]).is_ok();
-    let active = if redirected {
-        let dir = repo.git_path("hooks")?;
-        // Husky 9 generates `.husky/_`; the hooks people edit are one level up.
-        let dir = match dir.parent() {
-            Some(parent) if dir.ends_with("_") => parent.to_path_buf(),
-            _ => dir,
-        };
-        dir.join(name)
-    } else {
-        own.clone()
-    };
+    let active = active_hook(repo, name)?;
     let current = read(&active)?;
-    let calls_us = current.as_ref().is_some_and(|text| {
-        text.lines()
-            .any(|l| !l.trim_start().starts_with('#') && l.contains(&format!("cz-rs {name}")))
-    });
+    let calls = |text: &String| has_call(text, name);
+    // These write the hook file again from their own settings, so our line belongs there.
+    let managers = ["lefthook.yml", ".lefthook.yml", ".pre-commit-config.yaml"];
+    let calls_us = match &current {
+        Some(text) if calls(text) => true,
+        Some(text) if text.contains("lefthook") || text.contains("pre-commit.com") => {
+            let root = repo.root().unwrap_or_default();
+            let settings = managers.map(|file| fs::read_to_string(root.join(file)));
+            settings.iter().flatten().any(calls)
+        }
+        _ => false,
+    };
     if undo {
         let ours = read(&own)?.as_ref() == Some(&hook_text(call));
         let by_hand = calls_us && !(ours && active == own);

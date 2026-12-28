@@ -20,7 +20,7 @@ flowchart TD
     S -- "blocked" --> E
     S -- "passes" --> C["git commit"]
     R["Person or script runs git commit"] --> C
-    C --> H{"git hooks<br/>pre-commit, commit-msg"}
+    C --> H{"git hooks<br/>pre-commit, commit-msg:<br/>rules, then jobs"}
     H -- "blocked" --> E
     H -- "passes" --> O["Commit"]
 ```
@@ -48,9 +48,10 @@ flowchart LR
         message["message<br/>message rules"]
         config["config<br/>layers"]
         setup["setup<br/>installs hooks"]
+        jobs["jobs<br/>the repo's own checks"]
         git["git<br/>starts the program"]
     end
-    L --> hooks & commit & setup & approve & config & scan
+    L --> hooks & commit & setup & approve & config & scan & jobs
     PR --> message
     hooks --> guard & approve & commit & config & message
     commit --> scan & identity & message
@@ -60,6 +61,7 @@ flowchart LR
     config --> git
     scan --> git
     setup --> git
+    jobs --> git
     git --> G[["git"]]
 ```
 
@@ -76,6 +78,9 @@ State lives in the repo's git folder, one file per worktree:
 | `CZ_APPROVAL.lock` | Empty. Held while `CZ_APPROVAL` changes |
 | `CZ_PAUSE` | Start and end of a pause of the guard |
 | `CZ_COMMIT_OUTPUT` | Output of a running commit |
+| `cz-jobs/` | Full output of each job that failed last |
+
+Two files are shared by all worktrees: `CZ_JOBS_TRUST` with the jobs a person accepted, and `cz.toml` with their own changes to jobs.
 
 ## Trust boundary
 

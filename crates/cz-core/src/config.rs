@@ -1,7 +1,10 @@
 use crate::{
     host,
+    jobs::{self, Jobs},
     protect::{self, Branches},
-    scan, Repo,
+    scan,
+    setup::common_dir,
+    Repo,
 };
 use serde::Deserialize;
 use std::{
@@ -37,6 +40,11 @@ pub struct Config {
     pub branch: Branch,
     pub trees: Trees,
     pub release: Release,
+    /// What runs at git hooks, after a person accepted it.
+    pub jobs: Jobs,
+    /// Those from the user's own file. They need no question.
+    #[serde(skip)]
+    pub own_jobs: Jobs,
     /// Who commits where: `owner/repo`, `owner` or `*`.
     pub identity: BTreeMap<String, Person>,
     pub rules: Rules,
@@ -225,6 +233,7 @@ upgrade = "notice"
 identity = {}
 hosts = {}
 protect = {}
+jobs = {}
 
 [scan]
 allow_paths = []
@@ -314,6 +323,7 @@ pub fn from_layers(layers: &[(String, String)]) -> Result<Config, String> {
             return Err(format!("{name}: scan.tokens.\"{prefix}\" needs a prefix of 3 characters or more and a length of 8 or more"));
         }
         protect::validate(&config.protect).map_err(|e| format!("{name}: {e}"))?;
+        jobs::validate(&config.jobs).map_err(|e| format!("{name}: {e}"))?;
     }
     Config::deserialize(table).map_err(|e| e.message().to_string())
 }
@@ -343,7 +353,7 @@ pub fn own() -> Result<Config, String> {
     from_layers(&own_layers()?)
 }
 
-/// Defaults, then the user's file, then the repo's `cz.toml`.
+/// Defaults, then the user's file, then the repo's `cz.toml`, then the jobs in `.git/cz.toml`.
 ///
 /// A new or edited `cz.toml` applies once it is committed. Committing it needs approval, so an
 /// agent cannot loosen the rules it works under. Only before the first commit, or when the
@@ -352,7 +362,9 @@ pub fn load(repo: &Repo) -> Result<Config, String> {
     let mut layers = own_layers()?;
     let own = from_layers(&layers)?;
     layers.extend(repo_layer(repo)?);
+    layers.extend(personal(repo)?);
     let mut config = from_layers(&layers)?;
+    config.own_jobs = own.jobs;
     // A repo can ask for more care than the user does, never for less.
     if own.mode == Mode::Strict || repo.setting("remote.upstream.url").is_some() {
         config.mode = Mode::Strict;
@@ -410,6 +422,26 @@ pub(crate) fn change(repo: &Repo) -> Option<bool> {
     // `XY path`: X is the state of the index.
     let staged = !status.starts_with([' ', '?']);
     repo.has_ref("HEAD").then_some(staged)
+}
+
+/// The user's changes to the jobs of one clone. It lies in the git folder, so nobody can commit
+/// it, and it holds nothing else, so nobody can loosen the repo's rules with it.
+fn personal(repo: &Repo) -> Result<Option<(String, String)>, String> {
+    let Ok(dir) = common_dir(repo) else {
+        return Ok(None);
+    };
+    let path = dir.join("cz.toml");
+    let Some(text) = read(&path)? else {
+        return Ok(None);
+    };
+    let name = path.display().to_string();
+    let table = text
+        .parse::<toml::Table>()
+        .map_err(|e| format!("{name}: {}", e.message()))?;
+    match table.keys().find(|key| *key != "jobs") {
+        Some(key) => Err(format!("{name}: `{key}` does not belong here, only `jobs`")),
+        None => Ok(Some((name, text))),
+    }
 }
 
 fn read(path: &Path) -> Result<Option<String>, String> {

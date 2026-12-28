@@ -1134,6 +1134,9 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
             }
         }
         "approve" | "pause" if ours => Some(format!("{ONLY_USER}{sub}").into()),
+        "run" if ours && has("--trust") => {
+            Some("--trust is for CI. Leave it out, the user accepts jobs once.".into())
+        }
         "setup" if ours && has("--undo") => Some(UNDOES),
         "setup" if ours && has("--global") => {
             Some(EVERYWHERE)
@@ -1718,6 +1721,14 @@ mod tests {
         ] {
             assert_eq!(review(c), None, "{c}");
         }
+    }
+
+    #[test]
+    fn j7_agents_cannot_trust_jobs() {
+        assert!(inspect("cz-rs run --all --trust").is_some());
+        assert!(inspect("cz -C sub run lint --trust").is_some());
+        assert!(inspect("cz-rs run --all").is_none());
+        assert!(inspect("pnpm run lint --trust").is_none());
     }
 
     #[test]

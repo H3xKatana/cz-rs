@@ -14,7 +14,7 @@
 cz-rs setup
 ```
 
-The `commit-msg` and `pre-commit` hooks run for every commit in this repo, whichever program makes it. `git commit --no-verify` skips them, and they do not see pushes.
+The `commit-msg` and `pre-commit` hooks run for every commit in this repo, and `pre-push` for every push where [it is needed](../commands.md#hook-commands), whichever program makes it. `--no-verify` skips them, and nobody is asked before a push.
 
 ## An instruction file
 

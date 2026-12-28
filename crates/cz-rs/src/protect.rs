@@ -1,8 +1,7 @@
-//! `protect` and the `pre-push` hook.
+//! `protect`.
 
-use crate::{github::person, warn};
+use crate::github::person;
 use cz_core::{config, protect, Error, Repo};
-use std::io::{self, Read};
 
 /// Exit code when the server and the file differ.
 const DIFFERS: i32 = 3;
@@ -45,17 +44,4 @@ pub fn protect(repo: &Repo, apply: bool) -> Result<i32, Error> {
     }
     eprintln!("Change the server with: cz-rs protect --apply");
     Ok(DIFFERS)
-}
-
-pub fn pre_push(repo: &Repo, remote: &str) -> Result<i32, Error> {
-    let mut input = String::new();
-    let read = io::stdin().read_to_string(&mut input);
-    read.map_err(|e| format!("cannot read what git pushes: {e}"))?;
-    warn(&protect::pre_push(
-        repo,
-        &config::load(repo)?,
-        remote,
-        &input,
-    )?);
-    Ok(0)
 }

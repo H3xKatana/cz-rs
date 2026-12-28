@@ -10,8 +10,9 @@
 | [`cz-rs setup`](#cz-rs-setup) | Install or remove the hooks in this repo |
 | [`cz-rs owners`](#cz-rs-owners) | Show who owns the changed files |
 | [`cz-rs protect`](#cz-rs-protect) | Compare the branch rules in `cz.toml` with the server, or apply them |
-| [`cz-rs approve`](#cz-rs-approve) | Allow what an agent asked to do |
+| [`cz-rs approve`](#cz-rs-approve) | Allow what an agent asked to do, and the jobs of this repo |
 | [`cz-rs pause`](#cz-rs-pause) | Let agents work without the guard for a while |
+| [`cz-rs run`](#cz-rs-run) | Run the repo's jobs by hand or in CI |
 | [`cz-rs upgrade`](#cz-rs-upgrade) | Install the newest release of `cz-rs` itself |
 | [`cz-rs doctor`](#cz-rs-doctor) | Say what is wrong with the setup and how to fix it |
 | [`cz-rs start`](#cz-rs-start) | Start a branch, if you want in its own folder |
@@ -137,7 +138,7 @@ In CI, fetch the whole history first. A shallow clone prints a warning, because 
 
 ## `cz-rs setup`
 
-Writes the git hooks `commit-msg` and `pre-commit`, and one hook for each agent it finds. An agent is found when its program is on the `PATH`, or when the repo has its folder (`.claude`, `.codex`, `.opencode`, `.pi`).
+Writes the git hooks `commit-msg` and `pre-commit`, `pre-push` when [something needs it](#hook-commands), and one hook for each agent it finds. An agent is found when its program is on the `PATH`, or when the repo has its folder (`.claude`, `.codex`, `.opencode`, `.pi`).
 
 | Option | Meaning |
 |---|---|
@@ -430,15 +431,38 @@ Follows pull requests through GitHub's merge queue. Without a command it shows p
 | `cz-rs queue add` | Adds the current pull request and those below it, after approval |
 | `cz-rs queue remove` | Takes the current one out, after approval |
 
+When the repo has new or changed [jobs](jobs.md), it shows them first and asks about them on their own. That answer holds until a job changes.
+
+## `cz-rs run`
+
+Runs the [jobs](jobs.md) from `cz.toml`, as the git hooks do. Name jobs, or the hooks `pre-commit` and `pre-push`. Without a name it runs the `pre-commit` jobs. It looks at the staged files, and for `pre-push` jobs at the commits that no remote has.
+
+| Option | Meaning |
+|---|---|
+| `--all` | Look at every tracked file, as it is on disk |
+| `--since` | Look at the files changed between this branch or commit and `HEAD`, as they are on disk |
+| `--trust` | Run jobs that nobody accepted. For CI. The guard refuses it when an agent uses it |
+
+Each job prints one line that starts with `ok`, `fixed`, `skipped` or `failed`. Output is shown only for a failed job, at most 20 lines.
+
+```console
+$ cz-rs run
+fixed fmt 0.4s: src/app.js
+failed lint 1.2s: exit 1
+  src/app.js:3 'x' is never used
+```
+
+It exits 1 when a job failed, and 5 when a person has to accept the jobs first.
+
 ## Hook commands
 
-These are hidden from `--help`. `cz-rs setup` writes them into the hooks, and `pre-push` only when [protected branches](configuration.md#protected-branches) or [`code-owner`](rules.md#code-owner) are set.
+These are hidden from `--help`. `cz-rs setup` writes them into the hooks, and `pre-push` only when [protected branches](configuration.md#protected-branches) or [`code-owner`](rules.md#code-owner) are set, or a job runs there.
 
 | Command | Called by | Behaviour |
 |---|---|---|
-| `cz-rs pre-commit` | git | Checks content and author, exits 1 to stop the commit |
-| `cz-rs commit-msg <file>` | git | Removes AI credit lines from the message file, then checks it |
-| `cz-rs pre-push <remote> [<url>]` | git | Reads the refs from stdin, checks [protected branches](configuration.md#protected-branches) and [code owners](rules.md#code-owner), exits 1 to stop the push |
+| `cz-rs pre-commit` | git | Checks content and author, then runs jobs. Exits 1 to stop the commit |
+| `cz-rs commit-msg <file>` | git | Removes AI credit lines from the message file, checks it, then runs jobs |
+| `cz-rs pre-push <remote> [<url>]` | git | Reads the refs from stdin. Checks [protected branches](configuration.md#protected-branches) and [code owners](rules.md#code-owner), scans the commits that no remote has, then runs jobs. Exits 1 to stop the push |
 | `cz-rs agent-hook` | agents | Reads one JSON event on stdin and decides about its shell command |
 
 `commit-msg` accepts [messages that git words](#messages-that-git-words).
