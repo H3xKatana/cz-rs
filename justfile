@@ -52,6 +52,10 @@ bench *args:
     dev/cargo.sh build --workspace --locked --release
     PROFILE=release dev/run.sh python3 benches/bench.py "$@"
 
+# Replay agent sessions and print the refusals, questions, characters and time cz-rs adds
+velocity:
+    {{ cargo }} test --release -p cz-rs --locked --test velocity -- --nocapture --test-threads=1
+
 # Check that the agent hook stays small on long input
 stress *parts:
     dev/cargo.sh build --workspace --locked

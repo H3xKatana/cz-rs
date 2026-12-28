@@ -739,7 +739,9 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
                 _ => None,
             }
         }
-        "approve" if ours => Some("Only the user can approve. Ask them to run it.".into()),
+        "approve" if ours => {
+            Some("Only the user can approve. Ask them to run: cz-rs approve".into())
+        }
         "commit" => {
             // Finishing a merge or amending content writes no new message.
             let long = |a: &String| a.starts_with("--message") || a.starts_with("--file");
@@ -758,15 +760,16 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
                     .iter()
                     .any(|a| a.starts_with("--force") || a.starts_with('+')) =>
         {
-            Some("Force-push is blocked. Add a new commit and push normally.".into())
+            Some("Force-push is blocked. Add a new commit, then run: git push origin HEAD".into())
         }
         "push" if !(short('n') || has("--dry-run") || has("--help")) => Some(PUSHES),
         "reset" if has("--hard") => {
             Some("reset --hard discards work. Run: git stash push -u".into())
         }
-        "clean" if (short('f') || has("--force")) && !(short('n') || has("--dry-run")) => {
-            Some("clean -f deletes files. List them with: git clean -n, then ask the user.".into())
-        }
+        "clean" if (short('f') || has("--force")) && !(short('n') || has("--dry-run")) => Some(
+            "clean -f deletes files for good. Set them aside. Run: git stash push -u -- <paths>"
+                .into(),
+        ),
         "submodule" => {
             let at = rest.iter().position(|a| a == "foreach")?;
             let command: Vec<_> = rest[at + 1..]

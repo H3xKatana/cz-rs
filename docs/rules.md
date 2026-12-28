@@ -157,9 +157,9 @@ The guard refuses these commands from an agent, also inside chains, `bash -c`, `
 |---|---|
 | `git commit` | `cz-rs commit --type <type> --subject "<what changed>"` |
 | `--no-verify`, and `-n` for commit and am | Remove the option. Fix what the hook reports |
-| `git push --force`, `-f`, `--force-with-lease`, `+branch` | Add a new commit and push normally |
+| `git push --force`, `-f`, `--force-with-lease`, `+branch` | Add a new commit, then `git push` |
 | `git reset --hard` | `git stash push -u` |
-| `git clean -f` | List the files with `git clean -n`, then ask the user |
+| `git clean -f` | `git stash push -u -- <paths>`, which can be undone |
 | `cz-rs approve` | Ask the user to run it |
 
 `git commit --no-edit`, `--dry-run` and `--help` are allowed.

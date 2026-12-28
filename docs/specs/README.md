@@ -40,7 +40,7 @@ A stage is an order of work, not a version. "Built" means that the code and its 
 | routing | Split a messy tree when asked. The default is few commits | commit-core | 4 |
 | release | Next version, changelog, tag, release. See [SPEC-release.md](SPEC-release.md) | approval | 2 |
 | upgrade | New releases of `cz-rs` itself: notice, upgrade, rollback. See [SPEC-upgrade.md](SPEC-upgrade.md) | approval | 2, built |
-| evidence | Speed and token benchmarks | all | 4 |
+| evidence | Speed and token benchmarks. Limits in [SPEC-velocity.md](SPEC-velocity.md) | all | 4 |
 
 Approval and identity come first in stage 2: publishing without consent and committing as the wrong person cost users more than a badly formatted message.
 
