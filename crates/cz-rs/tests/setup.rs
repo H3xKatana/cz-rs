@@ -280,7 +280,14 @@ fn p1_setup_without_the_program_on_path_says_how_to_add_it() {
 fn p2_success_names_the_next_step() {
     let m = Machine::new();
     let text = out(&m.cz(&["setup"]));
-    has(&text, &["no agent found", "claude|codex|opencode|pi"]);
+    has(
+        &text,
+        &[
+            "this repo: git\n",
+            "no agent found",
+            "claude|codex|opencode|pi",
+        ],
+    );
     let text = m.setup("claude");
     has(&text, &["next: ", "cz-rs doctor"]);
     assert!(!text.contains("no agent found"), "{text}");

@@ -272,8 +272,8 @@ fn setup(repo: &Repo, mut agents: Vec<Agent>, undo: bool) -> Result<i32, Error> 
         println!("ok hooks removed");
         return Ok(0);
     }
-    let names: Vec<_> = agents.iter().map(|a| a.name()).collect();
-    println!("ok hooks active in this repo: git {}", names.join(" "));
+    let names: String = agents.iter().map(|a| format!(" {}", a.name())).collect();
+    println!("ok hooks active in this repo: git{names}");
     if agents.is_empty() {
         let known = Agent::ALL.map(Agent::name).join("|");
         println!("no agent found here. Name yours: cz-rs setup --agent <{known}>");
