@@ -1,0 +1,50 @@
+# Troubleshooting
+
+Each entry was reproduced with version 0.1.0 plus the unreleased safety features.
+
+## My change to `cz.toml` has no effect
+
+The committed version applies. Commit `cz.toml`, then the change counts. See [which value wins](configuration.md#which-value-wins).
+
+## The agent asks for approval again after I approved
+
+An approval covers one exact command. It is lost when:
+
+- the agent changes the command, even by one space
+- a new commit moves `HEAD`
+- the agent asks for another command first, because the newest request replaces the old one
+- ten minutes pass
+
+Tell the agent to repeat the exact command, and nothing else, right after `cz-rs approve`.
+
+## `exec: cz-rs: not found`
+
+Git cannot find `cz-rs`, and refuses the commit. The program that runs git has a different `PATH` from your terminal. Put `cz-rs` in a folder on that `PATH`.
+
+## `cz-rs is not on your PATH, so the hooks could not run it`
+
+`cz-rs setup` stops before it writes anything. Put `cz-rs` in a folder on your `PATH` and run setup again.
+
+## `is not ours to edit. Add this line to it, then run setup again`
+
+The repo already has a git hook, for example from Husky. Setup never edits it. Add the printed line to the named file and run setup again. The agent hooks are already installed at that point.
+
+## `differs from the cz-rs version. Move it away and run setup again`
+
+The opencode or pi plugin was edited, or it comes from another version of `cz-rs`. If you did not edit it, delete it and run setup again.
+
+## `ok hooks active in this repo: git`, and no agent is named
+
+Setup found no agent. Its program is not on the `PATH`, and the repo has no folder for it. Name it: `cz-rs setup --agent claude`.
+
+## `HEAD has moved since that attempt`
+
+You committed something after the failed attempt, so `--retry` refuses. The error prints the old message. Stage the right files and commit again with it.
+
+## A warning appears only after I fix an error
+
+When something blocks, only the blocking findings are printed. Run `cz-rs check` again after the fix.
+
+## The identity entry is ignored
+
+The key must match the URL of the remote `origin` exactly, upper and lower case included. `[identity."acme"]` does not match `github.com/Acme/web`.

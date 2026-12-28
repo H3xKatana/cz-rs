@@ -1,0 +1,147 @@
+# Rules
+
+Each rule is set to `block`, `warn` or `off` under `[rules]` in [the configuration](configuration.md). A blocked commit does not happen. A warning is printed and the commit goes through. In [strict mode](configuration.md#strict-mode), warnings block too.
+
+The rules apply to `cz-rs commit` and, after `cz-rs setup`, to plain `git commit`.
+
+## Message rules
+
+A message has the form `type(scope): subject`. The scope is optional, and `!` before the colon marks a breaking change. A header without that form, or an empty subject, always blocks.
+
+### `header-length`
+
+Default: `block`. The first line is longer than `max_header`, 72 characters by default.
+
+**Fix:** move the reason to `--body`.
+
+### `unknown-type`
+
+Default: `block`. The type is not in `[types]`. The error lists the accepted ones.
+
+**Fix:** use a listed type, or add yours to `[types]`.
+
+### `unknown-scope`
+
+Default: `block`. The scope is not in `scopes`. While that list is empty, any scope passes.
+
+**Fix:** use a listed scope, leave the scope out, or add it to `scopes`.
+
+### `vague-subject`
+
+Default: `block`. Every word of the subject is a filler word, such as "fixed stuff", "wip" or "update files".
+
+**Fix:** name the thing that changed. `update login redirect` passes.
+
+### `trailing-period`
+
+Default: `warn`. The subject ends with a period.
+
+**Fix:** remove it.
+
+## Content rules
+
+The scanner reads the lines and files that a commit adds. Lines that you remove, and lines that were there before, are not reported. It does not read the commit message. For a line longer than 64 KB it reads only the start.
+
+A finding shows the file, the line and the kind, never the value. After 20 findings, the rest is a count.
+
+To allow a file or a folder on purpose, add it to [`scan.allow_paths`](configuration.md#allowed-paths). There is no way to allow a single line.
+
+### `secret`
+
+Default: `block`. The line contains one of these:
+
+- a private key header
+- a token in a known format: GitHub, GitLab, Anthropic, OpenAI, OpenRouter, Stripe, Slack, npm, PyPI, Hugging Face, Google, AWS
+- a password inside a URL
+- a random-looking value of 12 or more characters, given to a name that contains `password`, `passwd`, `secret`, `token`, `api_key`, `private_key` or `access_key`. Without quotes, this counts only in settings files such as `.env`, `.yml` and `.toml`
+
+Placeholders that contain words such as `example`, `your`, `test` or `changeme` pass, and so do references to variables.
+
+**Fix:** remove the value and read it from the environment. If the value was ever committed or pushed, replace it at the service that issued it. Removing the line does not undo the leak.
+
+### `personal-data`
+
+Default: `warn`. The line contains an email address, a card number, a bank account number (IBAN), an international phone number, or a home folder path with a user name.
+
+Addresses at `example.com`, `example.org` and `example.net`, no-reply addresses and your own `user.email` pass.
+
+**Fix:** use a reserved example address, or a path such as `~/project`.
+
+### `risky-file`
+
+Default: `block`. The file name belongs to one of these groups:
+
+- environment files: `.env`, `.env.production`, `prod.env`. Names with `example`, `sample`, `template`, `dist` or `defaults` pass
+- keys: `.pem`, `.key`, `.p12`, `.pfx`, `.jks`, `.keystore`, `.kdbx`, `.ppk`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`
+- credential stores: `.netrc`, `.pypirc`, `.npmrc`, `.pgpass`, `.htpasswd`, `.git-credentials`, `credentials.json`, `auth.json`, `service-account.json`, `kubeconfig`, `terraform.tfstate`, `terraform.tfvars`
+- data: `.sqlite`, `.sqlite3`, `.db`, `.dump`, `.rdb`, `.bak`
+
+**Fix:** run `git restore --staged <file>` and add the file to `.gitignore`. `cz-rs check` prints the line to add.
+
+### `junk-file`
+
+Default: `block`. The file is in a dependency or cache folder (`node_modules`, `__pycache__`, `.venv`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.terraform`, `.gradle`, `.next`), is a system file (`.DS_Store`, `Thumbs.db`, `desktop.ini`), or ends in `.log`, `.pyc`, `.swp` or `.orig`.
+
+**Fix:** the same as for `risky-file`.
+
+### `large-file`
+
+Default: `block`. The file is larger than 5 MB. The limit is fixed.
+
+**Fix:** store the file elsewhere, or use Git LFS.
+
+### `ignored-file`
+
+Default: `warn`. The file is staged although `.gitignore` excludes it.
+
+**Fix:** unstage it, or remove the line from `.gitignore`.
+
+## Author rule
+
+### `wrong-author`
+
+Default: `block`. The author is not the person that [`identity`](configuration.md#identity) names for this repo. Without a matching entry, the author must not be a coding agent, such as "Claude Code" or "Codex".
+
+**Fix:** run the `git config` command that the error prints.
+
+An author given as `-- --author=...` is checked by the `pre-commit` hook, so only after `cz-rs setup`.
+
+## Approval rule
+
+### `approval`
+
+Default: `block`. An agent wants to run something that other people see, or that changes its own rules. A person has to agree first. `warn` means the same as `block`. See [which value wins](configuration.md#which-value-wins) before you turn it off.
+
+| Command by an agent | Needs approval |
+|---|---|
+| `git push` | always, except `--dry-run` |
+| `gh pr`, `gh issue` | create, comment, edit, review, ready, merge, close, reopen, delete, lock, transfer |
+| `gh release` | create, edit, upload, delete |
+| `gh repo` | create, edit, rename, archive, fork, delete |
+| `gh gist` | create, edit, delete |
+| `gh secret`, `gh variable` | set, delete |
+| `gh workflow` | run, enable, disable |
+| `gh api` | every request that is not a read |
+| `npm`, `pnpm`, `yarn`, `bun`, `cargo`, `poetry`, `uv` | `publish` |
+| `twine` | `upload` |
+| `docker`, `podman` | `push` |
+| `cz-rs commit` | in strict mode, or while `cz.toml` differs from `HEAD` |
+
+**Allow it:** answer the agent's own dialog. If it has none, run [`cz-rs approve`](commands.md#cz-rs-approve) and tell the agent to repeat the command.
+
+## Refusals without a setting
+
+The guard refuses these commands from an agent, also inside chains, `bash -c`, `$(...)` and wrappers such as `timeout`. They cannot be configured. Commands that you type yourself are not affected.
+
+| Command | What to do instead |
+|---|---|
+| `git commit` | `cz-rs commit --type <type> --subject "<what changed>"` |
+| `--no-verify`, and `-n` for commit and am | Remove the option. Fix what the hook reports |
+| `git push --force`, `-f`, `--force-with-lease`, `+branch` | Add a new commit and push normally |
+| `git reset --hard` | `git stash push -u` |
+| `git clean -f` | List the files with `git clean -n`, then ask the user |
+| `cz-rs approve` | Ask the user to run it |
+
+`git commit --no-edit`, `--dry-run` and `--help` are allowed.
+
+The guard does not know every dangerous command. `git checkout -- .`, `git branch -D` and `git stash drop` pass. See [what it cannot stop](architecture.md#trust-boundary).

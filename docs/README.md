@@ -1,0 +1,15 @@
+# cz-rs documentation
+
+**Use it**
+
+- [Commands](commands.md): every command, its options and exit codes
+- [Configuration](configuration.md): every setting, its default, and which file wins
+- [Rules](rules.md): what each rule and refusal means, and how to fix or allow it
+- [Troubleshooting](troubleshooting.md): messages that surprise people
+- [Integrations](integrations/): setup for each agent
+
+**Understand it**
+
+- [Architecture](architecture.md): the path of a commit, the modules, and what the tool cannot stop
+- [Decision records](adr/README.md): what was decided, and what was rejected
+- [Goal and capability map](specs/README.md): what is built and what is planned
