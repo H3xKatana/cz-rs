@@ -786,13 +786,15 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
     match sub {
         "commit" if checked && skips_hooks => Some(KEEP_HOOKS.into()),
         "commit" if checked => (!harmless(given)).then_some(Stop::Commit),
-        "pr" | "ship" | "issue" | "stack" | "queue" if ours => {
+        "release" if ours && has("--branch") && !harmless(rest) => Some(Stop::Commit),
+        "pr" | "ship" | "issue" | "stack" | "queue" | "release" if ours => {
             if !only_dir || harmless(rest) {
                 return None;
             }
             match (sub, rest.first().map(String::as_str)) {
                 ("pr" | "ship", _) => Some(OPENS_PR),
                 ("issue", _) => Some(Stop::Own("opens an issue")),
+                ("release", _) if has("--push") => Some(Stop::Own("publishes a release")),
                 ("stack", Some("submit")) => Some(Stop::Own("pushes a stack")),
                 ("stack", Some("land")) => Some(Stop::Own("merges a pull request")),
                 ("queue", Some("add" | "remove")) => Some(Stop::Own("changes the merge queue")),

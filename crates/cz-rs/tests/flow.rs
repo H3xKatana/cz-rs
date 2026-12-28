@@ -1079,3 +1079,49 @@ fn f25_f26_split_prints_commands_that_work_and_changes_nothing() {
     w.stage("b", "x");
     assert!(w.no(&["split"]).contains("staged already"));
 }
+
+impl World {
+    /// What the agent hook answers when an agent in `dir` wants to run `command`.
+    fn decide(&self, dir: &Path, command: &str) -> String {
+        let event = serde_json::json!({ "tool_input": { "command": command }, "cwd": dir });
+        write(self.0.path().join("event"), &event.to_string());
+        let ask = "cz-rs agent-hook <\"$HOME/../event\"";
+        out(&self.run(dir, "sh", &["-c", ask]))
+    }
+}
+
+#[test]
+fn f18_strict_mode_does_not_block_a_branch_name() {
+    let w = World::new();
+    w.git(&["switch", "-q", "-c", "patch-1"]);
+    w.git(&[
+        "remote",
+        "add",
+        "upstream",
+        w.0.path().join("origin.git").to_str().unwrap(),
+    ]);
+    w.stage("a", "x");
+    let o = w.cz(&ADD);
+    assert!(
+        o.status.success() && err(&o).contains("patch-1"),
+        "{}",
+        err(&o)
+    );
+}
+
+#[test]
+fn l5_a_release_branch_needs_approval_in_strict_mode() {
+    let w = World::released();
+    let branch = "cz-rs release --version 0.2.0 --branch";
+    assert_eq!(w.decide(&w.app(), branch), "");
+    write(
+        w.0.path().join("home/.config/cz/config.toml"),
+        "mode = 'strict'\n",
+    );
+    let answer = w.decide(&w.app(), branch);
+    assert!(
+        answer.contains("deny") && answer.contains("strict mode"),
+        "{answer}"
+    );
+    assert_eq!(w.decide(&w.app(), "cz-rs release"), "");
+}

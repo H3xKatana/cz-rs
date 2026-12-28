@@ -45,7 +45,7 @@ These names hide git aliases of the same name. `git <alias>` still runs them.
 - **F17** The record belongs to the worktree, so one agent cannot undo the action of an agent in another worktree. It holds one action.
 
 ## Branch name rule
-- **F18** `branch-name` (warn) checks the current branch on every commit. `main`, `master`, `develop`, the base and a detached `HEAD` pass. `[branch] types` changes the prefixes. In strict mode it blocks, as every warning does.
+- **F18** `branch-name` (warn) checks the current branch on every commit. `main`, `master`, `develop`, the base and a detached `HEAD` pass. `[branch] types` changes the prefixes. It stays a warning in strict mode, because a fork may have to use a name someone else chose.
 
 ## Split
 - **F25** Only on request. It groups changed files into at most three commits: CI, documentation, and everything else, because code, its tests and its dependencies belong together. It prints the commands and changes nothing. The caller runs them or not.

@@ -75,7 +75,8 @@ pub fn check(repo: &Repo, config: &Config, git_args: &[String]) -> Result<Vec<Fi
     }
     let branch = repo.output(&["branch", "--show-current"])?;
     if let Some(text) = flow::name_problem(repo, config, &branch) {
-        let level = config.effective(config.rules.branch_name);
+        // Not raised by strict mode: a fork may have to use a name someone else chose.
+        let level = config.rules.branch_name;
         found.push(Finding { level, text });
     }
     found.retain(|f| f.level != Level::Off);
