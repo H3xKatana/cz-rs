@@ -7,7 +7,7 @@ use std::{
 };
 
 /// Git hooks, and the call each one makes.
-const GIT_HOOKS: [(&str, &str); 2] = [
+pub(crate) const GIT_HOOKS: [(&str, &str); 2] = [
     ("commit-msg", "cz-rs commit-msg \"$1\""),
     ("pre-commit", "cz-rs pre-commit"),
 ];

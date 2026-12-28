@@ -8,8 +8,7 @@ mod upgrade;
 use clap::{Args, Parser, Subcommand};
 use cz_core::setup::Agent;
 use cz_core::{
-    approve, commit, config, doctor, global, guard, hooks, owners, pr, queue, scan, setup,
-    stack,
+    approve, commit, config, doctor, global, guard, hooks, owners, pr, queue, scan, setup, stack,
 };
 use cz_core::{Config, Error, Finding, Message, Repo};
 use std::{
