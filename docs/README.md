@@ -13,4 +13,5 @@
 - [Architecture](architecture.md): the path of a commit, the modules, and what the tool cannot stop
 - [Benchmarks](benchmarks.md): what each command costs, and how to measure it
 - [Decision records](adr/README.md): what was decided, and what was rejected
+- [What helps coding agents](research/agent-performance.md): the studies behind our limits
 - [Goal and capability map](specs/README.md): what is built and what is planned
