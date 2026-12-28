@@ -680,9 +680,11 @@ fn personal(text: &str, own_email: &str) -> Option<&'static str> {
     {
         return Some("email address");
     }
+    let has_digit = text.bytes().any(|b| b.is_ascii_digit());
+    let numbers = if has_digit { text } else { "" };
     let digits = |c: char| c.is_ascii_digit() || c == ' ' || c == '-';
     let mut start = 0;
-    for run in text.split(|c| !digits(c)) {
+    for run in numbers.split(|c| !digits(c)) {
         let (before, after) = (&text[..start], &text[start + run.len()..]);
         start += run.len() + after.chars().next().map_or(0, char::len_utf8);
         if run.len() < 15 {
@@ -712,7 +714,7 @@ fn personal(text: &str, own_email: &str) -> Option<&'static str> {
             return Some("card number");
         }
     }
-    if text
+    if numbers
         .split(|c: char| !c.is_ascii_alphanumeric())
         .any(is_iban)
     {
