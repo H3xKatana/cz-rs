@@ -207,8 +207,9 @@ impl Parser<'_> {
         if words.is_empty() {
             return;
         }
-        for (_, owner) in heredocs.iter_mut() {
-            owner.get_or_insert(self.done.len());
+        // Those without a command are the newest, so one line full of heredocs stays cheap.
+        for (_, owner) in heredocs.iter_mut().rev().take_while(|h| h.1.is_none()) {
+            *owner = Some(self.done.len());
         }
         self.done.push(Simple {
             words,

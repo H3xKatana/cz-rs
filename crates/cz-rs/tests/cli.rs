@@ -668,6 +668,7 @@ fn r6_agent_hook_stays_small_on_long_commands() {
         "$'",
         "echo \"a\" ",
         "cat <<A\n",
+        "cat <<A; ",
         "git -c a=b ",
         "a; ",
         "cat <<A | bash\n",
