@@ -796,22 +796,29 @@ pub fn finish(
         let all = worktrees(&main)?;
         let tree = all.iter().find(|w| w.branch.as_deref() == Some(&branch));
         let own = tree.is_some_and(|w| Some(&w.path) == here.as_ref());
-        let result = match judge(&main, &base, config, &branch, tree, options) {
-            Ok(_) if options.all && (own || tree.is_some_and(|w| w.main)) => {
-                Err(format!("merged, but in use. Run: cz-rs finish {branch}"))
-            }
-            Ok(found) if options.dry_run => Ok(found),
-            Ok(found) => remove(&main, &base, config, &branch, tree, &found, options).map(|kept| {
-                removed.push(kept);
-                if tree.is_some_and(|w| w.main) {
-                    left = Some(branch.clone());
-                } else if own {
-                    go_to = Some(all[0].path.clone());
-                }
-                found
-            }),
-            Err(why) => Err(why),
+        // Only a person who names the branch knows that nobody works there any more.
+        let in_use = |found: &Finished| match (options.all, &found.worktree) {
+            (false, _) => None,
+            (true, _) if own || tree.is_some_and(|w| w.main) => Some("in use here".into()),
+            (true, path) => path.as_deref().and_then(trees::in_use),
         };
+        let result = judge(&main, &base, config, &branch, tree, options).and_then(|found| {
+            if let Some(why) = in_use(&found) {
+                let next = format!("Remove it anyway: cz-rs finish {branch}");
+                return Err(format!("merged, but {why}. {next}"));
+            }
+            if options.dry_run {
+                return Ok(found);
+            }
+            let kept = remove(&main, &base, config, &branch, tree, &found, options)?;
+            removed.push(kept);
+            if tree.is_some_and(|w| w.main) {
+                left = Some(branch.clone());
+            } else if own {
+                go_to = Some(all[0].path.clone());
+            }
+            Ok(found)
+        });
         outcomes.push(Outcome { branch, result });
     }
     if !removed.is_empty() {

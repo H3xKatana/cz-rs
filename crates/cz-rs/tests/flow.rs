@@ -407,6 +407,7 @@ fn f10_f13_finish_removes_a_squash_merged_branch_and_undo_restores_it() {
     w.upstream("base", "One!\ntwo\nthree\n");
     write(dir.join("target/debug/app"), "x");
     write(w.app().join(".git/info/exclude"), "target/\n");
+    w.age(&dir);
     assert!(w
         .ok(&["finish", "--all", "--dry-run"])
         .contains("would remove feat/a"));
@@ -566,6 +567,41 @@ fn finish_a_branch_whose_folder_was_deleted_by_hand() {
     fs::remove_dir_all(w.tree("feat-a")).unwrap();
     w.ok(&["finish", "feat/a"]);
     assert_eq!(w.branches(), "main");
+}
+
+#[test]
+fn f10a_finish_all_leaves_a_worktree_that_may_be_in_use() {
+    let w = World::new();
+    for name in ["recent", "running", "old"] {
+        w.ok(&["start", &format!("feat/{name}"), "-w"]);
+        let dir = w.tree(&format!("feat-{name}"));
+        w.save(&dir, name, "x\n", "feat: add it");
+        w.squash(&format!("feat/{name}"));
+    }
+    w.age(&w.tree("feat-running"));
+    w.age(&w.tree("feat-old"));
+    let folder = w.tree("feat-running").join("deep");
+    fs::create_dir(&folder).unwrap();
+    let mut process = w.command(&folder, "sleep", &["60"]).spawn().unwrap();
+    let shown = w.ok(&["finish", "--all", "--dry-run"]);
+    let done = w.ok(&["finish", "--all"]);
+    let cleaned = w.ok(&["trees", "clean", "--apply", "--idle", "0"]);
+    w.ok(&["finish", "feat/running"]);
+    process.kill().unwrap();
+    process.wait().unwrap();
+    for text in [&shown, &done] {
+        let kept = "kept feat/recent: merged, but used just now. Remove it anyway: cz-rs finish feat/recent";
+        assert!(text.contains(kept), "{text}");
+        assert!(text.contains("feat/old and "), "{text}");
+        if cfg!(target_os = "linux") {
+            let kept = format!("kept feat/running: merged, but process {} is", process.id());
+            assert!(text.contains(&kept), "{text}");
+        }
+    }
+    if cfg!(target_os = "linux") {
+        assert!(cleaned.contains("kept feat/running: process "), "{cleaned}");
+    }
+    assert!(!w.tree("feat-running").exists());
 }
 
 // Undo

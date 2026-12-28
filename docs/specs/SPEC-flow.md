@@ -38,6 +38,7 @@ These names hide git aliases of the same name. `git <alias>` still runs them.
 
 ## Finish
 - **F10** A branch is merged only when that is proven: its last commit is in the base, or the base at some commit already contained every change of the branch. The second covers squash and rebase merges. A branch without commits of its own is kept: an agent may just have started it.
+- **F10a** `--all` keeps a merged worktree that someone may still work in: a commit or switch there within the last hour, or a running process whose working folder is inside, where the system shows it (Linux, processes of the same user). It says which. Naming the branch removes it.
 - **F11** Kept with the reason: a dirty worktree, a locked worktree, commits that are not in the base, the base itself, and edits hidden with `skip-worktree` or `assume-unchanged`.
 - **F12** Ignored files are lost with a worktree, so they keep it, except dependency and build folders, caches and logs. `--discard-ignored` removes them too.
 - **F13** Each removal prints the commit and the commands that restore it. Nothing on a remote is deleted.
@@ -46,7 +47,7 @@ These names hide git aliases of the same name. `git <alias>` still runs them.
 ## Trees
 - **F27** The overview changes nothing and takes no lock, so it never disturbs a running agent. It compares with the base as last fetched. `--json` has the same facts as an array.
 - **F28** `trees open` prints only the path on stdout, so an agent can use it directly. An existing worktree is reused, one that another agent is creating is waited for, a branch that is only on the remote is fetched, and a folder deleted by hand is made again. Two calls at once get the same folder.
-- **F29** `trees clean` removes a linked worktree and its branch when the branch is merged (F10) or never had a commit, and nothing happened there for a day (`--idle <days>`): an agent may still stand in a worktree that was merged a moment ago. When only the folder is missing, git's record of it goes and the branch stays. F11 to F13 apply. The worktree it runs in, locked ones, those being created, and those without a branch are kept.
+- **F29** `trees clean` removes a linked worktree and its branch when the branch is merged (F10) or never had a commit, and nothing happened there for a day (`--idle <days>`): an agent may still stand in a worktree that was merged a moment ago. When only the folder is missing, git's record of it goes and the branch stays. F11 to F13 apply. The worktree it runs in, locked ones, those being created, and those without a branch are kept, and so is one with a running process in it (F10a).
 - **F30** `[trees] copy` and `link` name ignored files a new worktree needs, such as `.env` or `node_modules`. Only files inside the repository that git ignores in both places are taken, nothing is overwritten, and their content is never printed. An unchanged copy does not keep a worktree from being removed, a changed one does.
 
 ## Undo
@@ -64,7 +65,6 @@ These names hide git aliases of the same name. `git <alias>` still runs them.
 ## Not included
 - Stacked branches: another module builds them. `start` always starts from the base.
 - Rebase, conflict resolution, stash, and deleting branches on a remote.
-- Knowing whether a program still runs in a worktree. `finish` removes a merged and clean one at once, `trees clean` only after a day.
 - Undo of a release, of more than one action, or of plain git commands.
 - Splitting the changes inside one file.
 

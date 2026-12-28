@@ -17,6 +17,8 @@ use std::{
 /// Git locks a worktree with this reason while it is still writing the files.
 const BEING_MADE: &str = "initializing";
 const DAY: u64 = 24 * 60 * 60;
+/// `finish --all` leaves a worktree alone for this long after the last commit or switch in it.
+const RECENT: u64 = 60 * 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -73,6 +75,33 @@ fn last_activity(path: &Path, files: &[String]) -> Option<u64> {
     let edited = files.iter().take(1000);
     own.chain(edited.filter_map(|f| changed_at(&path.join(f))))
         .max()
+}
+
+/// Why an agent may still be working in this worktree.
+pub(crate) fn in_use(path: &Path) -> Option<String> {
+    if let Some(id) = process_in(path) {
+        return Some(format!("process {id} is running there"));
+    }
+    let idle = now().saturating_sub(last_activity(path, &[])?);
+    (idle < RECENT).then(|| format!("used {}", ago(idle)))
+}
+
+/// A process whose working folder is inside. The system shows only processes of the same user.
+#[cfg(target_os = "linux")]
+fn process_in(path: &Path) -> Option<String> {
+    let path = path.canonicalize().ok()?;
+    let mut all = fs::read_dir("/proc").ok()?.flatten();
+    let found = all.find(|process| {
+        let dir = fs::read_link(process.path().join("cwd"));
+        dir.is_ok_and(|dir| dir.starts_with(&path))
+    })?;
+    Some(found.file_name().to_string_lossy().into())
+}
+
+/// Not known without another program.
+#[cfg(not(target_os = "linux"))]
+fn process_in(_: &Path) -> Option<String> {
+    None
 }
 
 /// Every worktree, the main checkout first. Compares with the base as it was last fetched.
@@ -419,6 +448,9 @@ fn clean_one(
     options: &CleanOptions,
     removed: &mut Vec<undo::Removed>,
 ) -> Result<(String, String), String> {
+    if let Some(id) = process_in(&tree.path) {
+        return Err(format!("process {id} is running there"));
+    }
     match tree.locked.as_deref() {
         Some(BEING_MADE) => return Err("being created".into()),
         Some(why) => return Err(format!("locked {why}").trim_end().into()),
