@@ -35,7 +35,7 @@ flowchart LR
 - **L3** The user's own file can tighten a repo's rules. A repo cannot loosen them.
 - **L4** The guard uses the same function for an agent's `git push`, from what is known without fetching. It skips command lines that change folder or branch first. The hook still sees those.
 - **L5** `cz-rs pr` and `cz-rs ship` use the check too, so they work without the hook. `ship --merge` and `stack land` refuse a method that the file forbids.
-- **L6** `setup` installs the `pre-push` hook, and `doctor` asks for it, only when `[protect]` or `code-owner` is set. For a hook that is not ours, the line to add passes on the input that git gives.
+- **L6** `setup` installs the `pre-push` hook, and `doctor` asks for it, only when `[protect]` or `code-owner` is set, or when a job or lefthook runs there (J12 in [SPEC-hooks.md](SPEC-hooks.md)). For a hook that is not ours, the line to add passes on the input that git gives.
 
 ## Server
 - **R1** `cz-rs protect` compares and changes nothing. Exit code 3 means a difference, for CI.

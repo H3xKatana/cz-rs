@@ -11,14 +11,15 @@ use cz_core::jobs::{self, Hook, Scope, State};
 use cz_core::scan::Source;
 use cz_core::setup::Agent;
 use cz_core::{
-    approve, commit, config, doctor, global, guard, hooks, owners, pr, queue, scan, setup, stack,
+    approve, commit, config, doctor, global, guard, hooks, lefthook, owners, pr, queue, scan,
+    setup, stack,
 };
 use cz_core::{Config, Error, Finding, Level, Message, Repo};
 use std::{
     env,
     ffi::OsString,
     fs,
-    io::{self, IsTerminal, Read},
+    io::{self, IsTerminal, Read, Write},
     iter,
     path::PathBuf,
     time::Duration,
@@ -84,6 +85,11 @@ enum Cmd {
     },
     /// Run the jobs from cz.toml, as the git hooks do
     Run(RunArgs),
+    /// Print the jobs of a lefthook configuration in our format
+    Import {
+        /// JSON or TOML [default: what lefthook reads in this repo]
+        file: Option<PathBuf>,
+    },
     /// Push the branch if needed, then open or update its pull request
     Pr(github::PrArgs),
     /// Open an issue, after looking for the same one
@@ -147,7 +153,7 @@ enum Cmd {
     PrePush {
         /// The remote and its address, as git gives them
         #[arg(hide = true)]
-        remote: Vec<String>,
+        remote: Vec<OsString>,
     },
     #[command(external_subcommand)]
     Git(Vec<OsString>),
@@ -338,6 +344,7 @@ fn perform(repo: Repo, command: Option<Cmd>) -> Result<i32, Error> {
         Some(Cmd::Approve) => approve(&repo),
         Some(Cmd::Pause { time, end }) => pause(&repo, time.as_secs(), end),
         Some(Cmd::Run(args)) => run_by_hand(&repo, args),
+        Some(Cmd::Import { file }) => import(&repo, file),
         Some(Cmd::Pr(args)) => github::pr(&repo, args),
         Some(Cmd::Issue(command)) => github::issue(&repo, command),
         Some(Cmd::Watch { number, args }) => github::watch(&repo, number, None, &args),
@@ -353,16 +360,17 @@ fn perform(repo: Repo, command: Option<Cmd>) -> Result<i32, Error> {
         Some(Cmd::PreCommit) => {
             let config = config::load(&repo)?;
             warn(&hooks::pre_commit(&repo, &config)?);
-            run_hook(&repo, &config, Hook::PreCommit, &Scope::Staged)
+            run_hook(&repo, &config, Hook::PreCommit, &Scope::Staged, &[], "")
         }
         Some(Cmd::AgentHook { global }) => agent_hook(repo, global),
         Some(Cmd::CommitMsg { file }) => {
             let config = config::load(&repo)?;
             warn(&hooks::commit_msg(&repo, &config, &file)?);
+            let args = [file.clone().into_os_string()];
             let file = std::path::absolute(&file).map_err(|e| e.to_string())?;
             let before = fs::read(&file).ok();
             let scope = Scope::Message(file.clone());
-            let code = run_hook(&repo, &config, Hook::CommitMsg, &scope)?;
+            let code = run_hook(&repo, &config, Hook::CommitMsg, &scope, &args, "")?;
             // A job may have rewritten the message.
             if fs::read(&file).ok() != before {
                 warn(&hooks::commit_msg(&repo, &config, &file)?);
@@ -372,10 +380,15 @@ fn perform(repo: Repo, command: Option<Cmd>) -> Result<i32, Error> {
         Some(Cmd::PrePush { remote }) => {
             let config = config::load(&repo)?;
             let input = io::read_to_string(io::stdin()).map_err(|e| e.to_string())?;
-            let name = remote.first().map_or("", String::as_str);
-            warn(&hooks::pre_push(&repo, &config, name, &input)?);
+            let name = remote.first().map(|r| r.to_string_lossy());
+            warn(&hooks::pre_push(
+                &repo,
+                &config,
+                &name.unwrap_or_default(),
+                &input,
+            )?);
             let scope = Scope::Push(hooks::unpushed_tips(&repo, &input));
-            run_hook(&repo, &config, Hook::PrePush, &scope)
+            run_hook(&repo, &config, Hook::PrePush, &scope, &remote, &input)
         }
         Some(Cmd::Upgrade(args)) => upgrade::run(&repo, &args),
         Some(Cmd::Owners { since }) => owners(&repo, since.as_deref()),
@@ -876,13 +889,36 @@ fn run_by_hand(repo: &Repo, args: RunArgs) -> Result<i32, Error> {
     Ok(code)
 }
 
-fn run_hook(repo: &Repo, config: &Config, hook: Hook, scope: &Scope) -> Result<i32, Error> {
-    let list: Vec<_> = config.jobs.iter().filter(|(_, j)| j.on == hook).collect();
-    if list.is_empty() {
-        return Ok(0);
-    }
+/// Our jobs, then lefthook when the repo uses it. `args` and `input` are what git gave the hook.
+fn run_hook(
+    repo: &Repo,
+    config: &Config,
+    hook: Hook,
+    scope: &Scope,
+    args: &[OsString],
+    input: &str,
+) -> Result<i32, Error> {
     jobs::ensure_accepted(repo, config)?;
-    run_jobs(repo, &list, scope)
+    let list: Vec<_> = config.jobs.iter().filter(|(_, j)| j.on == hook).collect();
+    let code = run_jobs(repo, &list, scope)?;
+    if code != 0 {
+        return Ok(code);
+    }
+    let passed = lefthook::run(repo, hook.name(), args, input, &mut |text| {
+        let mut screen = io::stdout();
+        let _ = screen.write_all(text).and_then(|()| screen.flush());
+    })?;
+    Ok(i32::from(!passed))
+}
+
+fn import(repo: &Repo, file: Option<PathBuf>) -> Result<i32, Error> {
+    let found = lefthook::import(repo, file.as_deref())?;
+    print!("{}", found.jobs);
+    for what in &found.left {
+        eprintln!("not translated: {what}");
+    }
+    eprintln!("next: put the jobs you want in cz.toml and commit it, remove the lefthook files, then run: lefthook uninstall; cz-rs setup; cz-rs approve");
+    Ok(0)
 }
 
 fn run_jobs(repo: &Repo, list: &[(&String, &jobs::Job)], scope: &Scope) -> Result<i32, Error> {

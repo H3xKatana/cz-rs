@@ -1,4 +1,4 @@
-use crate::{config, git::at, jobs::Hook, protect, Config, Error, Repo};
+use crate::{config, git::at, jobs, lefthook, protect, Config, Error, Repo};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
@@ -13,8 +13,9 @@ pub(crate) const GIT_HOOKS: [(&str, &str); 2] = [
     ("pre-commit", "cz-rs pre-commit"),
 ];
 
-/// Installed only when the configuration asks for a check of pushes, or a job runs there.
+/// Installed only when the configuration asks for a check of pushes, or a job or lefthook runs there.
 const PRE_PUSH: (&str, &str) = ("pre-push", "cz-rs pre-push \"$@\"");
+pub(crate) const ALL_HOOKS: [(&str, &str); 3] = [GIT_HOOKS[0], GIT_HOOKS[1], PRE_PUSH];
 /// The line for someone else's hook. It hands on what git wrote to the hook, because another tool
 /// such as Git LFS reads that too.
 const PRE_PUSH_BY_HAND: &str = "t=$(mktemp) && cat >\"$t\" && cz-rs pre-push \"$@\" <\"$t\" || { rm -f \"$t\"; exit 1; }; exec <\"$t\"; rm \"$t\"";
@@ -23,8 +24,10 @@ const PRE_PUSH_BY_HAND: &str = "t=$(mktemp) && cat >\"$t\" && cz-rs pre-push \"$
 pub(crate) fn git_hooks(repo: &Repo) -> Vec<(&'static str, &'static str)> {
     let mut hooks = GIT_HOOKS.to_vec();
     // `doctor` reports a configuration that does not load.
-    let has_job = |c: &Config| c.jobs.values().any(|job| job.on == Hook::PrePush);
-    if config::load(repo).is_ok_and(|c| protect::is_on(&c) || has_job(&c)) {
+    let has_job = |c: &Config| c.jobs.values().any(|job| job.on == jobs::Hook::PrePush);
+    if config::load(repo).is_ok_and(|c| protect::is_on(&c) || has_job(&c))
+        || lefthook::uses(repo, PRE_PUSH.0)
+    {
         hooks.push(PRE_PUSH);
     }
     hooks
@@ -240,11 +243,15 @@ pub fn run(repo: &Repo, agents: &[Agent], undo: bool) -> Result<Report, Error> {
     }
     let mut report = Report::default();
     let hooks = match undo {
-        true => [&GIT_HOOKS[..], &[PRE_PUSH]].concat(),
+        true => ALL_HOOKS.to_vec(),
         false => git_hooks(repo),
     };
+    let lefthook_first = !undo && lefthook_came_first(repo)?;
     for (name, call) in hooks.iter().copied() {
         let (hook, by_hand) = plan_git_hook(repo, name, call, undo)?;
+        if hook.is_some() {
+            plans.extend(plan_lefthook(repo, name, call, undo)?);
+        }
         plans.extend(hook);
         let line = match undo {
             true => String::new(),
@@ -262,6 +269,9 @@ pub fn run(repo: &Repo, agents: &[Agent], undo: bool) -> Result<Report, Error> {
             Some(_) => report.wrote.push(path),
             None => report.removed.push(path),
         }
+    }
+    if lefthook_first {
+        jobs::accept(repo, &[lefthook::CAME_FIRST.to_string()])?;
     }
     if undo {
         for agent in agents {
@@ -359,6 +369,79 @@ pub(crate) fn is_only_ours(repo: &Repo, root: &Path, file: &str, tracked: bool) 
     let before = repo.output(&["show", &format!("HEAD:{file}")]).ok();
     let before = before.and_then(|text| read(&text));
     before.is_some() && before == read(rest.as_deref().unwrap_or("{}"))
+}
+
+/// Only in hooks that lefthook wrote. It looks for this word itself.
+const LEFTHOOK: &str = "LEFTHOOK";
+
+/// Where lefthook's own hook waits behind ours. `lefthook uninstall` finds it there too.
+pub(crate) fn saved_hook(repo: &Repo, name: &str) -> Result<PathBuf, String> {
+    Ok(common_dir(repo)?
+        .join("hooks")
+        .join(format!("{name}.lefthook")))
+}
+
+/// Moves lefthook's hook behind ours, or forgets it on undo, when `plan_git_hook` put it back.
+/// Also drops our own hook that lefthook moved to `<name>.old`, or its next install would fail.
+fn plan_lefthook(
+    repo: &Repo,
+    name: &str,
+    call: &str,
+    undo: bool,
+) -> Result<impl Iterator<Item = (PathBuf, Option<String>)>, String> {
+    let own = common_dir(repo)?.join("hooks").join(name);
+    let saved = saved_hook(repo, name)?;
+    let theirs = read(&own)?.filter(|text| text.contains(LEFTHOOK));
+    let moved = own.with_extension("old");
+    let stale = read(&moved)?.is_some_and(|text| text == hook_text(call));
+    let save = match undo {
+        true => saved.is_file().then_some((saved, None)),
+        false => theirs.map(|text| (saved, Some(text))),
+    };
+    Ok(save.into_iter().chain(stale.then_some((moved, None))))
+}
+
+/// Puts our hooks in front again where lefthook wrote its own.
+pub(crate) fn take_over(repo: &Repo) -> Result<(), String> {
+    let hooks = common_dir(repo)?.join("hooks");
+    for (name, call) in git_hooks(repo) {
+        if !read(&hooks.join(name))?.is_some_and(|text| text.contains(LEFTHOOK)) {
+            continue;
+        }
+        if let (Some(ours), _) = plan_git_hook(repo, name, call, false)? {
+            let saved = plan_lefthook(repo, name, call, false)?;
+            for (path, text) in saved.chain([ours]) {
+                write(&path, text.as_deref()).map_err(|e| at(&path, e))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether git runs our own hook file for this hook.
+pub(crate) fn runs_ours(repo: &Repo, name: &str) -> Result<bool, String> {
+    let path = repo.git_path("hooks")?.join(name);
+    let call = ALL_HOOKS.iter().find(|(n, _)| *n == name);
+    Ok(call.is_some() && read(&path)? == call.map(|(_, call)| hook_text(call)))
+}
+
+/// Whether lefthook's hooks are here and ours were not.
+fn lefthook_came_first(repo: &Repo) -> Result<bool, String> {
+    let hooks = common_dir(repo)?.join("hooks");
+    let mut found = false;
+    for (name, call) in ALL_HOOKS {
+        let ours = |text: &String| *text == hook_text(call);
+        let own = read(&hooks.join(name))?;
+        if own.as_ref().is_some_and(ours)
+            || read(&hooks.join(name).with_extension("old"))?
+                .as_ref()
+                .is_some_and(ours)
+        {
+            return Ok(false);
+        }
+        found |= own.is_some_and(|text| text.contains(LEFTHOOK));
+    }
+    Ok(found)
 }
 
 pub(crate) fn common_dir(repo: &Repo) -> Result<PathBuf, String> {
@@ -477,7 +560,12 @@ pub(crate) fn plan_git_hook(
             .output(&["config", "core.bare"])
             .is_ok_and(|b| b == "true");
         let remove = ours && (bare || !is_linked(repo)?);
-        return Ok((remove.then_some((own, None)), by_hand.then_some(active)));
+        // Hooks that lefthook wrote after ours were not there before.
+        let before = match jobs::accepted(repo)?.contains(lefthook::CAME_FIRST) {
+            true => read(&saved_hook(repo, name)?)?,
+            false => None,
+        };
+        return Ok((remove.then_some((own, before)), by_hand.then_some(active)));
     }
     if calls_us {
         return Ok((None, None));
@@ -487,7 +575,8 @@ pub(crate) fn plan_git_hook(
         (Ok(hooks), Ok(common)) => hooks.starts_with(common),
         _ => !hooks.is_symlink(),
     };
-    if redirected || current.is_some() || own.is_symlink() || !inside {
+    let taken = current.is_some_and(|text| !text.contains(LEFTHOOK));
+    if redirected || taken || own.is_symlink() || !inside {
         return Ok((None, Some(active)));
     }
     Ok((Some((own, Some(hook_text(call)))), None))

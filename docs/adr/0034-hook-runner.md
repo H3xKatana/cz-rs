@@ -18,6 +18,9 @@ Jobs also bring a second problem: they are code from the repo that runs on the u
 - Jobs are named tables under `[jobs]`, so the layers of the configuration merge them. The personal layer is `.git/cz.toml`.
 - A small `sh` process waits for the end of `cz-rs` and then stops the jobs, because the standard library cannot handle signals.
 
+- An existing lefthook runs behind our hook, from its own hook file. So its own program decides what runs, and we do not copy its rules.
+- `cz-rs import` helps to leave lefthook. It reads `lefthook dump --format json`, which merges all files and formats.
+
 ## Options rejected
 
 - **Hide the unstaged edits with a patch or a stash.** Fails as described above.
@@ -26,6 +29,8 @@ Jobs also bring a second problem: they are code from the repo that runs on the u
 - **Skip jobs that nobody accepted, with a warning.** An agent could then turn checks off by editing `.git/cz.toml`.
 - **A list of arguments instead of a line for `sh`.** Safer to read, but most existing commands are shell lines. File names stay safe because they are passed as arguments.
 - **`cz.local.toml` next to `cz.toml`.** Every repo would have to ignore it.
+- **Read `lefthook.yml` and run its jobs ourselves.** Needs a YAML crate, and every difference from lefthook would be a bug.
+- **Ask people to call `cz-rs` from `lefthook.yml`.** Still works, but the repo has to change before one person can use `cz-rs`.
 - **A key for the number of parallel jobs, an order, an environment, a working directory.** Few people use them, see the table in the spec.
 
 ## Consequences
@@ -34,6 +39,8 @@ Jobs also bring a second problem: they are code from the repo that runs on the u
 - A job cannot depend on an untracked file. That is intended: CI does not have it either.
 - After a teammate changes a job, everyone accepts it once before the next commit. Unattended agents stop there.
 - A program that can write to `.git` can forge the acceptance, see [ADR 0011](0011-guardrail-not-security-boundary.md).
+- Behind our hook, lefthook still hides unstaged edits with a patch. Only our own jobs avoid that.
+- `lefthook install` replaces our hook until the next `cz-rs setup`.
 - `git commit --no-verify` skips jobs, so CI has to run them too.
 
 ## Sources

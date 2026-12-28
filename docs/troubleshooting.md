@@ -39,7 +39,7 @@ Git cannot find `cz-rs`, and refuses the commit. The program that runs git has a
 
 ## `is not ours to edit. Add this line to it, then run setup again`
 
-The repo already has a git hook, for example from Husky. Setup never edits it. Add the printed line to the named file and run setup again. The agent hooks are already installed at that point.
+The repo already has a git hook, for example from Husky. Setup never edits it, except that it moves [lefthook's](jobs.md#keep-lefthook) behind ours. Add the printed line to the named file and run setup again. The agent hooks are already installed at that point.
 
 ## `differs from the cz-rs version. Move it away and run setup again`
 

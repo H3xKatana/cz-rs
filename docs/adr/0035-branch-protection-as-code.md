@@ -18,7 +18,7 @@ GitHub has two systems. Classic branch protection has one rule per branch, exemp
 - A rule that could lock everybody out is a warning in the text the person approves, not a refusal: an admin can still edit the ruleset, and we cannot always tell.
 - A local check is help, not enforcement. Every document says so.
 - The host does the reading and writing behind the trait of [0032](0032-remote-hosts.md). A host without it answers that it cannot. On GitHub the code is in `gh/rulesets.rs`.
-- `cz-rs setup` installs the `pre-push` hook only when `[protect]` or `code-owner` is set, so nobody gets another hook by default. Strict mode does not switch either on.
+- `cz-rs setup` installs the `pre-push` hook only when `[protect]`, `code-owner`, a job or lefthook needs it, so nobody gets another hook by default. Strict mode does not switch either on.
 
 ## Options rejected
 

@@ -4,7 +4,7 @@
 //! user's unstaged work is never moved: when it is in the way, jobs run in a copy of what is
 //! being committed, so there is nothing to restore after a crash.
 
-use crate::{git::at, setup::common_dir, Config, Error, Repo};
+use crate::{git::at, lefthook, setup::common_dir, Config, Error, Repo};
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, HashSet},
@@ -131,14 +131,20 @@ fn terms(name: &str, job: &Job) -> String {
 /// The jobs a person has not accepted yet, or not in this form. Their own need no question.
 pub fn waiting(repo: &Repo, config: &Config) -> Result<Vec<String>, String> {
     let foreign = |(name, job): &(&String, &Job)| config.own_jobs.get(*name) != Some(*job);
-    let mut list: Vec<_> = config.jobs.iter().filter(foreign).collect();
+    let list = config.jobs.iter().filter(foreign);
+    let mut list: Vec<_> = list.map(|(name, job)| terms(name, job)).collect();
+    list.extend(lefthook::terms(repo)?);
     if list.is_empty() {
-        return Ok(Vec::new());
+        return Ok(list);
     }
-    let known = fs::read_to_string(trust_path(repo)?).unwrap_or_default();
-    let known: HashSet<&str> = known.lines().collect();
-    list.retain(|(name, job)| !known.contains(terms(name, job).as_str()));
-    Ok(list.iter().map(|(name, job)| terms(name, job)).collect())
+    let known = accepted(repo)?;
+    list.retain(|terms| !known.contains(terms));
+    Ok(list)
+}
+
+pub(crate) fn accepted(repo: &Repo) -> Result<HashSet<String>, String> {
+    let text = fs::read_to_string(trust_path(repo)?).unwrap_or_default();
+    Ok(text.lines().map(String::from).collect())
 }
 
 /// Records what a person accepted. It holds in every worktree, until a job changes.

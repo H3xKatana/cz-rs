@@ -38,7 +38,7 @@ A `pre-commit` job sees what you are committing, not newer edits. When the two d
 
 With `fix`, the fixed text goes into the commit. A file with unstaged edits keeps its text on disk.
 
-A `pre-push` job sees the commits that you push, and its files are those that no remote has yet.
+A `pre-push` job sees the commits that you push, and its files are those that no remote has yet. After you add the first one, run `cz-rs setup` again: it installs that hook only when something needs it. The same hook then looks for secrets in those commits.
 
 Jobs with `fix` run first, one by one, in the order of their names. The others run side by side.
 
@@ -69,42 +69,57 @@ cz-rs run pre-commit pre-push --since origin/main --trust   # in CI
 
 With `--all` and `--since`, a job that changes files fails. CI has nobody to ask, so it needs `--trust`. `--since` needs the history: fetch it, for example with `fetch-depth: 0` in `actions/checkout`.
 
-## Keep another hook manager
+## Keep lefthook
 
-Setup leaves the hooks of another tool alone and prints the line to add. lefthook and pre-commit write their hook files again, so put the calls in their settings instead:
+Run `cz-rs setup`. You do not have to edit `lefthook.yml`. At each commit and push our checks and jobs run first, then lefthook runs its own configuration. Hooks other than these three stay with lefthook alone.
 
-```yaml
-# lefthook.yml
-pre-commit:
-  jobs:
-    - run: cz-rs pre-commit
-commit-msg:
-  jobs:
-    - run: cz-rs commit-msg {1}
-pre-push:
-  jobs:
-    - run: cz-rs pre-push
-      use_stdin: true
-```
+- When you ran `lefthook install` before `cz-rs setup`, lefthook goes on without a question.
+- Otherwise `cz-rs approve` asks once, and again after a lefthook file in the repo changed. Files that `extends`, `remotes` and scripts bring in are not part of the question.
+- Without the lefthook program, the hook prints one line that names what was skipped, and the commit goes on.
+- When lefthook writes its hooks again during a commit, ours is put back in front. After `npm install` or `lefthook install`, run `cz-rs setup` again.
+- `LEFTHOOK=0` turns off lefthook and keeps our checks. `cz-rs run` does not run lefthook's jobs.
+- `cz-rs setup --undo` puts lefthook's hooks back.
+
+If `lefthook.yml` calls `cz-rs pre-commit`, `cz-rs commit-msg {1}` or `cz-rs pre-push` itself, setup leaves that hook to lefthook.
 
 ## Move from lefthook
 
-| `lefthook.yml` | `cz.toml` |
+```sh
+cz-rs import > jobs.toml
+```
+
+This prints the jobs of your lefthook configuration in our format, and one `not translated:` line for each option that has no counterpart. It changes nothing. Put the jobs that you want in `cz.toml` and commit it. Delete the lefthook files, then run `lefthook uninstall`, `cz-rs setup` and `cz-rs approve`.
+
+lefthook itself reads the configuration, with `lefthook dump`. Without lefthook, `cz-rs import` can read only a single TOML or JSON file. For YAML, save the output of `npx lefthook dump --format json` to a file and name it: `cz-rs import <file>`.
+
+| lefthook | Here |
 |---|---|
-| `pre-commit: jobs: - name: lint` or `commands: lint:` | `[jobs.lint]` |
-| `pre-push:` | `on = "pre-push"` |
-| `run: eslint {staged_files}` or `{push_files}` | `run = "eslint {files}"` |
-| `glob: "*.{js,ts}"` | `files = ["*.js", "*.ts"]` |
-| `exclude: vendor/*` | add `":!vendor/"` to `files` |
-| `stage_fixed: true` | `fix = true` |
-| `skip: [merge, rebase]` | `skip = ["merge", "rebase"]` |
-| `parallel: true` | nothing, this is the default |
+| `jobs`, `commands` | `[jobs.<name>]` |
+| `scripts`, `runner`, `args`, `source_dir` | the call in `run` |
+| `group` | its jobs, with the group's settings |
+| `run` | `run`. Here a line stops at the first command that fails |
+| `{staged_files}`, `{push_files}` | `{files}` |
 | `{1}` in `commit-msg` | `{message}` |
-| `env:` | `run = "NAME=value command"` |
-| `root: web/` without file names | `run = "cd web && npm test"` |
-| `lefthook-local.yml` | `.git/cz.toml` |
-| `lefthook run pre-commit --all-files` | `cz-rs run --all` |
+| `{files}`, `{all_files}`, `{0}`, `{lefthook_job_name}` | not supported, the job is left out |
+| `glob` | `files`. Capital letters matter here. Not supported for `commit-msg` |
+| `exclude` | a pattern in `files` that starts with `:!` |
+| `glob_matcher: doublestar` | patterns that start with `:(glob)` |
+| `root` | `cd <folder> &&` in `run`. Not supported together with file names |
+| `env` | `export` lines in `run` |
+| `stage_fixed` | `fix` |
+| `timeout` | `timeout` |
+| `skip: true`, `merge`, `rebase` | `skip` |
+| `skip` with `ref` or `run`, `only` | not supported |
+| `parallel` | always, except for jobs with `fix` |
+| `piped`, `priority` | not supported. Jobs with `fix` run first, in the order of their names |
+| `tags`, `exclude_tags`, `files`, `file_types`, `templates` | not supported |
+| `interactive`, `use_stdin`, `follow`, `fail_text`, `output`, `colors`, `rc` | not supported |
+| `fail_on_changes` | not a setting. A job without `fix` always fails when it changes files being committed |
+| `extends`, `remotes` | their jobs, from `lefthook dump`. Not supported for a file |
+| `lefthook-local.yml` | `.git/cz.toml`. `import` prints both files as one |
+| every other hook | not supported |
+| every other option | not supported, `import` names it |
 
-Then run `lefthook uninstall`, delete `lefthook.yml`, and run `cz-rs setup`.
+## Keep husky or pre-commit
 
-There is no counterpart for `root` with file names, `remotes`, `tags`, `interactive`, and hooks other than these three.
+Setup leaves their hooks alone and prints the line to add. pre-commit writes its hook files again, so put `cz-rs pre-commit`, `cz-rs commit-msg` and `cz-rs pre-push` in `.pre-commit-config.yaml` instead.

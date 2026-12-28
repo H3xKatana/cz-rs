@@ -13,6 +13,7 @@
 | [`cz-rs approve`](#cz-rs-approve) | Allow what an agent asked to do, and the jobs of this repo |
 | [`cz-rs pause`](#cz-rs-pause) | Let agents work without the guard for a while |
 | [`cz-rs run`](#cz-rs-run) | Run the repo's jobs by hand or in CI |
+| [`cz-rs import`](#cz-rs-import) | Print the jobs of a lefthook configuration in our format |
 | [`cz-rs upgrade`](#cz-rs-upgrade) | Install the newest release of `cz-rs` itself |
 | [`cz-rs doctor`](#cz-rs-doctor) | Say what is wrong with the setup and how to fix it |
 | [`cz-rs start`](#cz-rs-start) | Start a branch, if you want in its own folder |
@@ -454,9 +455,15 @@ failed lint 1.2s: exit 1
 
 It exits 1 when a job failed, and 5 when a person has to accept the jobs first.
 
+## `cz-rs import`
+
+Translates a lefthook configuration into [jobs](jobs.md#move-from-lefthook) and prints them. It changes nothing. Options without a counterpart are named on stderr, in lines that start with `not translated:`.
+
+Without a file it asks lefthook for the configuration of this repo. `cz-rs import <file>` reads JSON or TOML, for example the output of `lefthook dump --format json`.
+
 ## Hook commands
 
-These are hidden from `--help`. `cz-rs setup` writes them into the hooks, and `pre-push` only when [protected branches](configuration.md#protected-branches) or [`code-owner`](rules.md#code-owner) are set, or a job runs there.
+These are hidden from `--help`. `cz-rs setup` writes them into the hooks, and `pre-push` only when [protected branches](configuration.md#protected-branches) or [`code-owner`](rules.md#code-owner) are set, or a job or lefthook runs there.
 
 | Command | Called by | Behaviour |
 |---|---|---|

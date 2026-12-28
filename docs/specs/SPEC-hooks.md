@@ -16,7 +16,7 @@ Public `lefthook.yml` files on GitHub that contain a word, from code search on 2
 | `commit-msg` | 8,032 | yes |
 | `skip` | 3,916 | `skip` |
 | `exclude` | 3,172 | a pattern that starts with `:!` |
-| `root` | 1,544 | no |
+| `root` | 1,544 | no, use `cd` in `run` |
 | `tags` | 1,436 | no, name the jobs |
 | `scripts` | 696 | no, call the script in `run` |
 | `priority` | 659 | no, jobs that fix run first |
@@ -49,13 +49,16 @@ Public `lefthook.yml` files on GitHub that contain a word, from code search on 2
 - **J9** `skip` takes `merge`, `rebase` and `always`.
 - **J10** A job is stopped with everything it started after `timeout` seconds, or after 10 MB of output. At most 20 lines are shown, the first and last ten. The full output stays in the git folder.
 - **J11** `cz-rs run` runs the same jobs by hand, `--all` over all tracked files, `--since <rev>` over the files changed since then. There a job that changes files fails, with `fix` too, so CI notices.
-- **J12** The `pre-push` hook first runs the built-in checks, `hooks::pre_push`, then jobs. Both look at commits that no remote has, as they are pushed and not as they are on disk. Files that only a merge brought in do not count.
+- **J12** The `pre-push` hook first runs the built-in checks, `hooks::pre_push`, then jobs. The hook is installed only when `[protect]`, `code-owner`, a job or lefthook needs it. The scan and the jobs look at commits that no remote has, as they are pushed and not as they are on disk. Files that only a merge brought in do not count.
 - **J13** A `commit-msg` job gets the message file as `{message}`. When it changed the message, the built-in rules check it again.
-- **J14** `setup` never edits another manager's hook. A call to `cz-rs` in `lefthook.yml` or `.pre-commit-config.yaml` counts as installed when that manager owns the hook. The guard does not take that as proof that our checks run, so an agent has to use `cz-rs commit` there ([ADR 0039](../adr/0039-let-a-checked-git-commit-run.md)). The printed line for `pre-push` leaves standard input to the other hook, Git LFS included.
+- **J14** `setup` never edits the hook of another manager, except lefthook's (J16). A call to `cz-rs` in `lefthook.yml` or `.pre-commit-config.yaml` counts as installed when that manager owns the hook. The guard does not take that as proof that our checks run, so an agent has to use `cz-rs commit` there ([ADR 0039](../adr/0039-let-a-checked-git-commit-run.md)). The printed line for `pre-push` leaves standard input to the other hook, Git LFS included.
 - **J15** A job that could never work is a configuration error that names the file.
+- **J16** An existing lefthook configuration keeps working after `setup`, without an edit. `setup` moves lefthook's hook to `<hook>.lefthook`, and our hook calls it after our checks and jobs, with the arguments and the input from git. Without such a file it calls `lefthook run <hook>`. Its hooks count as the user's choice only when they were there before ours. Otherwise J7 applies to its configuration files. A missing lefthook prints one line and does not stop the commit. When lefthook writes its hooks again, ours is put back in front. Without jobs and without lefthook, a hook prints nothing.
+- **J17** `import` prints the jobs of a lefthook configuration and changes nothing. It names each option that it cannot translate, and leaves out a job whose command it cannot translate.
 
 ## Not included
-- An importer. [jobs.md](../jobs.md#move-from-lefthook) has a table.
+- A YAML reader. `lefthook dump` turns YAML into JSON.
+- An importer for husky, lint-staged and pre-commit.
 - Installing tools, remote job lists, and hooks other than these three.
 - A working directory per job. `{files}` are relative to the top of the repo.
 
@@ -65,4 +68,4 @@ Public `lefthook.yml` files on GitHub that contain a word, from code search on 2
 - On Windows, a stopped job may leave programs it started, a killed run may leave its copy, and ignored files are linked only where the user may create links.
 
 ## Tests
-`crates/cz-rs/tests/jobs.rs`, through real git hooks. Test names start with the requirement.
+`crates/cz-rs/tests/jobs.rs`, through real git hooks. Test names start with the requirement. `dev/test-lefthook.sh` compares five configurations with the real lefthook: alone, behind our hooks, and imported. All three have to run the same commands.
