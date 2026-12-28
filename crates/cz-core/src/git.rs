@@ -1,21 +1,27 @@
 use crate::Error;
 use std::{
+    collections::HashMap,
     ffi::OsString,
     fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::OnceLock,
 };
 
 /// Any directory inside a git repository.
 #[derive(Clone, Debug)]
 pub struct Repo {
     dir: PathBuf,
+    settings: OnceLock<HashMap<String, String>>,
 }
 
 impl Repo {
     pub fn at(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        Self {
+            dir: dir.into(),
+            settings: OnceLock::new(),
+        }
     }
 
     pub(crate) fn dir(&self) -> &Path {
@@ -35,6 +41,20 @@ impl Repo {
         } else {
             Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
         }
+    }
+
+    /// A git setting, with its section and name in lower case. All are read once.
+    pub(crate) fn setting(&self, key: &str) -> Option<&str> {
+        let settings = self.settings.get_or_init(|| {
+            let list = self.output(&["config", "--list", "-z"]);
+            let list = list.unwrap_or_default();
+            // The last value of a key wins, as in `git config <key>`.
+            list.split('\0')
+                .map(|entry| entry.split_once('\n').unwrap_or((entry, "")))
+                .map(|(key, value)| (key.into(), value.trim_end().into()))
+                .collect()
+        });
+        settings.get(key).map(String::as_str)
     }
 
     /// Starts git with its output piped, for results too large to hold in memory.

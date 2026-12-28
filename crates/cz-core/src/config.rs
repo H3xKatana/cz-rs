@@ -242,7 +242,7 @@ pub fn load(repo: &Repo) -> Result<Config, String> {
     layers.extend(rules.map(|text| ("cz.toml".into(), text)));
     let mut config = from_layers(&layers)?;
     // A repo can ask for more care than the user does, never for less.
-    if own.mode == Mode::Strict || repo.output(&["config", "remote.upstream.url"]).is_ok() {
+    if own.mode == Mode::Strict || repo.setting("remote.upstream.url").is_some() {
         config.mode = Mode::Strict;
     }
     if own.rules.approval != Level::Off || config.mode == Mode::Strict {

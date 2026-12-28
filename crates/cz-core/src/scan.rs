@@ -178,7 +178,7 @@ struct Report<'a> {
 
 impl<'a> Report<'a> {
     fn new(repo: &'a Repo, config: &'a Config) -> Self {
-        let own_email = repo.output(&["config", "user.email"]).unwrap_or_default();
+        let own_email = repo.setting("user.email").unwrap_or_default();
         Self {
             repo,
             config,

@@ -73,7 +73,7 @@ pub fn problem(
 
 /// Owner and name of the repo that `origin` points to.
 fn remote(repo: &Repo) -> Option<(String, String)> {
-    parse_remote(&repo.output(&["config", "remote.origin.url"]).ok()?)
+    parse_remote(repo.setting("remote.origin.url")?)
 }
 
 pub(crate) fn parse_remote(url: &str) -> Option<(String, String)> {

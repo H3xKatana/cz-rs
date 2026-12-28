@@ -112,14 +112,14 @@ pub fn commit_msg(repo: &Repo, config: &Config, file: &Path) -> Result<Vec<Findi
 
 /// What git will keep after its own cleanup.
 fn final_text(repo: &Repo, text: &str) -> String {
-    let setting = |key| repo.output(&["config", key]).ok();
-    let mark = setting("core.commentString")
-        .or_else(|| setting("core.commentChar"))
-        .filter(|m| m != "auto")
-        .unwrap_or_else(|| "#".into());
+    let mark = repo
+        .setting("core.commentstring")
+        .or_else(|| repo.setting("core.commentchar"))
+        .filter(|m| *m != "auto")
+        .unwrap_or("#");
     // Git sets GIT_EDITOR to `:` for hooks when no editor opened, and then keeps comment lines.
     let edited = env::var_os("GIT_EDITOR").is_none_or(|e| e != ":");
-    let strips = match setting("commit.cleanup").as_deref() {
+    let strips = match repo.setting("commit.cleanup") {
         Some("strip") => true,
         Some("whitespace" | "verbatim" | "scissors") => false,
         _ => edited,
@@ -128,7 +128,7 @@ fn final_text(repo: &Repo, text: &str) -> String {
     let lines: Vec<_> = text
         .lines()
         .take_while(|l| !l.starts_with(&scissors))
-        .filter(|l| !(strips && l.starts_with(&mark)))
+        .filter(|l| !(strips && l.starts_with(mark)))
         .collect();
     lines.join("\n").trim().to_string()
 }
