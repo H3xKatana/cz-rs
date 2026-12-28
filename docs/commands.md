@@ -7,6 +7,7 @@
 | [`cz-rs commit`](#cz-rs-commit) | Commit staged changes with a checked message |
 | [`cz-rs check`](#cz-rs-check) | Run the content and author checks without a commit |
 | [`cz-rs setup`](#cz-rs-setup) | Install or remove the hooks in this repo |
+| [`cz-rs owners`](#cz-rs-owners) | Show who owns the changed files |
 | [`cz-rs approve`](#cz-rs-approve) | Allow what an agent asked to do |
 | [`cz-rs upgrade`](#cz-rs-upgrade) | Install the newest release of `cz-rs` itself |
 | `cz-rs <anything else>` | Runs `git <anything else>` |
@@ -151,6 +152,20 @@ next: run cz-rs doctor in each repo you set up, it finds hooks older than this c
 - When an agent runs it, or a script without a terminal, a person must agree with [`cz-rs approve`](#cz-rs-approve). Until then the exit code is 5.
 
 `cz-rs` also tells you about a new release after other commands, and can install it by itself. See [Upgrades](configuration.md#upgrades).
+
+## `cz-rs owners`
+
+Groups the changed files by their owners in `CODEOWNERS`. Without an argument it takes everything this branch changed since it left the default branch, with uncommitted and new files. With a commit it takes the changes since then, and with a range such as `main..HEAD` the changes in it.
+
+```console
+$ cz-rs owners
+@ann: src/login.rs
+@bob @acme/docs: docs/login.md
+no owner: notes.txt
+ok 3 changed files by .github/CODEOWNERS
+```
+
+It reads the first of `.github/CODEOWNERS`, `CODEOWNERS` and `docs/CODEOWNERS`, as GitHub does. Lines that GitHub skips are printed as errors, and the exit code is 1. It does not ask GitHub whether an owner exists.
 
 ## Hook commands
 

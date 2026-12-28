@@ -7,7 +7,8 @@ mod upgrade;
 use clap::{Args, Parser, Subcommand};
 use cz_core::setup::Agent;
 use cz_core::{
-    approve, commit, config, doctor, global, guard, hooks, pr, queue, scan, setup, stack,
+    approve, commit, config, doctor, global, guard, hooks, owners, pr, queue, scan, setup,
+    stack,
 };
 use cz_core::{Config, Error, Finding, Message, Repo};
 use std::{
@@ -87,6 +88,11 @@ enum Cmd {
     },
     /// Install the newest release of cz-rs itself
     Upgrade(upgrade::UpgradeArgs),
+    /// Show who owns the changed files, from CODEOWNERS
+    Owners {
+        /// Changes since this commit, or a range such as main..HEAD [default: this branch]
+        since: Option<String>,
+    },
     #[command(hide = true)]
     AgentHook {
         /// Set by the hook that `setup --global` installs
@@ -285,6 +291,7 @@ fn perform(repo: Repo, command: Option<Cmd>) -> Result<i32, Error> {
             Ok(0)
         }
         Some(Cmd::Upgrade(args)) => upgrade::run(&repo, &args),
+        Some(Cmd::Owners { since }) => owners(&repo, since.as_deref()),
         Some(Cmd::Git(args)) => Ok(repo.passthrough(&args)?),
     }
 }
@@ -540,6 +547,15 @@ fn check(repo: &Repo) -> Result<i32, Error> {
     warn(&commit::check(repo, &config, &[])?);
     println!("ok nothing blocks a commit");
     Ok(0)
+}
+
+fn owners(repo: &Repo, since: Option<&str>) -> Result<i32, Error> {
+    let report = owners::report(repo, since)?;
+    print!("{}", report.text);
+    for line in &report.invalid {
+        eprintln!("error: {line}");
+    }
+    Ok(i32::from(!report.invalid.is_empty()))
 }
 
 fn approve(repo: &Repo) -> Result<i32, Error> {

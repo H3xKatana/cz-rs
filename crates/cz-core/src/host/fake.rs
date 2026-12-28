@@ -46,6 +46,7 @@ impl Host for Fake {
             change: &["default.md"],
             issues: ".forge/issue_templates/",
             issue: &[],
+            owners: &[],
         }
     }
     fn command(&self, to: To) -> String {

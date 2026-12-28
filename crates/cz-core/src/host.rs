@@ -171,6 +171,9 @@ pub(crate) struct Templates {
     pub issues: &'static str,
     /// The file names of a single issue template.
     pub issue: &'static [&'static str],
+    /// Places of the CODEOWNERS file, as they are written. Empty when its patterns differ from
+    /// those `owners.rs` reads.
+    pub owners: &'static [&'static str],
 }
 
 pub(crate) enum To {

@@ -161,6 +161,7 @@ impl Host for Github {
             ],
             issues: ".github/issue_template/",
             issue: &["issue_template.md"],
+            owners: &[".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"],
         }
     }
 

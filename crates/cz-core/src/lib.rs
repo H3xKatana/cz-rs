@@ -33,6 +33,7 @@ pub mod host;
 pub mod identity;
 pub mod issue;
 pub mod message;
+pub mod owners;
 pub mod pr;
 pub mod queue;
 pub mod scan;
