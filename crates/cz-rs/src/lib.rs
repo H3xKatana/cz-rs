@@ -14,6 +14,7 @@ use std::{
     io::{self, IsTerminal, Read},
     iter,
     path::PathBuf,
+    time::Duration,
 };
 
 #[derive(Parser)]
@@ -260,7 +261,7 @@ fn perform(repo: Repo, command: Option<Cmd>) -> Result<i32, Error> {
             warn(&hooks::pre_commit(&repo, &config::load(&repo)?)?);
             Ok(0)
         }
-        Some(Cmd::AgentHook) => agent_hook(&repo),
+        Some(Cmd::AgentHook) => agent_hook(repo),
         Some(Cmd::CommitMsg { file }) => {
             warn(&hooks::commit_msg(&repo, &config::load(&repo)?, &file)?);
             Ok(0)
@@ -557,11 +558,14 @@ fn printable(text: &str) -> String {
     text.chars().map(escape).collect()
 }
 
-fn agent_hook(repo: &Repo) -> Result<i32, Error> {
-    let mut input = Vec::new();
-    // A failed read leaves partial input, which is then denied as unreadable.
-    let _ = io::stdin().read_to_end(&mut input);
-    if let Some(answer) = hooks::agent_event(repo, &String::from_utf8_lossy(&input)) {
+fn agent_hook(repo: Repo) -> Result<i32, Error> {
+    let answer = hooks::answer_within(Duration::from_secs(5), move || {
+        let mut input = Vec::new();
+        // A failed read leaves partial input, which is then denied as unreadable.
+        let _ = io::stdin().read_to_end(&mut input);
+        hooks::agent_event(&repo, &String::from_utf8_lossy(&input))
+    });
+    if let Some(answer) = answer {
         println!("{answer}");
     }
     Ok(0)

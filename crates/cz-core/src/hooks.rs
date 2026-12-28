@@ -6,7 +6,32 @@ use crate::{
     guard::{self, Stop},
     message, Config, Error, Finding, Level, Mode, Repo,
 };
-use std::{env, fs, path::Path};
+use std::{
+    env, fs,
+    path::Path,
+    sync::mpsc::{self, RecvTimeoutError},
+    thread,
+    time::Duration,
+};
+
+/// Runs `work` and passes on its answer, or denies when it crashes or takes too long. Claude Code
+/// and Codex let a command run when a hook fails, so the hook must always answer.
+pub fn answer_within(
+    limit: Duration,
+    work: impl FnOnce() -> Option<String> + Send + 'static,
+) -> Option<String> {
+    let (sender, receiver) = mpsc::channel();
+    // As much stack as the main thread has.
+    let thread = thread::Builder::new().stack_size(8 << 20);
+    let started = thread.spawn(move || sender.send(work()));
+    let why = match started.map(|_| receiver.recv_timeout(limit)) {
+        Ok(Ok(answer)) => return answer,
+        Ok(Err(RecvTimeoutError::Timeout)) => "took too long",
+        Ok(Err(RecvTimeoutError::Disconnected)) | Err(_) => "stopped with an error",
+    };
+    let reason = format!("Nothing ran: cz-rs {why}. Ask the user to run `cz-rs doctor`.");
+    Some(answer("deny", &reason))
+}
 
 /// Answers a PreToolUse event with JSON, or `None` to let the command run.
 /// Unreadable input is denied, never waved through.
@@ -179,4 +204,24 @@ fn answer(decision: &str, reason: &str) -> String {
         "permissionDecisionReason": reason,
     }})
     .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hook_that_crashes_or_hangs_still_answers() {
+        let limit = Duration::from_millis(100);
+        assert_eq!(answer_within(limit, || None), None);
+        assert_eq!(answer_within(limit, || Some("x".into())), Some("x".into()));
+        let crash = answer_within(limit, || panic!("on purpose")).unwrap();
+        assert!(crash.contains("deny") && crash.contains("stopped with an error"));
+        let hang = || {
+            thread::sleep(Duration::from_secs(5));
+            None
+        };
+        let hang = answer_within(limit, hang).unwrap();
+        assert!(hang.contains("deny") && hang.contains("took too long"));
+    }
 }

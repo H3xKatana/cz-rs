@@ -1,11 +1,13 @@
-//! How cz-rs plugs into the agents: upgrades.
+//! How cz-rs plugs into the agents: upgrades and failures.
 //! Every test has its own home folder.
 #![cfg(unix)]
 use serde_json::{json, Value};
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    time::{Duration, Instant},
 };
 use tempfile::TempDir;
 
@@ -70,6 +72,9 @@ impl Machine {
         assert!(output.status.success(), "{text}{}", err(&output));
         text
     }
+    fn in_home(&self, file: &str, text: &str) -> PathBuf {
+        write(&self.home.join(file), text)
+    }
     fn in_repo(&self, file: &str, text: &str) -> PathBuf {
         write(&self.repo.join(file), text)
     }
@@ -79,6 +84,24 @@ fn write(path: &Path, text: &str) -> PathBuf {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, text).unwrap();
     path.into()
+}
+
+fn decide(mut command: Command, input: &str) -> (String, String) {
+    let command = command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.as_bytes()).unwrap();
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    if output.stdout.is_empty() {
+        return Default::default();
+    }
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let part = |key: &str| {
+        let text = answer["hookSpecificOutput"][key].as_str().unwrap();
+        text.to_string()
+    };
+    (part("permissionDecision"), part("permissionDecisionReason"))
 }
 
 fn err(output: &Output) -> String {
@@ -142,4 +165,23 @@ fn undo_removes_the_files_of_version_0_1_0_and_keeps_edited_ones() {
     assert!(!m.repo.join(".opencode/plugins/cz-rs.ts").exists());
     assert!(m.ok(&["setup", "--undo"]).contains("kept .opencode"));
     assert_eq!(read(old), "// mine");
+}
+
+#[test]
+fn a_hook_that_hangs_refuses_the_command() {
+    use std::os::unix::fs::PermissionsExt;
+    let m = Machine::new();
+    let git = m.in_home("bin/git", "#!/bin/sh\nexec sleep 30\n");
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut hook = m.command(env!("CARGO_BIN_EXE_cz-rs"), &["agent-hook"]);
+    hook.env(
+        "PATH",
+        format!("{}:/usr/bin:/bin", git.parent().unwrap().display()),
+    );
+    let start = Instant::now();
+    let event = json!({"tool_input": {"command": "git push"}, "hook_event_name": "PreToolUse"});
+    let (decision, reason) = decide(hook, &event.to_string());
+    assert_eq!(decision, "deny");
+    assert!(reason.contains("took too long"), "{reason}");
+    assert!(start.elapsed() < Duration::from_secs(20));
 }
