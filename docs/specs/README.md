@@ -34,6 +34,7 @@ A stage is an order of work, not a version. "Built" means that the code and its 
 | approval | A person approves push, merge, close, releases, and public text. Force-push stays refused | guard, scan | 2, built |
 | identity | The right commit author for each owner or repo | commit-core | 2, built |
 | github | PRs, issues, quality checks, `ship`, `watch`, safe network retries. See [SPEC-github.md](SPEC-github.md) | approval | 2, built |
+| protect | Code owners, branch protection in `cz.toml`, checked before a push and applied to the server. See [SPEC-protect.md](SPEC-protect.md) | approval, github | 2, built |
 | lint | Run the repo's linters on staged files, as a warning first | commit-core | 2 |
 | workspace | `start`, `sync`, `finish`, worktrees, cleanup, `undo` | commit-core | 3 |
 | stacks | Chains of small PRs, and GitHub's merge queue. See [SPEC-stacks.md](SPEC-stacks.md) | approval | 3 |
