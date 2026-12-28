@@ -1,7 +1,7 @@
 //! Says why cz-rs would not work here, and the command that fixes it.
 
 use crate::{
-    config, identity,
+    config, host, identity,
     setup::{self, Agent, Source},
     Repo,
 };
@@ -23,7 +23,7 @@ pub struct Diagnosis {
 /// The first git with `rev-parse --path-format`.
 const OLDEST_GIT: (u32, u32) = (2, 31);
 
-/// Only reads: git, the hooks, the configuration and the login state of `gh`.
+/// Only reads: git, the hooks, the configuration and the login state of the host's program.
 pub fn run(repo: &Repo) -> Diagnosis {
     let mut found = Diagnosis::default();
     let git = match git_version(repo) {
@@ -56,7 +56,7 @@ pub fn run(repo: &Repo) -> Diagnosis {
             ),
         },
     }
-    found.notes.extend(gh(repo));
+    found.notes.extend(host(repo));
     let agents = match agents.is_empty() {
         true => "none".into(),
         false => agents.join(", "),
@@ -191,23 +191,8 @@ fn agents(repo: &Repo, found: &mut Diagnosis) -> Vec<String> {
     hooked
 }
 
-fn gh(repo: &Repo) -> Option<String> {
-    let origin = repo.output(&["config", "remote.origin.url"]).ok()?;
-    if !origin.contains("github.com") {
-        return None;
-    }
-    if setup::find("gh").is_none() {
-        let why = "gh is not installed, pull requests and issues need it";
-        return Some(format!("{why}. Get it from https://cli.github.com"));
-    }
-    // Prints the token, which is dropped. `gh auth status` would use the network.
-    let logged_in = Command::new("gh")
-        .args(["auth", "token", "--hostname", "github.com"])
-        .env("GH_PROMPT_DISABLED", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    (!logged_in).then(|| "gh is not logged in. Run: gh auth login".into())
+fn host(repo: &Repo) -> Option<String> {
+    // A broken configuration is reported on its own.
+    let found = host::of(repo).ok().filter(|found| found.known)?;
+    found.host.missing(&found.server?)
 }

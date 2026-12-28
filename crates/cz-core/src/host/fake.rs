@@ -127,6 +127,9 @@ impl Host for Fake {
         assert_eq!(slug, "group/sub/app");
         server(|s| s.looks.pop_front().expect("a look was prepared"))
     }
+    fn missing(&self, _: &str) -> Option<String> {
+        None
+    }
     fn search_issues(&self, _: &Repo, _: &str, _: &[String]) -> Result<Vec<Issue>, String> {
         self.my_issues(&Repo::at("."), "")
     }
@@ -357,20 +360,28 @@ fn another_host_gets_an_issue_once() {
 #[test]
 fn the_configuration_names_what_runs_on_a_server() {
     let (_dir, repo) = clone();
-    let (host, unknown) = of(&repo).unwrap();
-    assert_eq!((host.name(), unknown), ("Forge", None));
+    let seen = || {
+        let found = of(&repo).unwrap();
+        (found.host.name(), found.server.unwrap(), found.known)
+    };
+    assert_eq!(seen(), ("Forge", "forge.test".into(), true));
     let url = "git@other.test:a/b.git";
     repo.output(&["remote", "set-url", "origin", url]).unwrap();
-    let (host, unknown) = of(&repo).unwrap();
-    assert_eq!(
-        (host.name(), unknown.as_deref()),
-        ("GitHub", Some("other.test"))
-    );
+    assert_eq!(seen(), ("GitHub", "other.test".into(), false));
     // One known remote is enough, and `upstream` comes first.
     let url = "https://github.com/a/b";
     repo.output(&["remote", "add", "x", url]).unwrap();
-    assert_eq!(of(&repo).unwrap().1, None);
+    assert_eq!(seen(), ("GitHub", "github.com".into(), true));
     let url = "https://forge.test/a/b";
     repo.output(&["remote", "add", "upstream", url]).unwrap();
-    assert_eq!(of(&repo).unwrap().0.name(), "Forge");
+    assert_eq!(seen().0, "Forge");
+}
+
+#[test]
+fn a_host_without_stacks_or_a_queue_says_so() {
+    let (_dir, repo) = clone();
+    let error = crate::queue::status(&repo).unwrap_err().to_string();
+    assert_eq!(error, "cz-rs cannot work with stacks on Forge");
+    let error = Fake.enqueue(&repo, 1, "").unwrap_err();
+    assert_eq!(error, "cz-rs cannot use a merge queue on Forge");
 }

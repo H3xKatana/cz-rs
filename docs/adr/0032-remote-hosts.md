@@ -52,7 +52,7 @@ Option A. `Host` in `crates/cz-core/src/host.rs` is the boundary, and `gh.rs` is
 
 - A second host exists in the tests only (`host/fake.rs`). It has nested groups, no job logs and a merge method it lacks, and goes through `pr`, `watch` and `issue`.
 - Text says "pull request" on every host. Whoever adds GitLab decides whether to say "merge request".
-- `doctor` still looks for `gh` and its login by itself.
+- Only `gh.rs` starts `gh`: its helpers are private, and a test fails when another file names the program. `doctor`, `stack` and `queue` go through `Host` too.
 - `[hosts]` accepts only `github` today. A built-in name such as `github.com` cannot be changed by it.
 
 ## Add a host
@@ -62,9 +62,22 @@ Option A. `Host` in `crates/cz-core/src/host.rs` is the boundary, and `gh.rs` is
 3. Nested groups: implement `parse_url`. `identity::parse_remote` reads only the last two parts.
 4. Say no early: implement `can_merge`, and return `unsupported` for what the host lacks.
 5. If its program is new to the guard, add rows to `HOST_PROGRAMS`. When `cz-rs` can open its pull requests and issues, change those rows from `Ask` to `Deny`.
-6. Add the login check to `doctor.rs`.
+6. Implement `missing`: is the program installed and logged in? `doctor` prints the answer.
 7. Copy `crates/cz-rs/tests/github.rs` with a fake program that prints real answers of the new one.
 8. Update `[hosts]` in `docs/configuration.md` and the tables in `docs/rules.md`.
+
+## Add a feature that calls the host
+
+Never run `gh` from another file.
+
+1. Add a method to `Host` with neutral types. Give it a default body that returns `unsupported`, unless every host has the feature.
+2. Implement it in `gh.rs` with `run`, `json` or `call`. `run` and `json` try again after a network error, so anything that creates uses `call`.
+3. Reach the host with `host::of(repo)?.host`, or with `host::find(repo)?` when you need the repo's full name. Ask a person above the boundary, never inside it.
+
+Where the next ones go:
+
+- **Releases (`release.rs`):** the methods that find, create and publish a release, next to `create_issue`. The version, the notes, the tag and the approval stay in `release.rs`.
+- **Branch protection and code owners (`protect.rs`):** one method that reads the rules of a branch and one that writes them, with a neutral type for the rules. The adapter says which rule the host cannot hold. Reading `CODEOWNERS` and comparing rules stay in `protect.rs`. Only its places may differ, as the templates do in `Templates`.
 
 ## Sources
 

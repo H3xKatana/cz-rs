@@ -7,13 +7,12 @@
 use crate::{
     approve::{self, Person},
     config::Level,
-    gh,
     git::at,
+    host::{self, line, retry, Edit, Landing, Pull, PullState, Pulls, State, To},
     pr::{self, Details},
     scan, Config, Error, Repo,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, TryLockError},
@@ -364,15 +363,13 @@ pub fn track_from_prs(repo: &Repo) -> Result<Report, Error> {
     let _lock = lock(repo)?;
     let name = current(repo)?;
     fetch(repo)?;
-    let fields = "headRefName,baseRefName,isCrossRepository";
-    let list = [
-        "pr", "list", "--state", "open", "--limit", "1000", "--json", fields,
-    ];
-    let prs = gh::json(repo, &list)?;
-    let mut parents = BTreeMap::new();
-    for pr in own(&prs) {
-        parents.insert(text(pr, "headRefName"), text(pr, "baseRefName"));
-    }
+    let wanted = Pulls {
+        branch: None,
+        state: PullState::Open,
+        checks: false,
+    };
+    let prs = host::of(repo)?.host.pulls(repo, &wanted)?;
+    let parents: BTreeMap<_, _> = prs.into_iter().map(|pr| (pr.branch, pr.base)).collect();
     if !parents.contains_key(&name) {
         let why = format!("{name} has no open PR. Run: cz-rs stack track --parent <branch>");
         return Err(other(why));
@@ -414,16 +411,6 @@ pub fn track_from_prs(repo: &Repo) -> Result<Report, Error> {
     done(format!("ok tracking {}", chain.join(", ")))
 }
 
-fn text(value: &Value, key: &str) -> String {
-    value[key].as_str().unwrap_or_default().to_string()
-}
-
-/// Leaves out PRs from forks: their branches only share a name with ours.
-fn own(prs: &Value) -> impl Iterator<Item = &Value> {
-    let prs = prs.as_array().into_iter().flatten();
-    prs.filter(|pr| pr["isCrossRepository"] != true)
-}
-
 pub fn show(repo: &Repo) -> Result<Report, Error> {
     let stacks = Stacks::load(repo)?;
     let here = current(repo)?;
@@ -441,7 +428,7 @@ pub fn show(repo: &Repo) -> Result<Report, Error> {
         let base = stacks.base(branch, &parent)?;
         let mark = if branch.name == here { '>' } else { ' ' };
         let n = count(repo, &[&format!("{base}..{}", branch.tip)])?;
-        let mut line = format!("{mark} {}: {}", branch.name, gh::count(n, "commit"));
+        let mut line = format!("{mark} {}: {}", branch.name, host::count(n, "commit"));
         if branch.parent != *previous {
             line += &format!(", on {}", branch.parent);
         }
@@ -691,22 +678,16 @@ fn landed(repo: &Repo, branch: &Branch, base: &str, trunk: &str) -> Result<Lande
     if !has_origin(repo) {
         return Ok(Landed::No);
     }
-    // The squash may differ from the branch, so ask GitHub. Without `gh` the answer is no.
-    let fields = "headRefOid,mergeCommit,isCrossRepository";
-    let list = [
-        "pr",
-        "list",
-        "--head",
-        &branch.name,
-        "--state",
-        "merged",
-        "--json",
-        fields,
-    ];
-    let prs = gh::json(repo, &list).unwrap_or_default();
-    for pr in own(&prs) {
-        let head = text(pr, "headRefOid");
-        if !ancestor(repo, &text(&pr["mergeCommit"], "oid"), trunk) {
+    // The squash may differ from the branch, so ask the host. Without an answer it is no.
+    let wanted = Pulls {
+        branch: Some(&branch.name),
+        state: PullState::Merged,
+        checks: false,
+    };
+    let prs = host::of(repo).and_then(|found| found.host.pulls(repo, &wanted));
+    for pr in prs.unwrap_or_default() {
+        let head = pr.head;
+        if !ancestor(repo, &pr.merged_as, trunk) {
             continue;
         }
         if head == branch.tip {
@@ -913,24 +894,14 @@ pub fn undo(repo: &Repo) -> Result<Report, Error> {
     })
 }
 
-struct Pull {
-    number: u64,
-    base: String,
-    data: Value,
-}
-
-fn open_pull(repo: &Repo, name: &str, fields: &str) -> Result<Option<Pull>, String> {
-    let fields = format!("number,baseRefName,headRefOid,isCrossRepository{fields}");
-    let list = [
-        "pr", "list", "--head", name, "--state", "open", "--json", &fields,
-    ];
-    let prs = gh::json(repo, &list)?;
-    let pull = own(&prs).next().map(|pr| Pull {
-        number: pr["number"].as_u64().unwrap_or_default(),
-        base: text(pr, "baseRefName"),
-        data: pr.clone(),
-    });
-    Ok(pull)
+fn open_pull(repo: &Repo, name: &str, checks: bool) -> Result<Option<Pull>, String> {
+    let wanted = Pulls {
+        branch: Some(name),
+        state: PullState::Open,
+        checks,
+    };
+    let prs = host::of(repo)?.host.pulls(repo, &wanted)?;
+    Ok(prs.into_iter().next())
 }
 
 /// Commits on origin that this branch never had in this clone and does not contain now, oldest
@@ -942,7 +913,7 @@ fn foreign(repo: &Repo, branch: &Branch, theirs: &str, trunk: &str) -> Result<Ve
     let mut args = vec!["rev-list", "--reverse", theirs, "--not", &branch.tip, trunk];
     args.extend(past.lines());
     let unknown = repo.output(&args)?;
-    // GitHub rebases the rest of a stack after a merge: new commits, same changes.
+    // A host may rebase the rest of a stack after a merge: new commits, same changes.
     let same = repo.output(&["cherry", &branch.tip, theirs])?;
     let same: BTreeSet<_> = same.lines().filter_map(|l| l.strip_prefix("- ")).collect();
     let lost = unknown.lines().filter(|id| !same.contains(id));
@@ -1034,7 +1005,7 @@ pub fn submit(
             base: Some(branch.parent.clone()),
             ..Details::default()
         };
-        match open_pull(repo, name, "")? {
+        match open_pull(repo, name, false)? {
             Some(pull) if pull.base == branch.parent => {}
             // Before the push when possible, so checks run against the right base.
             Some(pull) if bottom || remote.contains_key(&branch.parent) => {
@@ -1042,7 +1013,7 @@ pub fn submit(
                     "change the base of #{} ({name}) from {} to {}",
                     pull.number, pull.base, branch.parent
                 ));
-                let edit = (pull.number.to_string(), branch.parent.clone());
+                let edit = (pull.number, branch.parent.clone());
                 update.bases.push(edit);
             }
             Some(_) => {}
@@ -1101,7 +1072,7 @@ struct Update {
     leases: Vec<String>,
     push: Vec<String>,
     /// PR number and its new base.
-    bases: Vec<(String, String)>,
+    bases: Vec<(u64, String)>,
 }
 
 impl Update {
@@ -1158,8 +1129,16 @@ impl Update {
         }
         let plan = format!("cz-rs stack submit\n{}", self.plan.join("\n"));
         approve::require(repo, config, &plan, person)?;
-        for (number, base) in &self.bases {
-            gh::run(repo, &["pr", "edit", number, "--base", base])?;
+        if !self.bases.is_empty() {
+            let (host, place) = host::find(repo)?;
+            for (number, base) in &self.bases {
+                let edit = Edit {
+                    title: None,
+                    base: Some(base),
+                    body: None,
+                };
+                retry(|| host.edit_change(repo, &place.slug, *number, &edit))?;
+            }
         }
         let mut args = vec!["push", "--quiet", "--atomic"];
         args.extend(self.leases.iter().map(String::as_str));
@@ -1171,69 +1150,18 @@ impl Update {
     }
 }
 
-/// The number of the open PR that shows exactly this commit on this parent.
-pub(crate) fn submitted(repo: &Repo, branch: &Branch, fields: &str) -> Result<(u64, Value), Error> {
+/// The open PR that shows exactly this commit on this parent.
+pub(crate) fn submitted(repo: &Repo, branch: &Branch, checks: bool) -> Result<Pull, Error> {
     let name = &branch.name;
     let next = "Run: cz-rs stack submit";
-    let Some(pull) = open_pull(repo, name, fields)? else {
+    let Some(pull) = open_pull(repo, name, checks)? else {
         return Err(other(format!("{name} has no open PR. {next}")));
     };
-    if pull.base != branch.parent || text(&pull.data, "headRefOid") != branch.tip {
+    if pull.base != branch.parent || pull.head != branch.tip {
         let why = format!("#{} is not up to date with {name}. {next}", pull.number);
         return Err(other(why));
     }
-    Ok((pull.number, pull.data))
-}
-
-/// Checks that failed and checks that are not finished.
-fn checks(pull: &Value) -> (Vec<String>, Vec<String>, usize) {
-    let (mut failed, mut waiting) = (Vec::new(), Vec::new());
-    let list = pull["statusCheckRollup"].as_array();
-    let list = list.map(Vec::as_slice).unwrap_or_default();
-    for check in list {
-        // Check runs have a name and a conclusion, commit statuses a context and a state.
-        let name = check["name"].as_str().or_else(|| check["context"].as_str());
-        let name = name.unwrap_or("unnamed").to_string();
-        let result = check["conclusion"].as_str().filter(|c| !c.is_empty());
-        match result.or_else(|| check["state"].as_str()) {
-            Some("SUCCESS" | "NEUTRAL" | "SKIPPED") => {}
-            None | Some("PENDING" | "EXPECTED") => waiting.push(name),
-            Some(_) => failed.push(name),
-        }
-    }
-    (failed, waiting, list.len())
-}
-
-/// Asks GitHub to merge and waits for the answer. Returns its status and details.
-pub(crate) fn merge_request(
-    repo: &Repo,
-    number: u64,
-    options: &[&str],
-) -> Result<(String, Value), Error> {
-    let path = format!("repos/{{owner}}/{{repo}}/pulls/{number}/merge-async");
-    let mut args = vec!["api", "--method", "PUT", &path];
-    for option in options {
-        args.extend(["-f", option]);
-    }
-    // Sent once: a second request after a lost answer could meet a merged PR.
-    let mut answer = gh::parse(&gh::call(repo, &args, "", gh::LIMIT)?)?;
-    let id = text(&answer["details"], "uuid");
-    let result = format!("{path}/{id}");
-    for _ in 0..120 {
-        let status = text(&answer, "status");
-        match status.as_str() {
-            "pending" => sleep(Duration::from_secs(1)),
-            "merged" | "enqueued" => return Ok((status, answer["details"].clone())),
-            _ => {
-                let why = text(&answer["details"], "message");
-                return Err(other(format!("GitHub did not merge #{number}: {why}")));
-            }
-        }
-        answer = gh::json(repo, &["api", &result])?;
-    }
-    Err(other(format!(
-        "GitHub is still working on #{number}. Look at it with: gh pr view {number}"
-    )))
+    Ok(pull)
 }
 
 /// Merges the lowest PR of the stack, then moves the rest onto the result.
@@ -1247,9 +1175,12 @@ pub fn land(repo: &Repo, config: &Config, method: &str, person: Person) -> Resul
     let list = stacks.below(&here)?;
     let bottom = &list[0];
     let (name, trunk) = (&bottom.name, &bottom.parent);
-    let (number, pull) = submitted(repo, bottom, ",isDraft,statusCheckRollup")?;
-    if pull["isDraft"] == true {
-        let why = format!("#{number} is a draft. When it is ready: gh pr ready {number}");
+    let host = host::of(repo)?.host;
+    let pull = submitted(repo, bottom, true)?;
+    let number = pull.number;
+    if pull.draft {
+        let ready = host.command(To::MarkReady);
+        let why = format!("#{number} is a draft. When it is ready: {ready} {number}");
         return Err(other(why));
     }
     // What lands must be what was tested: this commit, with the newest trunk below it.
@@ -1257,7 +1188,11 @@ pub fn land(repo: &Repo, config: &Config, method: &str, person: Person) -> Resul
         let why = format!("{trunk} has moved since {name} was tested. Run: cz-rs stack restack --latest, then cz-rs stack submit, and land when its checks pass");
         return Err(other(why));
     }
-    let (failed, waiting, total) = checks(&pull);
+    let named = |state| -> Vec<String> {
+        let checks = pull.checks.iter().filter(|c| c.state == state);
+        checks.map(|c| line(&c.name, 120)).collect()
+    };
+    let (failed, waiting) = (named(State::Failed), named(State::Pending));
     if !failed.is_empty() {
         let why = format!("checks failed on #{number}: {}", failed.join(", "));
         return Err(other(why));
@@ -1266,26 +1201,24 @@ pub fn land(repo: &Repo, config: &Config, method: &str, person: Person) -> Resul
         let why = format!("#{number} still waits for: {}", waiting.join(", "));
         return Err(other(why));
     }
-    let tested = match total {
+    let tested = match pull.checks.len() {
         0 => "NO CHECKS RAN on it".into(),
         n => format!("all checks passed ({n})"),
     };
     let plan = format!(
-        "cz-rs stack land\nmerge #{number} ({name}, {}) into {trunk} on GitHub, method {method}. {tested}",
-        short(&bottom.tip)
+        "cz-rs stack land\nmerge #{number} ({name}, {}) into {trunk} on {}, method {method}. {tested}",
+        short(&bottom.tip),
+        host.name()
     );
     approve::require(repo, config, &plan, person)?;
-    let sha = format!("sha={}", bottom.tip);
-    let method = format!("merge_method={method}");
-    let (status, details) = merge_request(repo, number, &[&method, &sha])?;
-    if status == "enqueued" {
+    let Landing::Merged(commit) = host.land(repo, number, &bottom.tip, method)? else {
         let line = format!("ok #{number} is in the merge queue. Follow it with: cz-rs queue");
         return done(line);
-    }
+    };
     let landed = format!("ok #{number} ({name}) landed in {trunk}");
     let after = |e: &dyn std::fmt::Display| other(format!("{landed}, then this stopped:\n{e}"));
     fetch(repo).map_err(|e| after(&e))?;
-    let seen = trunk_tip(repo, trunk).is_some_and(|t| ancestor(repo, &text(&details, "sha"), &t));
+    let seen = trunk_tip(repo, trunk).is_some_and(|t| ancestor(repo, &commit, &t));
     if !seen {
         let next = "origin does not show the merge yet. Run: cz-rs stack restack";
         return Err(after(&next));

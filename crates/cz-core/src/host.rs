@@ -21,7 +21,10 @@ pub enum Kind {
 impl Kind {
     /// Knows the public servers. Others are named in the configuration.
     fn of_server(name: &str) -> Option<Self> {
-        let github = ["github.com", "ssh.github.com"].contains(&name) || name.ends_with(".ghe.com");
+        let github = ["github.com", "ssh.github.com"].contains(&name)
+            || name.ends_with(".ghe.com")
+            // A common SSH alias, one for each key.
+            || name.starts_with("github.com-");
         github.then_some(Self::Github)
     }
 
@@ -110,6 +113,48 @@ pub(crate) trait Host: Sync {
         body: &str,
         labels: &[String],
     ) -> Result<(u64, String), String>;
+
+    /// Pull requests from branches of the repo itself, not of forks. For stacks.
+    fn pulls(&self, _repo: &Repo, _wanted: &Pulls) -> Result<Vec<Pull>, String> {
+        Err(self.unsupported("work with stacks"))
+    }
+    /// Merges only while `sha` is the head, and waits for the result. `method` is "squash",
+    /// "merge" or "rebase".
+    fn land(
+        &self,
+        _repo: &Repo,
+        _number: u64,
+        _sha: &str,
+        _method: &str,
+    ) -> Result<Landing, String> {
+        Err(self.unsupported("land a stack"))
+    }
+
+    fn queue_state(&self, _repo: &Repo, _number: u64) -> Result<QueueState, String> {
+        Err(self.unsupported("use a merge queue"))
+    }
+    /// How a branch gets a queue, for a sentence that ends in "for <branch>".
+    fn queue_offer(&self) -> &'static str {
+        "An admin turns it on"
+    }
+    /// What the host must be told before it queues these pull requests together, if anything.
+    fn stack_to_link(&self, _repo: &Repo, _numbers: &[u64]) -> Result<Option<Link>, String> {
+        Ok(None)
+    }
+    fn link_stack(&self, _repo: &Repo, _link: &Link) -> Result<(), String> {
+        Err(self.unsupported("link a stack"))
+    }
+    /// Queues the pull request, with those below it in its stack, only while `sha` is the head.
+    fn enqueue(&self, _repo: &Repo, _number: u64, _sha: &str) -> Result<(), String> {
+        Err(self.unsupported("use a merge queue"))
+    }
+    /// Takes the `id` of `queue_state`.
+    fn leave_queue(&self, _repo: &Repo, _id: &str) -> Result<(), String> {
+        Err(self.unsupported("use a merge queue"))
+    }
+
+    /// What is missing on this machine to use `server`, with its fix. Without the network.
+    fn missing(&self, server: &str) -> Option<String>;
 
     fn unsupported(&self, what: &str) -> String {
         format!("cz-rs cannot {what} on {}", self.name())
@@ -233,6 +278,70 @@ pub(crate) enum Said {
     On(String, Option<u64>),
 }
 
+pub(crate) enum PullState {
+    Open,
+    Merged,
+    Any,
+}
+
+/// What `pulls` returns: those of one branch, or of all.
+pub(crate) struct Pulls<'a> {
+    pub branch: Option<&'a str>,
+    pub state: PullState,
+    /// Checks cost more to read, so they are empty unless asked for.
+    pub checks: bool,
+}
+
+pub(crate) struct Pull {
+    pub number: u64,
+    pub branch: String,
+    pub base: String,
+    /// The commit at its head.
+    pub head: String,
+    /// The commit on the base branch, once merged.
+    pub merged_as: String,
+    pub draft: bool,
+    pub checks: Vec<Check>,
+}
+
+pub(crate) enum Landing {
+    /// The commit on the base branch.
+    Merged(String),
+    Queued,
+}
+
+/// A pull request as the merge queue sees it. States and reasons are plain words.
+pub(crate) struct QueueState {
+    pub id: String,
+    /// Its base branch has a queue.
+    pub enabled: bool,
+    /// "merged" or "closed".
+    pub ended: Option<String>,
+    pub entry: Option<QueueEntry>,
+    /// The last time it left without being merged.
+    pub left: Option<LeftQueue>,
+}
+
+pub(crate) struct QueueEntry {
+    pub position: u64,
+    pub state: String,
+    pub seconds_left: Option<u64>,
+}
+
+pub(crate) struct LeftQueue {
+    pub at: String,
+    pub reason: String,
+    /// Names of checks.
+    pub failed: Vec<String>,
+}
+
+/// Pull requests that the host does not know as part of a stack yet.
+pub(crate) struct Link {
+    /// The stack that the others are in.
+    pub stack: Option<u64>,
+    pub numbers: Vec<u64>,
+}
+
 /// The server in a remote URL. `None` for a folder.
 fn server(url: &str) -> Option<String> {
     let place = match url.split_once("://") {
@@ -246,9 +355,17 @@ fn server(url: &str) -> Option<String> {
     (!name.is_empty() && !name.contains('/')).then(|| line(name, 100).to_lowercase())
 }
 
-/// The host of this repo, without using the network. With the server's name when nobody said what
-/// runs there: that is treated as GitHub, because `gh` knows SSH aliases and GitHub Enterprise.
-pub(crate) fn of(repo: &Repo) -> Result<(&'static dyn Host, Option<String>), String> {
+/// What the remote URLs say.
+pub(crate) struct Found {
+    pub host: &'static dyn Host,
+    pub server: Option<String>,
+    /// False when nobody said what runs on `server`. It is treated as GitHub then, because `gh`
+    /// knows SSH aliases and GitHub Enterprise.
+    pub known: bool,
+}
+
+/// The host of this repo, without using the network.
+pub(crate) fn of(repo: &Repo) -> Result<Found, String> {
     let list = repo.output(&["config", "--get-regexp", r"^remote\..*\.url$"]);
     let list = list.unwrap_or_default();
     let mut remotes: Vec<_> = list.lines().filter_map(|l| l.split_once(' ')).collect();
@@ -258,33 +375,29 @@ pub(crate) fn of(repo: &Repo) -> Result<(&'static dyn Host, Option<String>), Str
         _ => 2,
     });
     let servers: Vec<_> = remotes.iter().filter_map(|(_, url)| server(url)).collect();
-    let Some(first) = servers.first() else {
-        return Ok((Kind::Github.host(), None));
+    let named = match servers.first() {
+        Some(first) if Kind::of_server(first).is_none() => config::load(repo)?.hosts,
+        _ => Default::default(),
     };
-    let known = match Kind::of_server(first) {
-        Some(kind) => Some(kind),
-        None => {
-            let named = config::load(repo)?.hosts;
-            let kind = |s: &String| Kind::of_server(s).or_else(|| named.get(s).copied());
-            servers.iter().find_map(kind)
-        }
-    };
-    Ok(match known {
-        Some(kind) => (kind.host(), None),
-        None => (Kind::Github.host(), Some(first.clone())),
+    let kind = |s: &String| Kind::of_server(s).or_else(|| named.get(s).copied());
+    let known = servers.iter().find_map(|s| Some((kind(s)?, s)));
+    Ok(Found {
+        host: known.map_or(Kind::Github, |(kind, _)| kind).host(),
+        server: known.map(|(_, s)| s).or(servers.first()).cloned(),
+        known: known.is_some(),
     })
 }
 
 /// The host of this repo, and the repo there that receives pull requests and issues.
 pub(crate) fn find(repo: &Repo) -> Result<(&'static dyn Host, Place), String> {
-    let (host, unknown) = of(repo)?;
-    let place = host.place(repo).map_err(|why| match unknown {
-        Some(server) => format!(
+    let found = of(repo)?;
+    let place = found.host.place(repo).map_err(|why| match found.server {
+        Some(server) if !found.known => format!(
             "cz-rs works with GitHub only, and gh cannot use {server}. If GitHub Enterprise runs there: gh auth login --hostname {server} ({why})"
         ),
-        None => why,
+        _ => why,
     })?;
-    Ok((host, place))
+    Ok((found.host, place))
 }
 
 /// For one request.

@@ -24,7 +24,7 @@ pub mod brief;
 pub mod commit;
 pub mod config;
 pub mod doctor;
-pub mod gh;
+mod gh;
 pub mod git;
 pub mod guard;
 pub mod hooks;

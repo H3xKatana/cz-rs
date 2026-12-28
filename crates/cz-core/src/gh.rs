@@ -1,12 +1,13 @@
-//! GitHub through its program `gh`: the only file that knows either.
+//! GitHub through its program `gh`. Only this file runs it, see `only_this_file_runs_gh`.
 
 use crate::{
     host::{
-        line, retry, Change, Check, Edit, Host, Issue, Look, New, Open, Place, Remark, Said, State,
-        Templates, To, LIMIT, MAX_CHECKS,
+        line, retry, Change, Check, Edit, Host, Issue, Landing, LeftQueue, Link, Look, New, Open,
+        Place, Pull, PullState, Pulls, QueueEntry, QueueState, Remark, Said, State, Templates, To,
+        LIMIT, MAX_CHECKS,
     },
     pr::Merge,
-    Repo,
+    setup, Repo,
 };
 use serde_json::Value;
 use std::{
@@ -29,29 +30,31 @@ comments(last:20){nodes{id author{login} body}}
 reviews(last:20){nodes{id state author{login} body}}
 reviewThreads(last:50){nodes{isResolved path line comments(last:5){nodes{id author{login} body}}}}}}}";
 
+const QUEUE_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){
+id state baseRefName isMergeQueueEnabled
+mergeQueueEntry{position state estimatedTimeToMerge}
+timelineItems(last:1,itemTypes:REMOVED_FROM_MERGE_QUEUE_EVENT){nodes{... on RemovedFromMergeQueueEvent{
+createdAt reason beforeCommit{statusCheckRollup{contexts(first:100){nodes{
+... on CheckRun{name conclusion} ... on StatusContext{context state}}}}}}}}}}}";
+
 /// Job logs can be huge and their end matters most, so only the last part is kept.
 const MAX_OUTPUT: usize = 8 * 1024 * 1024;
 
 /// Reads something. Tried again after a network error, so never use it to create anything.
-pub(crate) fn run(repo: &Repo, args: &[&str]) -> Result<String, String> {
+fn run(repo: &Repo, args: &[&str]) -> Result<String, String> {
     retry(|| call(repo, args, "", LIMIT))
 }
 
-pub(crate) fn json(repo: &Repo, args: &[&str]) -> Result<Value, String> {
+fn json(repo: &Repo, args: &[&str]) -> Result<Value, String> {
     parse(&run(repo, args)?)
 }
 
-pub(crate) fn parse(text: &str) -> Result<Value, String> {
+fn parse(text: &str) -> Result<Value, String> {
     serde_json::from_str(text).map_err(|e| format!("gh gave an answer cz-rs cannot read: {e}"))
 }
 
 /// Runs `gh` once with `input` on stdin, and stops it after `limit`.
-pub(crate) fn call(
-    repo: &Repo,
-    args: &[&str],
-    input: &str,
-    limit: Duration,
-) -> Result<String, String> {
+fn call(repo: &Repo, args: &[&str], input: &str, limit: Duration) -> Result<String, String> {
     let deadline = Instant::now() + limit;
     let mut child = Command::new("gh")
         .args(args)
@@ -307,6 +310,214 @@ impl Host for Github {
         created(&call(repo, &args, body, LIMIT)?)
             .ok_or_else(|| "gh did not print the address of the new issue".into())
     }
+
+    fn pulls(&self, repo: &Repo, wanted: &Pulls) -> Result<Vec<Pull>, String> {
+        let state = match wanted.state {
+            PullState::Open => "open",
+            PullState::Merged => "merged",
+            PullState::Any => "all",
+        };
+        let mut fields =
+            "number,headRefName,baseRefName,headRefOid,mergeCommit,isDraft,isCrossRepository"
+                .to_string();
+        if wanted.checks {
+            fields += ",statusCheckRollup";
+        }
+        let mut args = vec!["pr", "list", "--state", state, "--json", &fields];
+        match wanted.branch {
+            Some(name) => args.extend(["--head", name]),
+            None => args.extend(["--limit", "1000"]),
+        }
+        let list = json(repo, &args)?;
+        let own = list.as_array().into_iter().flatten();
+        let own = own.filter(|pr| pr["isCrossRepository"] != true);
+        let pulls = own.map(|pr| Pull {
+            number: pr["number"].as_u64().unwrap_or_default(),
+            branch: text(pr, "headRefName"),
+            base: text(pr, "baseRefName"),
+            head: text(pr, "headRefOid"),
+            merged_as: text(&pr["mergeCommit"], "oid"),
+            draft: pr["isDraft"] == true,
+            checks: rollup(&pr["statusCheckRollup"]),
+        });
+        Ok(pulls.collect())
+    }
+
+    fn land(&self, repo: &Repo, number: u64, sha: &str, method: &str) -> Result<Landing, String> {
+        let method = format!("merge_method={method}");
+        merge_async(repo, number, &method, sha)
+    }
+
+    fn queue_state(&self, repo: &Repo, number: u64) -> Result<QueueState, String> {
+        let number = format!("number={number}");
+        let query = format!("query={QUEUE_QUERY}");
+        let args = [
+            "api",
+            "graphql",
+            "-F",
+            "owner={owner}",
+            "-F",
+            "name={repo}",
+            "-F",
+            &number,
+            "-f",
+            &query,
+        ];
+        let answer = json(repo, &args)?;
+        Ok(read_queue(&answer["data"]["repository"]["pullRequest"]))
+    }
+
+    fn queue_offer(&self) -> &'static str {
+        "GitHub offers one to repos owned by an organisation, and an admin turns it on"
+    }
+
+    /// GitHub queues several pull requests together only when it knows them as a stack.
+    fn stack_to_link(&self, repo: &Repo, numbers: &[u64]) -> Result<Option<Link>, String> {
+        let mut known = Vec::new();
+        for number in numbers {
+            let path = format!("repos/{{owner}}/{{repo}}/pulls/{number}");
+            known.push(json(repo, &["api", &path])?["stack"]["number"].as_u64());
+        }
+        let split = known.iter().take_while(|k| k.is_some()).count();
+        let same = known[..split].iter().all(|k| *k == known[0]);
+        if !same || known[split..].iter().any(Option::is_some) {
+            let why =
+                "GitHub has these PRs in different stacks. Unstack them on GitHub, then try again";
+            return Err(why.into());
+        }
+        Ok((split < numbers.len()).then(|| Link {
+            stack: known[0],
+            numbers: numbers[split..].to_vec(),
+        }))
+    }
+
+    fn link_stack(&self, repo: &Repo, link: &Link) -> Result<(), String> {
+        let path = match link.stack {
+            Some(stack) => format!("repos/{{owner}}/{{repo}}/stacks/{stack}/add"),
+            None => "repos/{owner}/{repo}/stacks".into(),
+        };
+        let numbers = link.numbers.iter();
+        let numbers: Vec<_> = numbers.map(|n| format!("pull_requests[]={n}")).collect();
+        let mut args = vec!["api", "--method", "POST", &path];
+        args.extend(numbers.iter().flat_map(|n| ["-F", n]));
+        call(repo, &args, "", LIMIT).map(drop)
+    }
+
+    fn enqueue(&self, repo: &Repo, number: u64, sha: &str) -> Result<(), String> {
+        merge_async(repo, number, "merge_action=merge_queue", sha).map(drop)
+    }
+
+    fn leave_queue(&self, repo: &Repo, id: &str) -> Result<(), String> {
+        let id = format!("id={id}");
+        let query = "query=mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}";
+        run(repo, &["api", "graphql", "-f", &id, "-f", query]).map(drop)
+    }
+
+    fn missing(&self, server: &str) -> Option<String> {
+        if setup::find("gh").is_none() {
+            let why = "gh is not installed, pull requests and issues need it";
+            return Some(format!("{why}. Get it from https://cli.github.com"));
+        }
+        let public = server == "ssh.github.com" || server.starts_with("github.com-");
+        let server = if public { "github.com" } else { server };
+        // Prints the token, which is dropped. `gh auth status` would use the network.
+        let logged_in = Command::new("gh")
+            .args(["auth", "token", "--hostname", server])
+            .env("GH_PROMPT_DISABLED", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        let login = match server {
+            "github.com" => "gh auth login".into(),
+            _ => format!("gh auth login --hostname {server}"),
+        };
+        (!logged_in).then(|| format!("gh is not logged in. Run: {login}"))
+    }
+}
+
+/// Asks GitHub to merge or queue, and waits for the answer.
+fn merge_async(repo: &Repo, number: u64, how: &str, sha: &str) -> Result<Landing, String> {
+    let path = format!("repos/{{owner}}/{{repo}}/pulls/{number}/merge-async");
+    let sha = format!("sha={sha}");
+    let args = ["api", "--method", "PUT", &path, "-f", how, "-f", &sha];
+    // Sent once: a second request after a lost answer could meet a merged PR.
+    let mut answer = parse(&call(repo, &args, "", LIMIT)?)?;
+    let id = text(&answer["details"], "uuid");
+    let result = format!("{path}/{id}");
+    for _ in 0..120 {
+        match text(&answer, "status").as_str() {
+            "pending" => thread::sleep(Duration::from_secs(1)),
+            "merged" => return Ok(Landing::Merged(text(&answer["details"], "sha"))),
+            "enqueued" => return Ok(Landing::Queued),
+            _ => {
+                let why = text(&answer["details"], "message");
+                return Err(format!("GitHub did not merge #{number}: {why}"));
+            }
+        }
+        answer = json(repo, &["api", &result])?;
+    }
+    Err(format!(
+        "GitHub is still working on #{number}. Look at it with: gh pr view {number}"
+    ))
+}
+
+/// The checks that `gh pr list` prints.
+fn rollup(list: &Value) -> Vec<Check> {
+    let checks = list.as_array().into_iter().flatten().map(|check| {
+        // Check runs have a name and a conclusion, commit statuses a context and a state.
+        let name = check["name"].as_str().or_else(|| check["context"].as_str());
+        let result = check["conclusion"].as_str().filter(|c| !c.is_empty());
+        Check {
+            name: name.unwrap_or("unnamed").into(),
+            state: match result.or_else(|| check["state"].as_str()) {
+                Some("SUCCESS" | "NEUTRAL" | "SKIPPED") => State::Passed,
+                None | Some("PENDING" | "EXPECTED") => State::Pending,
+                Some(_) => State::Failed,
+            },
+            job: None,
+            link: String::new(),
+        }
+    });
+    checks.collect()
+}
+
+/// Reads the answer to `QUEUE_QUERY`.
+fn read_queue(pull: &Value) -> QueueState {
+    let word = |value: &Value| {
+        let word = value.as_str().unwrap_or("unknown");
+        word.to_lowercase().replace('_', " ")
+    };
+    let entry = &pull["mergeQueueEntry"];
+    let event = &pull["timelineItems"]["nodes"][0];
+    let checks = &event["beforeCommit"]["statusCheckRollup"]["contexts"]["nodes"];
+    let failed = checks.as_array().into_iter().flatten().filter(|c| {
+        let result = c["conclusion"].as_str().or_else(|| c["state"].as_str());
+        matches!(
+            result,
+            Some("FAILURE" | "ERROR" | "TIMED_OUT" | "CANCELLED" | "STARTUP_FAILURE")
+        )
+    });
+    let failed = failed.filter_map(|c| c["name"].as_str().or_else(|| c["context"].as_str()));
+    QueueState {
+        id: text(pull, "id"),
+        enabled: pull["isMergeQueueEnabled"] == true,
+        ended: (pull["state"] != "OPEN").then(|| word(&pull["state"])),
+        entry: entry["position"].as_u64().map(|position| QueueEntry {
+            position,
+            state: word(&entry["state"]),
+            seconds_left: entry["estimatedTimeToMerge"].as_u64(),
+        }),
+        left: (!event.is_null()).then(|| LeftQueue {
+            at: event["createdAt"]
+                .as_str()
+                .unwrap_or("an unknown time")
+                .into(),
+            reason: word(&event["reason"]),
+            failed: failed.map(String::from).collect(),
+        }),
+    }
 }
 
 fn text(value: &Value, key: &str) -> String {
@@ -477,6 +688,31 @@ pub(crate) fn plain_log(log: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{fs, path::Path};
+
+    fn sources(dir: &Path, found: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if fs::read_to_string(&path).is_ok_and(|text| text.contains("\"gh\"")) {
+                found.push(path.file_name().unwrap().to_str().unwrap().into());
+            }
+        }
+    }
+
+    /// Its functions are private, so another file could only start the program by name.
+    #[test]
+    fn only_this_file_runs_gh() {
+        let mut found = Vec::new();
+        for dir in ["src", "../cz-rs/src"] {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
+            sources(&dir, &mut found);
+        }
+        found.sort();
+        // The guard only compares the name with what an agent wants to run.
+        assert_eq!(found, ["gh.rs", "guard.rs"], "put the call behind `Host`");
+    }
 
     #[test]
     fn t2_reads_the_address_of_what_was_created() {

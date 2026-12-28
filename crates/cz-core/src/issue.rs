@@ -66,7 +66,7 @@ pub fn open(repo: &Repo, config: &Config, draft: &Draft, person: Person) -> Resu
     if draft.title.contains('\n') || draft.title.chars().count() > 256 {
         missing.push("the title must be one line of at most 256 characters".into());
     }
-    let (host, _) = host::of(repo)?;
+    let host = host::of(repo)?.host;
     let (template, title) = template(repo, host, draft)?;
     let filled = body(draft, &template, &mut missing);
     let filled = match filled {
