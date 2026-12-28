@@ -23,6 +23,8 @@ These settings do not follow the order above:
 
 - `mode`: strict wins. A repo can turn it on, and cannot turn off yours.
 - `rules.approval`: only your own file can turn it off. It stays on in strict mode, and when the repo's file asks for it.
+- `rules.code-owner`: the stricter of your file and the repo's file wins.
+- `protect`: for a branch that both files name, the stricter value of each setting applies on your machine.
 - `rules.subagent-publish`: a repo can make it stricter than your own file, never looser.
 - `upgrade`: only your own file counts. A repo cannot decide which program runs on your machine.
 
@@ -38,6 +40,7 @@ mode = "normal"
 upgrade = "notice"
 identity = {}
 hosts = {}
+protect = {}
 
 [scan]
 allow_paths = []
@@ -68,6 +71,7 @@ junk-file = "block"
 large-file = "block"
 ignored-file = "warn"
 wrong-author = "block"
+code-owner = "off"
 approval = "block"
 subagent-publish = "block"
 ```
@@ -85,6 +89,7 @@ subagent-publish = "block"
 | `hosts` | table | See [Hosts](#hosts) |
 | `scan.allow_paths` | list of strings | Paths that the scanner skips. See [Allowed paths](#allowed-paths) |
 | `types` | table | See [Types](#types) |
+| `protect` | table | See [Protected branches](#protected-branches) |
 | `rules` | table | `"block"`, `"warn"` or `"off"` for each rule. [Rules](rules.md) explains each one |
 
 Some projects require you to disclose AI help. Set `strip_ai_trailers = false` there.
@@ -151,6 +156,43 @@ allow_paths = ["tests/fixtures/", "docs/sample.pem"]
 ```
 
 This skips every content and file check for those paths, secrets included.
+
+### Protected branches
+
+Off by default, also in strict mode. These two lines in `cz.toml` turn it on for `main`, so that it changes only through a pull request:
+
+```toml
+[protect.main]
+pull_request = true
+```
+
+A larger example, with a pattern:
+
+```toml
+[protect.main]
+reviews = 1
+checks = ["test"]
+merge = ["squash"]
+
+[protect."release/*"]
+```
+
+A named branch can never be force-pushed or deleted. The rest is optional:
+
+| Key | Meaning | Checked before a push | Sent to GitHub |
+|---|---|---|---|
+| `pull_request` | `true`: no direct push | yes | yes |
+| `reviews` | Approving reviews, 0 to 10. More than 0 needs a pull request | as `pull_request` | yes |
+| `code_owners` | `true`: an owner from CODEOWNERS has to approve. Needs a pull request | as `pull_request` | yes |
+| `checks` | Names of the checks that must pass | no | yes |
+| `linear` | `true`: no merge commits | yes | yes |
+| `merge` | Allowed methods: `merge`, `rebase`, `squash`. Needs a pull request | by `cz-rs ship --merge` and `cz-rs stack land` | yes |
+
+A key that you leave out says nothing: `cz-rs` does not change it on the server. In a pattern, `*` and `?` stop at `/`. Write `release/**/*` to include deeper names. When several patterns match a branch, the stricter value of each setting counts.
+
+A push that creates a branch is allowed, also with `pull_request = true`.
+
+The check on your machine needs the `pre-push` hook, which `cz-rs setup` installs once `cz.toml` has such a table, or an agent whose commands go through the guard. It catches mistakes early, and `git push --no-verify` skips the hook. Only the server can enforce a rule. [`cz-rs protect`](commands.md#cz-rs-protect) compares the two and brings the server up to date. It uses the repo's `cz.toml` only, never your own file.
 
 ## Strict mode
 

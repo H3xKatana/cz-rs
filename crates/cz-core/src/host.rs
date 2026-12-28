@@ -2,9 +2,9 @@
 //! is behind `Host`; the rules, approvals, text checks and output know only this file.
 //! `docs/adr/0032-remote-hosts.md` says how to add one.
 
-use crate::{config, gh, identity, pr::Merge, Repo};
+use crate::{config, gh, identity, pr::Merge, protect::Rules, Repo};
 use serde::Deserialize;
-use std::{thread, time::Duration};
+use std::{collections::BTreeSet, thread, time::Duration};
 
 #[cfg(test)]
 mod fake;
@@ -153,6 +153,45 @@ pub(crate) trait Host: Sync {
         Err(self.unsupported("use a merge queue"))
     }
 
+    /// The account that acts here, when the host tells.
+    fn me(&self, _repo: &Repo) -> Option<String> {
+        None
+    }
+    /// `None` when the host does not say, for example because the team is hidden.
+    fn in_team(&self, _repo: &Repo, _org: &str, _team: &str, _login: &str) -> Option<bool> {
+        None
+    }
+
+    /// The branch rules in force, and what decides whether they can be met.
+    fn protection(&self, _repo: &Repo, _place: &Place) -> Result<Protection, String> {
+        Err(self.unsupported("read branch rules"))
+    }
+    /// Creates the group `name` for one branch or pattern, or changes `current`. What `Rules` does
+    /// not know stays as it is there.
+    fn protect(
+        &self,
+        _repo: &Repo,
+        _slug: &str,
+        _name: &str,
+        _branch: &str,
+        _current: Option<&RuleSet>,
+        _rules: &Rules,
+    ) -> Result<(), String> {
+        Err(self.unsupported("change branch rules"))
+    }
+    /// A second kind of protection that `protection` does not read, by its name, if it is on.
+    fn other_protection(&self, _repo: &Repo, _slug: &str, _branch: &str) -> Option<&'static str> {
+        None
+    }
+    /// How many people can push, counted up to 100. `None` when the host does not say.
+    fn people(&self, _repo: &Repo, _slug: &str) -> Option<usize> {
+        None
+    }
+    /// Names of the checks on the latest commit of a branch.
+    fn recent_checks(&self, _repo: &Repo, _slug: &str, _branch: &str) -> Option<BTreeSet<String>> {
+        None
+    }
+
     /// What is missing on this machine to use `server`, with its fix. Without the network.
     fn missing(&self, server: &str) -> Option<String>;
 
@@ -174,6 +213,32 @@ pub(crate) struct Templates {
     /// Places of the CODEOWNERS file, as they are written. Empty when its patterns differ from
     /// those `owners.rs` reads.
     pub owners: &'static [&'static str],
+}
+
+pub(crate) struct Protection {
+    /// Whether you may change the rules.
+    pub admin: bool,
+    /// Merge methods that the settings of the repo allow.
+    pub methods: BTreeSet<String>,
+    pub sets: Vec<RuleSet>,
+}
+
+/// A group of rules for some branches. Every group that covers a branch counts.
+pub(crate) struct RuleSet {
+    pub name: String,
+    /// Repo or organization that defines it.
+    pub source: String,
+    /// Whether it belongs to the repo itself, and not to its organization.
+    pub local: bool,
+    pub active: bool,
+    /// Whether some people may ignore it. `false` also when we may not see that.
+    pub bypass: bool,
+    /// Names and patterns as in `[protect]`. `**/*` is every branch.
+    pub branches: Vec<String>,
+    pub left_out: Vec<String>,
+    pub rules: Rules,
+    /// The host's own answer, which it needs to change the group.
+    pub raw: serde_json::Value,
 }
 
 pub(crate) enum To {

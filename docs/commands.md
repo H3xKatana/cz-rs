@@ -8,6 +8,7 @@
 | [`cz-rs check`](#cz-rs-check) | Run the content and author checks without a commit |
 | [`cz-rs setup`](#cz-rs-setup) | Install or remove the hooks in this repo |
 | [`cz-rs owners`](#cz-rs-owners) | Show who owns the changed files |
+| [`cz-rs protect`](#cz-rs-protect) | Compare the branch rules in `cz.toml` with the server, or apply them |
 | [`cz-rs approve`](#cz-rs-approve) | Allow what an agent asked to do |
 | [`cz-rs upgrade`](#cz-rs-upgrade) | Install the newest release of `cz-rs` itself |
 | `cz-rs <anything else>` | Runs `git <anything else>` |
@@ -167,14 +168,48 @@ ok 3 changed files by .github/CODEOWNERS
 
 It reads the first of `.github/CODEOWNERS`, `CODEOWNERS` and `docs/CODEOWNERS`, as GitHub does. Lines that GitHub skips are printed as errors, and the exit code is 1. It does not ask GitHub whether an owner exists.
 
+## `cz-rs protect`
+
+Compares [`[protect]`](configuration.md#protected-branches) in the repo's `cz.toml` with the rulesets on GitHub. It changes nothing.
+
+| Option | Meaning |
+|---|---|
+| `--apply` | Change the server to match, after a person agrees to the exact list |
+
+| Exit code | Meaning |
+|---|---|
+| 0 | No difference, or the file protects nothing |
+| 1 | Error, or the change did not show afterwards |
+| 3 | The server differs. Use this in CI to notice drift |
+| 5 | A person has to approve first |
+
+```console
+$ cz-rs protect
+acme/app differs from cz.toml:
+main:
+  + no force push
+  + no deletion
+  + pull request required
+  + reviews 0 -> 1
+warning: main: LOCKOUT: only one person can write to this repo, and GitHub does not let authors approve their own pull request. Nothing could be merged. Use reviews = 0
+Change the server with: cz-rs protect --apply
+```
+
+`--apply` writes one ruleset for each branch or pattern, named `cz-rs: <branch>`. It never touches other rulesets or classic branch protection, and never deletes a ruleset. In its own ruleset it keeps every rule, setting and bypass entry that the file does not mention. A setting that the file lowers is shown as `weaker, removes:`. Afterwards it reads the rules back and fails when they do not match.
+
+Applying needs admin rights on the repo. A fine-grained token needs write access to Administration, a classic one the `repo` scope. Comparing needs only read access. Private repos need a paid plan for rulesets.
+
+Classic branch protection is reported but not compared: a repo that uses only that shows as different.
+
 ## Hook commands
 
-These are hidden from `--help`. `cz-rs setup` writes them into the hooks.
+These are hidden from `--help`. `cz-rs setup` writes them into the hooks, and `pre-push` only when [protected branches](configuration.md#protected-branches) or [`code-owner`](rules.md#code-owner) are set.
 
 | Command | Called by | Behaviour |
 |---|---|---|
 | `cz-rs pre-commit` | git | Checks content and author, exits 1 to stop the commit |
 | `cz-rs commit-msg <file>` | git | Removes AI credit lines from the message file, then checks it |
+| `cz-rs pre-push <remote> [<url>]` | git | Reads the refs from stdin, checks [protected branches](configuration.md#protected-branches) and [code owners](rules.md#code-owner), exits 1 to stop the push |
 | `cz-rs agent-hook` | agents | Reads one JSON event on stdin and decides about its shell command |
 
 `commit-msg` accepts [messages that git words](#messages-that-git-words).

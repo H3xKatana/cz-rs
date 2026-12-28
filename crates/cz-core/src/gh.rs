@@ -3,15 +3,16 @@
 use crate::{
     host::{
         line, retry, Change, Check, Edit, Host, Issue, Landing, LeftQueue, Link, Look, New, Open,
-        Place, Pull, PullState, Pulls, QueueEntry, QueueState, Remark, Said, State, Templates, To,
-        LIMIT, MAX_CHECKS,
+        Place, Protection, Pull, PullState, Pulls, QueueEntry, QueueState, Remark, RuleSet, Said,
+        State, Templates, To, LIMIT, MAX_CHECKS,
     },
     pr::Merge,
+    protect::Rules,
     setup, Repo,
 };
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{Read, Write},
     path::Path,
     process::{Command, Stdio},
@@ -19,6 +20,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+mod rulesets;
 
 /// Everything a look needs in one request. `gh pr view` has no review threads.
 const QUERY: &str = "query($owner:String!,$name:String!,$oid:GitObjectID!,$number:Int!,$pr:Boolean!){
@@ -437,6 +440,45 @@ impl Host for Github {
         let id = format!("id={id}");
         let query = "query=mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}";
         run(repo, &["api", "graphql", "-f", &id, "-f", query]).map(drop)
+    }
+
+    fn me(&self, repo: &Repo) -> Option<String> {
+        let login = run(repo, &["api", "user", "--jq", ".login"]).ok()?;
+        Some(login).filter(|l| !l.is_empty())
+    }
+
+    fn in_team(&self, repo: &Repo, org: &str, team: &str, login: &str) -> Option<bool> {
+        // It answers the same for "not a member" and "not visible".
+        let path = format!("orgs/{org}/teams/{team}/memberships/{login}");
+        Some(json(repo, &["api", &path]).ok()?["state"] == "active")
+    }
+
+    fn protection(&self, repo: &Repo, place: &Place) -> Result<Protection, String> {
+        rulesets::read(repo, place)
+    }
+
+    fn protect(
+        &self,
+        repo: &Repo,
+        slug: &str,
+        name: &str,
+        branch: &str,
+        current: Option<&RuleSet>,
+        rules: &Rules,
+    ) -> Result<(), String> {
+        rulesets::write(repo, slug, name, branch, current, rules)
+    }
+
+    fn other_protection(&self, repo: &Repo, slug: &str, branch: &str) -> Option<&'static str> {
+        rulesets::has_classic(repo, slug, branch).then_some("classic branch protection rule")
+    }
+
+    fn people(&self, repo: &Repo, slug: &str) -> Option<usize> {
+        rulesets::people(repo, slug)
+    }
+
+    fn recent_checks(&self, repo: &Repo, slug: &str, branch: &str) -> Option<BTreeSet<String>> {
+        rulesets::recent_checks(repo, slug, branch)
     }
 
     fn missing(&self, server: &str) -> Option<String> {

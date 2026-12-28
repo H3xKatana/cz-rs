@@ -5,7 +5,7 @@ use crate::{
     git::at,
     global,
     guard::{self, Stop},
-    message, Config, Error, Finding, Level, Mode, Repo,
+    message, protect, Config, Error, Finding, Level, Mode, Repo,
 };
 use std::{
     env, fs,
@@ -102,10 +102,14 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
             asks.insert(0, "commits");
         }
     }
-    if asks.is_empty()
-        || config.rules.approval == Level::Off
-        || approve::take(&repo, command).unwrap_or(false)
-    {
+    if asks.is_empty() {
+        return None;
+    }
+    let note = match protect::agent_push(&repo, &config, command) {
+        Err(reason) => return Some(answer("deny", &reason)),
+        Ok(warning) => warning.map_or(String::new(), |text| format!(". Note: {text}")),
+    };
+    if config.rules.approval == Level::Off || approve::take(&repo, command).unwrap_or(false) {
         return None;
     }
     if asks_twice {
@@ -122,7 +126,7 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
         };
         return Some(answer(
             "ask",
-            &format!("cz-rs: {who}this {}.", asks.join(", then ")),
+            &format!("cz-rs: {who}this {}{note}.", asks.join(", then ")),
         ));
     }
     if repo.git_path("HEAD").is_err() {
@@ -136,7 +140,7 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
     let next =
         "Ask the user to run `cz-rs approve` in a terminal here, then repeat this exact command.";
     let set = "Related actions? Try them all first.";
-    let full = format!("Needs the user: it {what}. {next}");
+    let full = format!("Needs the user: it {what}{note}. {next}");
     Some(answer(
         "deny",
         &match full.len() + set.len() < 200 {

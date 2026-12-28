@@ -35,6 +35,7 @@ pub mod issue;
 pub mod message;
 pub mod owners;
 pub mod pr;
+pub mod protect;
 pub mod queue;
 pub mod scan;
 pub mod setup;

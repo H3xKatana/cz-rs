@@ -1,4 +1,4 @@
-use crate::{git::at, Error, Repo};
+use crate::{config, git::at, protect, Error, Repo};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
@@ -7,10 +7,26 @@ use std::{
 };
 
 /// Git hooks, and the call each one makes.
-pub(crate) const GIT_HOOKS: [(&str, &str); 2] = [
+const GIT_HOOKS: [(&str, &str); 2] = [
     ("commit-msg", "cz-rs commit-msg \"$1\""),
     ("pre-commit", "cz-rs pre-commit"),
 ];
+
+/// Installed only when the configuration asks for a check of pushes.
+const PRE_PUSH: (&str, &str) = ("pre-push", "cz-rs pre-push \"$1\"");
+/// The line for someone else's hook. It hands on what git wrote to the hook, because another tool
+/// such as Git LFS reads that too.
+const PRE_PUSH_BY_HAND: &str = "t=$(mktemp) && cat >\"$t\" && cz-rs pre-push \"$1\" <\"$t\" || { rm -f \"$t\"; exit 1; }; exec <\"$t\"; rm \"$t\"";
+
+/// The git hooks this repo needs.
+pub(crate) fn git_hooks(repo: &Repo) -> Vec<(&'static str, &'static str)> {
+    let mut hooks = GIT_HOOKS.to_vec();
+    // `doctor` reports a configuration that does not load.
+    if config::load(repo).is_ok_and(|c| protect::is_on(&c)) {
+        hooks.push(PRE_PUSH);
+    }
+    hooks
+}
 
 fn hook_text(call: &str) -> String {
     format!("#!/bin/sh\n# installed by cz-rs\nexec {call}\n")
@@ -206,10 +222,14 @@ pub fn run(repo: &Repo, agents: &[Agent], undo: bool) -> Result<Report, Error> {
         plans.extend(changes);
     }
     let mut report = Report::default();
-    for (name, call) in GIT_HOOKS {
+    let hooks = match undo {
+        true => [&GIT_HOOKS[..], &[PRE_PUSH]].concat(),
+        false => git_hooks(repo),
+    };
+    for (name, call) in hooks.iter().copied() {
         let (hook, by_hand) = plan_git_hook(repo, name, call, undo)?;
         plans.extend(hook);
-        let line = format!("{call} || exit 1");
+        let line = by_hand_line(name, call);
         report.by_hand.extend(by_hand.map(|path| (path, line)));
     }
     for (path, saved) in settings {
@@ -231,10 +251,7 @@ pub fn run(repo: &Repo, agents: &[Agent], undo: bool) -> Result<Report, Error> {
             let left = agent.left(&agent.file(&root)).into_iter();
             report.kept.extend(left.map(|path| (path, "it was edited")));
         }
-        for (name, call) in GIT_HOOKS
-            .iter()
-            .filter(|_| is_linked(repo).unwrap_or(false))
-        {
+        for (name, call) in hooks.iter().filter(|_| is_linked(repo).unwrap_or(false)) {
             let shared = common_dir(repo)?.join("hooks").join(name);
             if read(&shared)?.is_some_and(|text| text == hook_text(call)) {
                 let why = "all worktrees share it, undo in the main one removes it";
@@ -243,6 +260,14 @@ pub fn run(repo: &Repo, agents: &[Agent], undo: bool) -> Result<Report, Error> {
         }
     }
     Ok(report)
+}
+
+/// What to add to a hook that is not ours, before its other lines.
+pub(crate) fn by_hand_line(name: &str, call: &str) -> String {
+    match name == PRE_PUSH.0 {
+        true => PRE_PUSH_BY_HAND.into(),
+        false => format!("{call} || exit 1"),
+    }
 }
 
 fn common_dir(repo: &Repo) -> Result<PathBuf, String> {

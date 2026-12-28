@@ -659,6 +659,7 @@ fn r9_undo_says_which_edited_plugin_it_kept() {
 #[test]
 fn r6_agent_hook_stays_small_on_long_commands() {
     let r = Repo::new();
+    r.write("cz.toml", "[protect.main]\npull_request = true\n");
     for part in [
         "find -exec ",
         "sudo ",
@@ -679,6 +680,8 @@ fn r6_agent_hook_stays_small_on_long_commands() {
         "glab mr x; ",
         "cz -a; git push; cz pr; ",
         "cz --amend ",
+        "git push origin main ",
+        "git push origin a:main; ",
     ] {
         let command = part.repeat(5_000);
         let input = serde_json::json!({ "tool_input": { "command": command } }).to_string();

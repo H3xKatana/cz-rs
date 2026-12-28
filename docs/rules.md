@@ -108,6 +108,32 @@ Default: `block`. The author is not the person that [`identity`](configuration.m
 
 An author given as `-- --author=...` is checked by the `pre-commit` hook, so only after `cz-rs setup`.
 
+## Code owner rule
+
+### `code-owner`
+
+Default: `off`. Strict mode does not turn it on. These two lines do:
+
+```toml
+[rules]
+code-owner = "warn"  # or "block"
+```
+
+Run `cz-rs setup` again afterwards: it adds the `pre-push` hook.
+
+It applies when a push goes straight to the default branch or to a [protected branch](configuration.md#protected-branches) and changes files that `CODEOWNERS` gives to someone else. A file with several owners is yours when you are one of them. A file without an owner passes.
+
+| Level | Effect |
+|---|---|
+| `warn` | The hook prints a warning. When an agent pushes, the question to the person names the file and its owner |
+| `block` | The push is refused |
+
+You are the account that `gh` is logged in with, and `user.email` for owners given as an email address. For a team, GitHub is asked whether you are a member, which needs the `read:org` scope. When GitHub does not confirm it, the file counts as someone else's and the message says why.
+
+The file is read from the commit that the remote branch has now, so a push cannot give itself the ownership. This check runs on your machine. To enforce it, set `code_owners = true` for the branch and run `cz-rs protect --apply`.
+
+**Fix:** `git switch -c <name>`, then `cz-rs pr`. GitHub then asks the owners for a review.
+
 ## Approval rule
 
 ### `approval`
@@ -129,6 +155,7 @@ Default: `block`. An agent wants to run something that other people see, or that
 | `npm`, `pnpm`, `yarn`, `bun`, `cargo`, `poetry`, `uv` | `publish` |
 | `twine` | `upload` |
 | `docker`, `podman` | `push` |
+| `cz-rs protect --apply` | always, also when this rule is `off` |
 | `cz-rs commit` | in strict mode, or while `cz.toml` differs from `HEAD` |
 
 **Allow it:** answer the agent's own dialog. If it has none, run [`cz-rs approve`](commands.md#cz-rs-approve) and tell the agent to repeat the command.
@@ -163,5 +190,7 @@ The guard refuses these commands from an agent, also inside chains, `bash -c`, `
 | `cz-rs approve` | Ask the user to run it |
 
 `git commit --no-edit`, `--dry-run` and `--help` are allowed.
+
+A push that breaks the [protected branches](configuration.md#protected-branches) of `cz.toml` is refused too.
 
 The guard does not know every dangerous command. `git checkout -- .`, `git branch -D` and `git stash drop` pass. See [what it cannot stop](architecture.md#trust-boundary).

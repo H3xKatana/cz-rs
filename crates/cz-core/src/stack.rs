@@ -10,7 +10,7 @@ use crate::{
     git::at,
     host::{self, line, retry, Edit, Landing, Pull, PullState, Pulls, State, To},
     pr::{self, Details},
-    scan, Config, Error, Repo,
+    protect, scan, Config, Error, Repo,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -1175,6 +1175,7 @@ pub fn land(repo: &Repo, config: &Config, method: &str, person: Person) -> Resul
     let list = stacks.below(&here)?;
     let bottom = &list[0];
     let (name, trunk) = (&bottom.name, &bottom.parent);
+    protect::merge_method(config, trunk, method)?;
     let host = host::of(repo)?.host;
     let pull = submitted(repo, bottom, true)?;
     let number = pull.number;

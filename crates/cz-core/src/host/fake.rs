@@ -379,6 +379,20 @@ fn the_configuration_names_what_runs_on_a_server() {
 }
 
 #[test]
+fn a_host_without_branch_rules_or_known_owner_patterns_says_so() {
+    let (dir, repo) = clone();
+    let error = crate::owners::report(&repo, None).err().unwrap();
+    assert_eq!(error.to_string(), "cz-rs cannot read code owners on Forge");
+    let config = "[hosts]\n'forge.test' = 'fake'\n[protect.main]\n";
+    fs::write(dir.path().join("work/cz.toml"), config).unwrap();
+    repo.output(&["add", "cz.toml"]).unwrap();
+    repo.output(&["commit", "-qm", "x", "--", "cz.toml"])
+        .unwrap();
+    let error = crate::protect::compare(&repo).err().unwrap();
+    assert_eq!(error.to_string(), "cz-rs cannot read branch rules on Forge");
+}
+
+#[test]
 fn a_host_without_stacks_or_a_queue_says_so() {
     let (_dir, repo) = clone();
     let error = crate::queue::status(&repo).unwrap_err().to_string();

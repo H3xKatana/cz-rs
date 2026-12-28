@@ -3,7 +3,7 @@
 
 use crate::{
     git::at,
-    host::{self, count, line as clean_line},
+    host::{self, count, line as clean_line, Host},
     Error, Repo,
 };
 use std::{collections::BTreeMap, fmt::Write, fs};
@@ -58,6 +58,14 @@ impl Owners {
         rule.map_or(&[], |r| &r.owners)
     }
 
+    /// The file as it is in a commit.
+    pub(crate) fn at(repo: &Repo, host: &dyn Host, commit: &str) -> Option<Self> {
+        host.templates().owners.iter().find_map(|place| {
+            let text = repo.output(&["show", &format!("{commit}:{place}")]).ok()?;
+            Some(Self::parse(place, &text))
+        })
+    }
+
     fn in_folder(repo: &Repo, places: &[&'static str]) -> Result<Option<Self>, String> {
         let root = repo.root()?;
         for place in places {
@@ -68,6 +76,13 @@ impl Owners {
             }
         }
         Ok(None)
+    }
+
+    /// Whether a line names this person and nobody else.
+    pub(crate) fn has_only(&self, me: &str) -> bool {
+        let me = format!("@{me}");
+        let only = |r: &Rule| r.owners.len() == 1 && r.owners[0].eq_ignore_ascii_case(&me);
+        self.rules.iter().any(only)
     }
 }
 
@@ -159,7 +174,7 @@ fn is_owner(text: &str) -> bool {
 /// Whether a path fits a pattern, both split at `/`. `**` stands for any number of folders, and at
 /// the end for everything inside. Needs no memory, and at most pattern length times path length
 /// steps: after a mismatch only the last `**` can take more.
-fn matches(pattern: &[impl AsRef<str>], path: &[&str], below: bool) -> bool {
+pub(crate) fn matches(pattern: &[impl AsRef<str>], path: &[&str], below: bool) -> bool {
     let (mut p, mut t) = (0, 0);
     let mut folders = None;
     loop {
@@ -228,12 +243,101 @@ fn fits(pattern: &str, text: &str) -> bool {
     }
 }
 
-fn changed(repo: &Repo, diff: &[&str]) -> Result<Vec<String>, String> {
+pub(crate) fn changed(repo: &Repo, diff: &[&str]) -> Result<Vec<String>, String> {
     // Without rename detection a moved file counts at its old and its new place.
     let args = ["diff", "--name-only", "--no-renames", "-z"];
     let list = repo.output(&[&args[..], diff, &["--"]].concat())?;
     let names = list.split('\0').filter(|p| !p.is_empty());
     Ok(names.map(String::from).collect())
+}
+
+/// A file in a push that belongs to other people.
+pub(crate) struct Foreign {
+    pub file: String,
+    pub owners: Vec<String>,
+    /// Why the answer may be wrong about you.
+    pub unsure: Option<&'static str>,
+}
+
+/// The first file changed between two commits that has owners, none of them you. Uses the
+/// CODEOWNERS file of the older commit, so a push cannot change who owns what for itself.
+pub(crate) fn foreign(repo: &Repo, old: &str, new: &str) -> Result<Option<Foreign>, String> {
+    let host = host::of(repo)?.host;
+    if host.templates().owners.is_empty() {
+        return Err(host.unsupported("check code owners"));
+    }
+    let Some(owners) = Owners::at(repo, host, old) else {
+        return Ok(None);
+    };
+    let mut me = Me::new(repo, host);
+    for file in changed(repo, &[old, new])? {
+        let names = owners.of(&file);
+        let answers: Vec<_> = names.iter().map(|name| me.is(name)).collect();
+        if names.is_empty() || answers.contains(&Mine::Yes) {
+            continue;
+        }
+        let unsure = answers.iter().find_map(|a| match a {
+            Mine::Unsure(why) => Some(*why),
+            _ => None,
+        });
+        return Ok(Some(Foreign {
+            owners: names.to_vec(),
+            file,
+            unsure,
+        }));
+    }
+    Ok(None)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mine {
+    Yes,
+    No,
+    Unsure(&'static str),
+}
+
+/// Who is pushing: the account the host names, and the email git commits with.
+struct Me<'a> {
+    repo: &'a Repo,
+    host: &'a dyn Host,
+    email: String,
+    login: Option<Option<String>>,
+    known: BTreeMap<String, Mine>,
+}
+
+impl<'a> Me<'a> {
+    fn new(repo: &'a Repo, host: &'a dyn Host) -> Self {
+        Self {
+            repo,
+            host,
+            email: repo.output(&["config", "user.email"]).unwrap_or_default(),
+            login: None,
+            known: BTreeMap::new(),
+        }
+    }
+
+    fn is(&mut self, owner: &str) -> Mine {
+        let sure = |mine| if mine { Mine::Yes } else { Mine::No };
+        let Some(name) = owner.strip_prefix('@') else {
+            return sure(owner.eq_ignore_ascii_case(&self.email));
+        };
+        if let Some(known) = self.known.get(name) {
+            return *known;
+        }
+        let login = self.login.get_or_insert_with(|| self.host.me(self.repo));
+        let mine = match (login, name.split_once('/')) {
+            (None, _) => Mine::Unsure("you are unknown, run: cz-rs doctor"),
+            (Some(login), None) => sure(login.eq_ignore_ascii_case(name)),
+            (Some(login), Some((org, team))) => {
+                match self.host.in_team(self.repo, org, team, login) {
+                    Some(member) => sure(member),
+                    None => Mine::Unsure("nobody confirms that you are in that team"),
+                }
+            }
+        };
+        self.known.insert(name.into(), mine);
+        mine
+    }
 }
 
 /// The owners of changed files, ready to print, and the lines GitHub skips.
@@ -309,7 +413,7 @@ pub fn report(repo: &Repo, since: Option<&str>) -> Result<Report, Error> {
 }
 
 /// The first few, and how many more there are.
-fn some(all: &[String], max: usize) -> String {
+pub(crate) fn some(all: &[String], max: usize) -> String {
     let mut text = all[..all.len().min(max)].join(", ");
     if all.len() > max {
         let _ = write!(text, " and {} more", all.len() - max);

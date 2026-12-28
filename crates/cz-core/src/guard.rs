@@ -68,6 +68,54 @@ pub(crate) fn stops(command: &str) -> Option<Stop> {
     inspect_at(command, 0)
 }
 
+/// A `git push` in a command line.
+pub(crate) struct Push {
+    /// Folder from `-C`, or empty.
+    pub dir: String,
+    /// Everything after `push`.
+    pub args: Vec<String>,
+}
+
+/// The pushes in a command line. None when an earlier step may change the folder or the branch:
+/// what they push is only known when git runs the hook.
+pub(crate) fn pushes(command: &str) -> Vec<Push> {
+    let mut parser = Parser {
+        chars: command.chars().peekable(),
+        done: Vec::new(),
+        depth: 0,
+        quoted: 0,
+    };
+    let _ = parser.list(None);
+    let mut found = Vec::new();
+    for words in parser.done.iter().filter_map(|c| unwrap(&c.words)) {
+        match program(&words[0]) {
+            "cd" | "pushd" | "popd" => return Vec::new(),
+            "git" | "cz" | "cz-rs" => {}
+            _ => continue,
+        }
+        let mut dir = Vec::new();
+        let mut rest = words[1..].iter();
+        let sub = loop {
+            match rest.next().map(String::as_str) {
+                Some("-C") => dir.extend(rest.next().cloned()),
+                Some("-c") => drop(rest.next()),
+                Some("--git-dir" | "--work-tree" | "--namespace") => return Vec::new(),
+                Some(a) if a.starts_with('-') => {}
+                other => break other,
+            }
+        };
+        match sub {
+            Some("switch" | "checkout" | "branch" | "rebase" | "merge") => return Vec::new(),
+            Some("push") => found.push(Push {
+                dir: dir.join("/"),
+                args: rest.cloned().collect(),
+            }),
+            _ => {}
+        }
+    }
+    found
+}
+
 /// The refusal, or else each different thing once.
 fn strictest(stops: impl Iterator<Item = Stop>) -> Option<Stop> {
     let mut found = Vec::new();
@@ -1245,6 +1293,26 @@ mod tests {
             "gh pr update-branch 3",
         ] {
             assert!(matches!(review(c), Some(Stop::Ask(_))), "{c}");
+        }
+    }
+
+    #[test]
+    fn l4_finds_the_pushes_it_can_place() {
+        let found = |c: &str| -> Vec<String> {
+            let all = pushes(c).into_iter();
+            all.map(|p| format!("{}|{}", p.dir, p.args.join(" ")))
+                .collect()
+        };
+        assert_eq!(found("git push origin main"), ["|origin main"]);
+        assert_eq!(found("git add a && timeout 5 cz -C sub push"), ["sub|"]);
+        for c in [
+            "cd x && git push origin main",
+            "git switch -c x && git push",
+            "git --git-dir x push",
+            "git -C",
+            "echo git push",
+        ] {
+            assert!(found(c).is_empty(), "{c}");
         }
     }
 }

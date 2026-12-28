@@ -2,6 +2,7 @@
 
 mod github;
 mod prompt;
+mod protect;
 mod upgrade;
 
 use clap::{Args, Parser, Subcommand};
@@ -93,6 +94,14 @@ enum Cmd {
         /// Changes since this commit, or a range such as main..HEAD [default: this branch]
         since: Option<String>,
     },
+    /// Compare the branch rules in cz.toml with the server
+    ///
+    /// Exit codes: 0 no difference, 1 error, 3 they differ, 5 needs a person.
+    Protect {
+        /// Change the server to match, after a person agrees
+        #[arg(long)]
+        apply: bool,
+    },
     #[command(hide = true)]
     AgentHook {
         /// Set by the hook that `setup --global` installs
@@ -103,6 +112,8 @@ enum Cmd {
     PreCommit,
     #[command(hide = true)]
     CommitMsg { file: PathBuf },
+    #[command(hide = true)]
+    PrePush { remote: String, url: Option<String> },
     #[command(external_subcommand)]
     Git(Vec<OsString>),
 }
@@ -292,6 +303,8 @@ fn perform(repo: Repo, command: Option<Cmd>) -> Result<i32, Error> {
         }
         Some(Cmd::Upgrade(args)) => upgrade::run(&repo, &args),
         Some(Cmd::Owners { since }) => owners(&repo, since.as_deref()),
+        Some(Cmd::Protect { apply }) => protect::protect(&repo, apply),
+        Some(Cmd::PrePush { remote, .. }) => protect::pre_push(&repo, &remote),
         Some(Cmd::Git(args)) => Ok(repo.passthrough(&args)?),
     }
 }

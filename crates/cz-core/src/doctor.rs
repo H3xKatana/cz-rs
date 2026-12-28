@@ -40,7 +40,7 @@ pub fn run(repo: &Repo) -> Diagnosis {
         return found;
     }
     found.problems.extend(program());
-    for (name, call) in setup::GIT_HOOKS {
+    for (name, call) in setup::git_hooks(repo) {
         found.problems.extend(git_hook(repo, name, call));
     }
     let agents = agents(repo, &mut found);
@@ -120,7 +120,8 @@ fn git_hook(repo: &Repo, name: &str, call: &str) -> Option<String> {
         Ok((None, Some(path))) => {
             let path = path.display();
             return Some(format!(
-                "{path} does not call cz-rs. Add this line to it: {call} || exit 1"
+                "{path} does not call cz-rs. Add this line to it: {}",
+                setup::by_hand_line(name, call)
             ));
         }
         Ok((None, None)) => {}

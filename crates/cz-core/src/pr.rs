@@ -4,7 +4,9 @@ use crate::{
     approve::{self, Person},
     brief, commit,
     host::{self, clean, count, is_network, line, retry, Edit, Host, New, Open, To},
-    message, scan,
+    message,
+    protect::{self, Update},
+    scan,
     template::{self, Answer},
     Config, Error, Finding, Level, Message, Repo,
 };
@@ -378,7 +380,13 @@ fn plan(
     if count(&range)? == 0 {
         return Err(format!("{branch} has no commits that {base} lacks").into());
     }
-    let push = match remote_sha(repo, &head.remote, &branch)? {
+    let there = remote_sha(repo, &head.remote, &branch)?;
+    let update = Update {
+        branch: branch.clone(),
+        old: there.clone(),
+        new: Some(sha.clone()),
+    };
+    let push = match there {
         Some(there) if there == sha => None,
         Some(there)
             if repo
@@ -396,6 +404,9 @@ fn plan(
     };
 
     let mut found = scan::unpushed_from(repo, config, &sha)?;
+    if push.is_some() && !fork {
+        found.extend(protect::check_push(repo, config, &head.remote, &[update])?);
+    }
     let facts = facts(repo, &range)?;
     let title = match (&details.title, &open, &facts.headers[..]) {
         (Some(title), ..) => Some(title.trim().to_string()),
@@ -676,6 +687,8 @@ pub fn publish(
                 let ready = target.host.command(To::MarkReady);
                 return Err(format!("a draft cannot be merged. Run: {ready}").into());
             }
+            let method = how.option().trim_start_matches('-');
+            protect::merge_method(config, &step.base, method)?;
             texts.push(format!(
                 "merge {} at {:.10} into {} on {} with {} after every check passed\n",
                 step.branch,

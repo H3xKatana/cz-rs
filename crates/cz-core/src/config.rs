@@ -1,4 +1,8 @@
-use crate::{host, Repo};
+use crate::{
+    host,
+    protect::{self, Branches},
+    Repo,
+};
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -33,6 +37,11 @@ pub struct Config {
     /// Who commits where: `owner/repo`, `owner` or `*`.
     pub identity: BTreeMap<String, Person>,
     pub rules: Rules,
+    /// Rules for branches, by name or pattern.
+    pub protect: Branches,
+    /// The part of `protect` from the user's own file. A repo cannot loosen it.
+    #[serde(skip)]
+    pub own_protect: Branches,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -50,6 +59,8 @@ pub struct Rules {
     pub large_file: Level,
     pub ignored_file: Level,
     pub wrong_author: Level,
+    /// A direct push of files that belong to someone else.
+    pub code_owner: Level,
     /// Publishing needs a person. Only `block` and `off` make sense here.
     pub approval: Level,
     /// A subagent may not publish, because nobody watches its chat.
@@ -57,7 +68,7 @@ pub struct Rules {
 }
 
 impl Rules {
-    fn levels(&mut self) -> [&mut Level; 14] {
+    fn levels(&mut self) -> [&mut Level; 15] {
         // Naming every field makes the compiler ask about a new one.
         let Self {
             header_length,
@@ -72,6 +83,7 @@ impl Rules {
             large_file,
             ignored_file,
             wrong_author,
+            code_owner,
             approval,
             subagent_publish,
         } = self;
@@ -88,6 +100,7 @@ impl Rules {
             large_file,
             ignored_file,
             wrong_author,
+            code_owner,
             approval,
             subagent_publish,
         ]
@@ -170,6 +183,7 @@ mode = "normal"
 upgrade = "notice"
 identity = {}
 hosts = {}
+protect = {}
 
 [scan]
 allow_paths = []
@@ -203,6 +217,7 @@ junk-file = "block"
 large-file = "block"
 ignored-file = "warn"
 wrong-author = "block"
+code-owner = "off"
 approval = "block"
 subagent-publish = "block"
 "#;
@@ -227,7 +242,11 @@ pub fn from_layers(layers: &[(String, String)]) -> Result<Config, String> {
             .map_err(|e| format!("{name}: {}", e.message()))?;
         merge(&mut table, layer);
         // Checked per layer so the error names the file that caused it.
-        Config::deserialize(table.clone()).map_err(|e| format!("{name}: {}", e.message()))?;
+        let config = Config::deserialize(table.clone());
+        config
+            .map_err(|e| e.message().to_string())
+            .and_then(|c| protect::validate(&c.protect))
+            .map_err(|e| format!("{name}: {e}"))?;
     }
     Config::deserialize(table).map_err(|e| e.message().to_string())
 }
@@ -262,6 +281,31 @@ pub fn own() -> Result<Config, String> {
 pub fn load(repo: &Repo) -> Result<Config, String> {
     let mut layers = own_layers()?;
     let own = from_layers(&layers)?;
+    layers.extend(repo_layer(repo)?);
+    let mut config = from_layers(&layers)?;
+    // A repo can ask for more care than the user does, never for less.
+    if own.mode == Mode::Strict || repo.setting("remote.upstream.url").is_some() {
+        config.mode = Mode::Strict;
+    }
+    if own.rules.approval != Level::Off || config.mode == Mode::Strict {
+        config.rules.approval = Level::Block;
+    }
+    config.rules.code_owner = config.rules.code_owner.min(own.rules.code_owner);
+    let subagents = &mut config.rules.subagent_publish;
+    *subagents = (*subagents).min(own.rules.subagent_publish);
+    if config.mode == Mode::Strict {
+        config.rules.keep_strict(own.rules);
+    }
+    config.own_protect = own.protect;
+    Ok(config)
+}
+
+/// The repo's `cz.toml` on its own, without what the user prefers.
+pub(crate) fn of_repo(repo: &Repo) -> Result<Config, String> {
+    from_layers(&Vec::from_iter(repo_layer(repo)?))
+}
+
+fn repo_layer(repo: &Repo) -> Result<Option<(String, String)>, String> {
     let valid = |text: &String| from_layers(&[("cz.toml".into(), text.clone())]).is_ok();
     let mut rules = repo.output(&["show", "HEAD:cz.toml"]).ok();
     let copy_counts = match &rules {
@@ -273,21 +317,7 @@ pub fn load(repo: &Repo) -> Result<Config, String> {
         let copy = copy.filter(|text| rules.is_none() || valid(text));
         rules = copy.or(rules);
     }
-    layers.extend(rules.map(|text| ("cz.toml".into(), text)));
-    let mut config = from_layers(&layers)?;
-    // A repo can ask for more care than the user does, never for less.
-    if own.mode == Mode::Strict || repo.setting("remote.upstream.url").is_some() {
-        config.mode = Mode::Strict;
-    }
-    if own.rules.approval != Level::Off || config.mode == Mode::Strict {
-        config.rules.approval = Level::Block;
-    }
-    let subagents = &mut config.rules.subagent_publish;
-    *subagents = (*subagents).min(own.rules.subagent_publish);
-    if config.mode == Mode::Strict {
-        config.rules.keep_strict(own.rules);
-    }
-    Ok(config)
+    Ok(rules.map(|text| ("cz.toml".into(), text)))
 }
 
 /// Whether `cz.toml` differs from the committed one, or is new.
@@ -341,5 +371,11 @@ mod tests {
     fn a_typo_names_its_file() {
         let e = from_layers(&[layer("repo", "max_haeder = 9")]).unwrap_err();
         assert!(e.starts_with("repo: ") && e.contains("max_haeder"), "{e}");
+    }
+
+    #[test]
+    fn b1_a_bad_branch_rule_names_its_file() {
+        let e = from_layers(&[layer("repo", "[protect.main]\nreviews = 11")]).unwrap_err();
+        assert!(e.starts_with("repo: ") && e.contains("10 reviews"), "{e}");
     }
 }
