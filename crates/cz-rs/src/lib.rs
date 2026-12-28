@@ -5,7 +5,8 @@ mod prompt;
 
 use clap::{Args, Parser, Subcommand};
 use cz_core::setup::Agent;
-use cz_core::{approve, commit, config, hooks, scan, setup, Config, Error, Finding, Message, Repo};
+use cz_core::{approve, commit, config, doctor, hooks, scan, setup};
+use cz_core::{Config, Error, Finding, Message, Repo};
 use std::{
     env,
     ffi::OsString,
@@ -39,6 +40,8 @@ enum Cmd {
         #[arg(long)]
         undo: bool,
     },
+    /// Say what is wrong with the setup here and how to fix it
+    Doctor,
     /// Check staged changes, the author and .gitignore without committing
     Check,
     /// Approve what an agent asked to do. Needs a terminal
@@ -145,6 +148,7 @@ fn start() -> Result<i32, Error> {
         None => commit(&repo, CommitArgs::default()),
         Some(Cmd::Commit(args)) => commit(&repo, args),
         Some(Cmd::Setup { agents, undo }) => setup(&repo, agents, undo),
+        Some(Cmd::Doctor) => Ok(diagnose(&repo)),
         Some(Cmd::Check) => check(&repo),
         Some(Cmd::Approve) => approve(&repo),
         Some(Cmd::Pr(args)) => github::pr(&repo, args),
@@ -270,13 +274,32 @@ fn setup(repo: &Repo, mut agents: Vec<Agent>, undo: bool) -> Result<i32, Error> 
     }
     let names: Vec<_> = agents.iter().map(|a| a.name()).collect();
     println!("ok hooks active in this repo: git {}", names.join(" "));
+    if agents.is_empty() {
+        let known = Agent::ALL.map(Agent::name).join("|");
+        println!("no agent found here. Name yours: cz-rs setup --agent <{known}>");
+    }
     if agents.contains(&Agent::Codex) {
         println!("codex: approve the hook once with /hooks, it stays off until then");
     }
     if agents.contains(&Agent::Pi) {
         println!("pi: trust this project when asked, the hook stays off until then");
     }
+    println!("next: restart a running agent, then ask it to commit. Check with: cz-rs doctor");
     Ok(0)
+}
+
+fn diagnose(repo: &Repo) -> i32 {
+    let found = doctor::run(repo);
+    for problem in &found.problems {
+        eprintln!("error: {problem}");
+    }
+    for note in &found.notes {
+        println!("note: {note}");
+    }
+    if found.problems.is_empty() {
+        println!("ok {}", found.summary);
+    }
+    i32::from(!found.problems.is_empty())
 }
 
 fn check(repo: &Repo) -> Result<i32, Error> {

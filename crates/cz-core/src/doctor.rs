@@ -1,0 +1,213 @@
+//! Says why cz-rs would not work here, and the command that fixes it.
+
+use crate::{
+    config, identity,
+    setup::{self, Agent, Source},
+    Repo,
+};
+use std::{
+    path::Path,
+    process::{Command, Stdio},
+};
+
+#[derive(Debug, Default)]
+pub struct Diagnosis {
+    /// What stops cz-rs from working, each with its fix.
+    pub problems: Vec<String>,
+    /// What is missing but blocks nothing today.
+    pub notes: Vec<String>,
+    /// What was found, in one line.
+    pub summary: String,
+}
+
+/// The first git with `rev-parse --path-format`.
+const OLDEST_GIT: (u32, u32) = (2, 31);
+
+/// Only reads: git, the hooks, the configuration and the login state of `gh`.
+pub fn run(repo: &Repo) -> Diagnosis {
+    let mut found = Diagnosis::default();
+    let git = match git_version(repo) {
+        Ok(version) => version,
+        Err(problem) => {
+            found.problems.push(problem);
+            return found;
+        }
+    };
+    if let Err(e) = repo.root() {
+        let why = e.lines().next().unwrap_or_default();
+        let fix = "Go to a repository with files checked out, or run: git init";
+        found.problems.push(format!("{why}. {fix}"));
+        return found;
+    }
+    found.problems.extend(program());
+    for (name, call) in setup::GIT_HOOKS {
+        found.problems.extend(git_hook(repo, name, call));
+    }
+    let agents = agents(repo, &mut found);
+    match config::load(repo) {
+        Err(e) => found.problems.push(e),
+        Ok(config) => match repo.output(&["-c", "user.useConfigOnly=true", "var", "GIT_AUTHOR_IDENT"]) {
+            Ok(_) => match identity::problem(repo, &config) {
+                Ok(problem) => found.problems.extend(problem),
+                Err(e) => found.problems.push(e),
+            },
+            Err(_) => found.problems.push(
+                "git has no author. Run: git config --global user.name \"<name>\" && git config --global user.email \"<email>\"".into(),
+            ),
+        },
+    }
+    found.notes.extend(gh(repo));
+    let agents = match agents.is_empty() {
+        true => "none".into(),
+        false => agents.join(", "),
+    };
+    found.summary = format!("git {git}, git hooks, config and author. Agent hooks: {agents}");
+    found
+}
+
+fn git_version(repo: &Repo) -> Result<String, String> {
+    let install = "Get it from https://git-scm.com/downloads";
+    let text = repo
+        .output(&["--version"])
+        .map_err(|e| format!("{e}. {install}"))?;
+    let version = text.split_whitespace().nth(2).unwrap_or_default();
+    let mut parts = version.split('.').map(|p| p.parse().unwrap_or(0));
+    let number = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+    if number < OLDEST_GIT {
+        let (major, minor) = OLDEST_GIT;
+        return Err(format!(
+            "git {version} is too old, cz-rs needs {major}.{minor}. {install}"
+        ));
+    }
+    Ok(version.into())
+}
+
+/// Hooks run the `cz-rs` on PATH, which need not be the one running now.
+fn program() -> Option<String> {
+    let Some(path) = setup::find("cz-rs") else {
+        return Some(setup::not_on_path());
+    };
+    let running = env!("CARGO_PKG_VERSION");
+    let shown = path.display();
+    let output = Command::new(&path)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output();
+    let text = match output {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        Ok(out) => {
+            return Some(format!(
+                "{shown} fails ({}). Install cz-rs again",
+                out.status
+            ))
+        }
+        Err(e) => return Some(format!("{shown} does not start: {e}. Install cz-rs again")),
+    };
+    let version = text.strip_prefix("cz-rs ").unwrap_or(&text);
+    (version != running).then(|| {
+        format!("hooks run {shown}, version {version:?}, but this is {running}. Remove the one you do not want")
+    })
+}
+
+fn git_hook(repo: &Repo, name: &str, call: &str) -> Option<String> {
+    match setup::plan_git_hook(repo, name, call, false) {
+        Err(e) => return Some(e),
+        Ok((Some(_), _)) => {
+            return Some(format!(
+                "the git {name} hook is missing or outdated. Run: cz-rs setup"
+            ))
+        }
+        Ok((None, Some(path))) => {
+            let path = path.display();
+            return Some(format!(
+                "{path} does not call cz-rs. Add this line to it: {call} || exit 1"
+            ));
+        }
+        Ok((None, None)) => {}
+    }
+    // Husky calls the file that has our line from a generated one, which may not exist yet.
+    let run_by_git = match repo.git_path("hooks") {
+        Ok(dir) => dir.join(name),
+        Err(e) => return Some(e),
+    };
+    let shown = run_by_git.display();
+    if !run_by_git.is_file() {
+        return Some(format!(
+            "git runs {shown}, which does not exist. Run the install step of your hook manager, for husky: npx husky"
+        ));
+    }
+    (!is_executable(&run_by_git))
+        .then(|| format!("git ignores {shown}, it is not executable. Run: chmod +x \"{shown}\""))
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable(_: &Path) -> bool {
+    true
+}
+
+/// Adds what is wrong with the agents' hooks and returns the agents that have one.
+fn agents(repo: &Repo, found: &mut Diagnosis) -> Vec<String> {
+    let (Ok(root), Ok(present)) = (repo.root(), Agent::detect(repo)) else {
+        return Vec::new();
+    };
+    let (mut hooked, mut only_installed) = (Vec::new(), Vec::new());
+    for agent in present {
+        let name = agent.name();
+        match agent.installed(&root) {
+            Err(e) => found.problems.push(format!("{name}: {e}")),
+            Ok(Some(source)) => {
+                let from = match source {
+                    Source::Repo => "repo",
+                    Source::User => "user config",
+                };
+                let trust = match (agent, source) {
+                    (Agent::Codex, _) => ", approve once with /hooks",
+                    (Agent::Pi, Source::Repo) => ", trust this project once",
+                    _ => "",
+                };
+                hooked.push(format!("{name} ({from}{trust})"));
+            }
+            Ok(None) if root.join(format!(".{name}")).is_dir() => found.problems.push(format!(
+                "the {name} hook is missing or outdated. Run: cz-rs setup --agent {name}"
+            )),
+            Ok(None) => only_installed.push(name),
+        }
+    }
+    for name in only_installed {
+        let text =
+            format!("{name} is installed but has no hook here. Run: cz-rs setup --agent {name}");
+        match hooked.is_empty() {
+            true => found.problems.push(text),
+            false => found.notes.push(text),
+        }
+    }
+    hooked
+}
+
+fn gh(repo: &Repo) -> Option<String> {
+    let origin = repo.output(&["config", "remote.origin.url"]).ok()?;
+    if !origin.contains("github.com") {
+        return None;
+    }
+    if setup::find("gh").is_none() {
+        let why = "gh is not installed, pull requests and issues need it";
+        return Some(format!("{why}. Get it from https://cli.github.com"));
+    }
+    // Prints the token, which is dropped. `gh auth status` would use the network.
+    let logged_in = Command::new("gh")
+        .args(["auth", "token", "--hostname", "github.com"])
+        .env("GH_PROMPT_DISABLED", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    (!logged_in).then(|| "gh is not logged in. Run: gh auth login".into())
+}

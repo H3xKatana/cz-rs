@@ -20,6 +20,7 @@ pub mod approve;
 pub mod brief;
 pub mod commit;
 pub mod config;
+pub mod doctor;
 pub mod gh;
 pub mod git;
 pub mod guard;

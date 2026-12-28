@@ -7,7 +7,7 @@ use std::{
 };
 
 /// Git hooks, and the call each one makes.
-const GIT_HOOKS: [(&str, &str); 2] = [
+pub(crate) const GIT_HOOKS: [(&str, &str); 2] = [
     ("commit-msg", "cz-rs commit-msg \"$1\""),
     ("pre-commit", "cz-rs pre-commit"),
 ];
@@ -57,29 +57,63 @@ impl Agent {
         Ok(Self::ALL.into_iter().filter(used).collect())
     }
 
-    /// The plugin file for agents that get one, instead of an entry in their settings.
-    fn plugin(self, root: &Path) -> Option<PathBuf> {
+    /// Our plugin file, or the settings file our entry goes in.
+    fn file(self, root: &Path) -> PathBuf {
+        root.join(match self {
+            Self::Claude => ".claude/settings.json",
+            Self::Codex => ".codex/hooks.json",
+            Self::Opencode => ".opencode/plugins/cz-rs.js",
+            Self::Pi => ".pi/extensions/cz-rs.ts",
+        })
+    }
+
+    /// The same file in the user's own configuration, which applies to every repo.
+    fn user_file(self) -> Option<PathBuf> {
+        let dir = |key: &str| {
+            env::var_os(key)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+        let home = dir("HOME").or_else(|| dir("USERPROFILE"))?;
+        Some(match self {
+            Self::Claude => {
+                let own = dir("CLAUDE_CONFIG_DIR").unwrap_or(home.join(".claude"));
+                own.join("settings.json")
+            }
+            Self::Codex => {
+                let own = dir("CODEX_HOME").unwrap_or(home.join(".codex"));
+                own.join("hooks.json")
+            }
+            Self::Opencode => {
+                let own = dir("XDG_CONFIG_HOME").unwrap_or(home.join(".config"));
+                own.join("opencode/plugins/cz-rs.js")
+            }
+            Self::Pi => home.join(".pi/agent/extensions/cz-rs.ts"),
+        })
+    }
+
+    fn plan(self, path: &Path, undo: bool) -> Result<Change, String> {
         match self {
-            Self::Claude | Self::Codex => None,
-            Self::Opencode => Some(root.join(".opencode/plugins/cz-rs.js")),
-            Self::Pi => Some(root.join(".pi/extensions/cz-rs.ts")),
+            Self::Claude | Self::Codex => plan_settings(path, undo),
+            Self::Opencode => plan_plugin(path, include_str!("../plugins/opencode.js"), undo),
+            Self::Pi => plan_plugin(path, include_str!("../plugins/pi.ts"), undo),
         }
     }
 
-    fn plan(self, root: &Path, undo: bool) -> Result<Change, String> {
-        match self {
-            Self::Claude => plan_settings(&root.join(".claude/settings.json"), undo),
-            Self::Codex => plan_settings(&root.join(".codex/hooks.json"), undo),
-            Self::Opencode => {
-                let text = include_str!("../plugins/opencode.js");
-                plan_plugin(&root.join(".opencode/plugins/cz-rs.js"), text, undo)
-            }
-            Self::Pi => {
-                let text = include_str!("../plugins/pi.ts");
-                plan_plugin(&root.join(".pi/extensions/cz-rs.ts"), text, undo)
-            }
+    /// Where a current hook is installed, if anywhere. Changes nothing.
+    pub(crate) fn installed(self, root: &Path) -> Result<Option<Source>, String> {
+        if self.plan(&self.file(root), false)?.is_none() {
+            return Ok(Some(Source::Repo));
         }
+        let user = self.user_file().map(|path| self.plan(&path, false));
+        Ok(matches!(user, Some(Ok(None))).then_some(Source::User))
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    Repo,
+    User,
 }
 
 impl std::str::FromStr for Agent {
@@ -96,12 +130,14 @@ impl std::str::FromStr for Agent {
 /// Hooks in `by_hand` still need their line added or removed.
 pub fn run(repo: &Repo, agents: &[Agent], undo: bool) -> Result<Report, Error> {
     if !undo && !on_path("cz-rs") {
-        let why = "cz-rs is not on your PATH, so the hooks could not run it";
-        return Err(Error::Other(why.into()));
+        return Err(Error::Other(not_on_path()));
     }
     // Plan everything before writing, so a refusal leaves nothing half installed.
     let root = repo.root()?;
-    let plans: Result<Vec<_>, _> = agents.iter().map(|a| a.plan(&root, undo)).collect();
+    let plans: Result<Vec<_>, _> = agents
+        .iter()
+        .map(|a| a.plan(&a.file(&root), undo))
+        .collect();
     let mut plans = plans?;
     let mut report = Report::default();
     for (name, call) in GIT_HOOKS {
@@ -118,8 +154,9 @@ pub fn run(repo: &Repo, agents: &[Agent], undo: bool) -> Result<Report, Error> {
         }
     }
     if undo {
-        for path in agents.iter().filter_map(|a| a.plugin(&root)) {
-            if path.exists() {
+        for agent in agents {
+            let path = agent.file(&root);
+            if matches!(agent, Agent::Opencode | Agent::Pi) && path.exists() {
                 report.kept.push((path, "it was edited"));
             }
         }
@@ -160,13 +197,32 @@ fn plan_plugin(path: &Path, text: &str, undo: bool) -> Result<Change, String> {
     }
 }
 
-fn on_path(program: &str) -> bool {
+/// Hooks call `cz-rs` by name, so they keep working when it is moved or upgraded.
+pub(crate) fn not_on_path() -> String {
+    let own = env::current_exe().unwrap_or_default();
+    let dir = own.parent().unwrap_or(Path::new("")).display();
+    let line = if cfg!(windows) {
+        format!("$env:Path = \"{dir};$env:Path\"")
+    } else {
+        format!("export PATH=\"{dir}:$PATH\"")
+    };
+    format!("cz-rs is not on your PATH, so the hooks could not run it. Run: {line}")
+}
+
+/// The file that runs when a hook calls `program`.
+pub(crate) fn find(program: &str) -> Option<PathBuf> {
     let name = format!("{program}{}", env::consts::EXE_SUFFIX);
-    env::var_os("PATH").is_some_and(|p| env::split_paths(&p).any(|d| d.join(&name).is_file()))
+    let path = env::var_os("PATH")?;
+    let mut files = env::split_paths(&path).map(|d| d.join(&name));
+    files.find(|f| f.is_file())
+}
+
+fn on_path(program: &str) -> bool {
+    find(program).is_some()
 }
 
 /// Returns the change to make, and a hook the user has to edit instead, if any.
-fn plan_git_hook(
+pub(crate) fn plan_git_hook(
     repo: &Repo,
     name: &str,
     call: &str,
