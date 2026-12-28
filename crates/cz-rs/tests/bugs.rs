@@ -429,7 +429,10 @@ fn a2_file_names_cannot_draw_on_the_approval_screen() {
 fn a3_outside_a_repo_the_agent_learns_what_to_do() {
     let r = Repo::started();
     let outside = TempDir::new().unwrap();
-    let (decision, reason) = r.decide_in(outside.path().to_str().unwrap(), "gh pr create -R a/b");
+    let (decision, reason) = r.decide_in(
+        outside.path().to_str().unwrap(),
+        "gh pr comment 3 -b x -R a/b",
+    );
     assert_eq!(decision, "deny");
     assert!(
         reason.contains("ask the user") && reason.len() <= 200,

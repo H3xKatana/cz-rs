@@ -1,6 +1,8 @@
 //! `pr`, `issue`, `watch`, `ship` and `brief` against a local remote and a fake `gh`. Test names
 //! start with the requirement in SPEC-github. The JSON has the shape real `gh` prints.
 #![cfg(unix)]
+mod common;
+
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -132,18 +134,16 @@ impl World {
         )
         .unwrap();
     }
-    /// Runs a command in a real pseudo-terminal and answers its question.
-    fn terminal(&self, command: &str, key: &str, env: &str) -> String {
-        let script = format!(
-            "(sleep 1; printf '{key}\\r'; sleep 1) | {env} script -qec \"{command}\" /dev/null"
-        );
-        both(
-            &self
-                .command("bash", &["-c", &script], "work")
-                .output()
-                .unwrap(),
-        )
-        .1
+    /// Runs `cz-rs` in a real pseudo-terminal and answers `question`.
+    fn terminal(&self, args: &[&str], question: &str, key: &str, agent: bool) -> String {
+        let command = |program: &str, args: &[&str]| {
+            let mut c = self.command(program, args, "work");
+            if agent {
+                c.env("AI_AGENT", "x");
+            }
+            c
+        };
+        common::answer(command, args, question, key)
     }
     fn remote_has(&self, branch: &str) -> bool {
         !self
@@ -398,7 +398,7 @@ fn a_fork_opens_the_pull_request_upstream() {
     );
     let (code, text) = w.cz(&PR);
     assert_eq!(code, 5, "a contribution is strict: {text}");
-    let shown = w.terminal("cz-rs approve", "y", "");
+    let shown = w.terminal(&["approve"], "Allow this once?", "y", false);
     assert!(
         shown.contains("to acme/app") && shown.contains("pull request on big/app"),
         "{shown}"
@@ -419,7 +419,7 @@ fn a5_an_agent_needs_approval_of_the_exact_text() {
     let (code, text) = w.cz(&PR);
     assert!(code == 5 && text.contains("cz-rs approve"), "{code} {text}");
     assert!(!w.remote_has("feat/x") && w.count("pr create") == 0);
-    let shown = w.terminal("cz-rs approve", "y", "");
+    let shown = w.terminal(&["approve"], "Allow this once?", "y", false);
     for part in [
         "push 1 commit of feat/x at ",
         "open a pull request on acme/app: feat/x into main",
@@ -434,7 +434,7 @@ fn a5_an_agent_needs_approval_of_the_exact_text() {
     let other = ["pr", "--tested", "not at all, no time"];
     assert_eq!(w.cz(&other).0, 5);
     w.cz(&PR);
-    w.terminal("cz-rs approve", "y", "");
+    w.terminal(&["approve"], "Allow this once?", "y", false);
     let (code, text) = w.cz(&PR);
     assert_eq!(code, 0, "{text}");
     assert_eq!(w.count("pr create"), 1);
@@ -442,19 +442,19 @@ fn a5_an_agent_needs_approval_of_the_exact_text() {
 
 #[test]
 fn a5_a_person_answers_at_once_and_an_agent_with_a_terminal_cannot() {
-    let command = "cz-rs pr --tested 'by hand, twice'";
+    let command = &["pr", "--tested", "'by hand, twice'"];
     let w = World::new();
-    let shown = w.terminal(command, "y", "AI_AGENT=x");
+    let shown = w.terminal(command, "Go ahead?", "y", true);
     assert!(
         shown.contains("cz-rs approve") && !w.remote_has("feat/x"),
         "{shown}"
     );
-    let shown = w.terminal(command, "n", "");
+    let shown = w.terminal(command, "Go ahead?", "n", false);
     assert!(
         shown.contains("not approved") && !w.remote_has("feat/x"),
         "{shown}"
     );
-    let shown = w.terminal(command, "y", "");
+    let shown = w.terminal(command, "Go ahead?", "y", false);
     assert!(
         shown.contains("by hand, twice") && shown.contains("ok opened #12"),
         "{shown}"
@@ -606,7 +606,7 @@ fn n4_t2_issues_need_approval_and_are_never_created_twice() {
     w.answer("issue-list", "[]");
     assert_eq!(w.cz(&BUG).0, 5);
     assert_eq!(w.count("issue create"), 0);
-    let shown = w.terminal("cz-rs approve", "y", "");
+    let shown = w.terminal(&["approve"], "Allow this once?", "y", false);
     assert!(
         shown.contains("open an issue on acme/app") && shown.contains("Merge a branch"),
         "{shown}"
@@ -728,7 +728,7 @@ fn h1_h2_ship_asks_once_and_merges_the_approved_commit() {
     w.answer("pr-view", r#"{"state":"MERGED"}"#);
     let ship = with(&SHIP, &["--merge", "squash"]);
     assert_eq!(w.cz(&ship).0, 5);
-    let shown = w.terminal("cz-rs approve", "y", "");
+    let shown = w.terminal(&["approve"], "Allow this once?", "y", false);
     assert!(
         shown.contains("merge feat/x at ") && shown.contains("--squash after every check"),
         "{shown}"

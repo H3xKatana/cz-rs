@@ -47,7 +47,7 @@ pub fn run(repo: &Repo) -> Diagnosis {
     match config::load(repo) {
         Err(e) => found.problems.push(e),
         Ok(config) => match repo.output(&["-c", "user.useConfigOnly=true", "var", "GIT_AUTHOR_IDENT"]) {
-            Ok(_) => match identity::problem(repo, &config) {
+            Ok(_) => match identity::problem(repo, &config, &[]) {
                 Ok(problem) => found.problems.extend(problem),
                 Err(e) => found.problems.push(e),
             },
