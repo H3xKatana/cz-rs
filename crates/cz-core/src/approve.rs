@@ -31,7 +31,13 @@ pub struct Request {
 impl Request {
     /// A new wording of the same action takes the place of the old one.
     fn replaces(&self, other: &Self) -> bool {
-        self.dir == other.dir && self.command.lines().next() == other.command.lines().next()
+        // An issue names its title on the second line, and two titles are two issues.
+        let action = |r: &Self| {
+            let mut lines = r.command.lines().map(String::from);
+            let title = |l: &String| l.starts_with("title: ");
+            (lines.next(), lines.next().filter(title))
+        };
+        self.dir == other.dir && action(self) == action(other)
     }
 
     fn is_here(&self, head: &str, branch: &str) -> bool {

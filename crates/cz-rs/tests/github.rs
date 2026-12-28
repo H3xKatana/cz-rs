@@ -632,6 +632,29 @@ fn n4_t2_issues_need_approval_and_are_never_created_twice() {
     );
 }
 
+#[test]
+fn n4_different_issues_wait_together_and_a_new_wording_replaces_the_old() {
+    let w = World::new();
+    w.answer("issue-list", "[]");
+    let feature = |problem| {
+        let title = ["issue", "feature", "--title", "sign commits"];
+        with(&title, &["--problem", problem, "--proposal", "Add --sign"])
+    };
+    assert_eq!(w.cz(&BUG).0, 5);
+    assert_eq!(w.cz(&feature("First words")).0, 5);
+    assert_eq!(w.cz(&feature("Better words")).0, 5);
+    let shown = w.terminal(&["approve"], "once?", "y", false);
+    assert!(
+        shown.contains("commit hook refuses merge commits")
+            && shown.contains("Better words")
+            && !shown.contains("First words"),
+        "{shown}"
+    );
+    assert_ne!(w.cz(&BUG).0, 5);
+    assert_ne!(w.cz(&feature("Better words")).0, 5);
+    assert_eq!(w.count("issue create"), 2);
+}
+
 const WATCH: [&str; 3] = ["watch", "--every", "1s"];
 
 #[test]
