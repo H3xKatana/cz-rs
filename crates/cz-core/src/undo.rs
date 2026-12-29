@@ -244,8 +244,8 @@ fn undo_start(
         return Ok((done, Some(main_path)));
     };
     match repo.has_ref(&format!("refs/heads/{before}")) {
-        true => repo.output(&["switch", "--quiet", &before])?,
-        false => repo.output(&["switch", "--quiet", "--detach", &before])?,
+        true => flow::switch(repo, &[&before])?,
+        false => flow::switch(repo, &["--detach", &before])?,
     };
     delete_branch(repo, branch, at)?;
     Ok((format!("removed {branch}, back on {before}"), None))
@@ -303,7 +303,7 @@ fn undo_finish(repo: &Repo, removed: &[Removed], left: Option<String>) -> Result
     }
     if let Some(branch) = left {
         let main = Repo::at(flow::main_worktree(repo)?);
-        main.output(&["switch", "--quiet", &branch])?;
+        flow::switch(&main, &[&branch])?;
     }
     let name = |r: &Removed| match (r.branch.as_str(), &r.worktree) {
         ("", Some(path)) => path.display().to_string(),

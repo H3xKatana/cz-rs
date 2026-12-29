@@ -2186,6 +2186,50 @@ exit $code
 }
 
 #[test]
+fn f16a_a_switch_never_replaces_an_ignored_file() {
+    let w = World::new();
+    let app = w.app();
+    let mine = || {
+        write(app.join(".git/info/exclude"), "local.conf\n");
+        write(app.join("local.conf"), "mine");
+    };
+    let refuses = |args: &[&str]| {
+        let o = w.cz(args);
+        let said = out(&o) + &err(&o);
+        assert_eq!(o.status.code(), Some(1), "{args:?}: {said}");
+        let why = "would overwrite these files here: local.conf. Move or commit them";
+        assert!(said.contains(why), "{args:?}: {said}");
+        assert_eq!(w.read("local.conf"), "mine");
+    };
+    w.ok(&["start", "feat/a"]);
+    w.save(&app, "a", "x\n", "feat: add a");
+    w.squash("feat/a");
+    w.upstream("local.conf", "theirs");
+    w.git(&["fetch", "-q"]);
+    w.git(&["branch", "-f", "main", "origin/main"]);
+    mine();
+    refuses(&["start", "feat/b"]);
+    refuses(&["finish"]);
+    assert_eq!(w.git(&["branch", "--show-current"]), "feat/a");
+    assert_eq!(w.branches(), "feat/a main");
+
+    // Undo goes back to a branch that has the file.
+    fs::remove_file(app.join("local.conf")).unwrap();
+    w.ok(&["finish"]);
+    w.git(&["branch", "keeps", "main"]);
+    w.git(&["rm", "-q", "local.conf"]);
+    w.git(&["commit", "-qm", "chore: drop it"]);
+    w.git(&["push", "-q", "origin", "main"]);
+    w.git(&["switch", "-q", "keeps"]);
+    w.ok(&["start", "feat/c"]);
+    mine();
+    refuses(&["undo"]);
+    fs::remove_file(app.join("local.conf")).unwrap();
+    assert!(w.ok(&["undo"]).contains("back on keeps"));
+    assert_eq!(w.read("local.conf"), "theirs");
+}
+
+#[test]
 fn f12d_a_commit_made_while_finish_runs_is_not_lost() {
     // An agent that stands in the folder commits right after it was moved, or right before it
     // is deleted.

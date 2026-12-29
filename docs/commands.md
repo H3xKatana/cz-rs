@@ -337,6 +337,8 @@ Removes merged branches with their worktrees. Without a name it takes the curren
 
 Kept, with the reason: worktrees that are locked or have uncommitted files, and branches that others are stacked on. A named branch that is kept makes the exit code 1. Each removal prints the commands that restore it, and `cz-rs undo` does the same.
 
+When the branch it switches to tracks a file that you have here as an ignored one, `finish` stays on the branch and names the file. `start` and `undo` do the same.
+
 ## `cz-rs trees`
 
 Shows every worktree in one line: branch, changed files, commits ahead and behind, merged or not, and the last activity. It takes no lock and changes nothing.

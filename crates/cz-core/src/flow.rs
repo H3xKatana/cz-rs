@@ -691,6 +691,21 @@ pub(crate) fn equip(repo: &Repo, config: &Config, path: &Path) -> Vec<String> {
     notes
 }
 
+/// `git switch`, but an ignored file is not replaced by one that the other branch tracks.
+pub(crate) fn switch(repo: &Repo, to: &[&str]) -> Result<(), String> {
+    let args = [&["switch", "--quiet", "--no-overwrite-ignore"], to].concat();
+    let done = repo.output(&args).map(|_| ());
+    done.map_err(|e| {
+        // Git puts each file in a line of its own, in every language.
+        let files: Vec<_> = e.lines().filter_map(|l| l.strip_prefix('\t')).collect();
+        if files.is_empty() {
+            return e;
+        }
+        let files = files.join(", ");
+        format!("the switch would overwrite these files here: {files}. Move or commit them, then repeat this")
+    })
+}
+
 pub fn start(
     repo: &Repo,
     config: &Config,
@@ -726,8 +741,7 @@ pub fn start(
     };
     let worktree = match &options.worktree {
         None => {
-            let switch = ["switch", "--quiet", "--no-track", "-c", &branch, &at];
-            repo.output(&switch)?;
+            switch(repo, &["--no-track", "-c", &branch, &at])?;
             None
         }
         Some(path) => Some(add_worktree(repo, &branch, &at, path.as_deref())?),
@@ -1327,7 +1341,7 @@ pub(crate) fn remove(
     record.add(gone, found.main.then(|| branch.into()))?;
     let remove = || {
         if found.main {
-            main.output(&["switch", "--quiet", &base.branch])?;
+            switch(main, &[&base.branch])?;
         }
         if let Some(path) = &found.worktree {
             remove_if_safe(main, path, &found.tip, config, options)?;
