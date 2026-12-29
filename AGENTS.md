@@ -39,6 +39,7 @@ Scan and guard changes also add near misses to `s2_lets_*`, `s3_lets_*` or `allo
 
 - The hook runs before every agent shell command: keep it small and linear. No output means allowed; unreadable input is denied.
 - `Stop::Deny` is final, `Stop::Ask` lets a person allow it. An agent can never approve.
+- `Stop::Raw` is a plain `git commit`. It runs only when `hooks.rs` read a good message and found our git hooks active in every folder it may run in.
 - The guard reads `cz <x>` like `git <x>`. A new command that publishes needs its own `Ask`. In `cz commit` it reads only what follows `--`: no named option may skip hooks.
 - Unknown commands go to git: never reuse a git name.
 - A repo's config cannot turn off the user's strict mode or approval (`config::load`). A committed `cz.toml` is read from `HEAD`: uncommitted edits do nothing.

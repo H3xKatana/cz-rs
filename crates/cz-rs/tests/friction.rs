@@ -437,6 +437,7 @@ fn a_chain_asks_once_and_names_every_action() {
     assert_eq!(r.decide(chain, json!({})).0, "");
     // A push does not hide that the commit changes the rules.
     r.write("cz.toml", "max_header = 90\n");
+    r.git(&["add", "cz.toml"]);
     let (_, reason) = r.decide(chain, claude());
     assert!(
         reason.contains("changes the rules in cz.toml, then pushes"),
@@ -520,4 +521,198 @@ fn a_subagent_leaves_publishing_to_the_main_agent() {
     );
     r.user_config("[rules]\napproval = 'off'\n");
     assert_eq!(r.decide("git push", claude).0, "");
+}
+
+// Plain git commits
+
+impl Repo {
+    fn hooked() -> Self {
+        let r = Repo::new();
+        r.ok(&["setup", "--agent", "claude"]);
+        r
+    }
+    /// Runs a command line as an agent would, if the hook lets it.
+    fn agent(&self, command: &str) -> Result<Output, String> {
+        match self.decide(command, claude()) {
+            (decision, _) if decision.is_empty() => {
+                Ok(self.command("sh", &["-c", command]).output().unwrap())
+            }
+            (_, reason) => Err(reason),
+        }
+    }
+}
+
+#[test]
+fn a_good_plain_commit_runs_and_the_hooks_check_it() {
+    let r = Repo::hooked();
+    let long = "git add -A && git commit -m \"$(cat <<'EOF'\nfix(api): close the socket\n\nIt leaked.\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>\nEOF\n)\"";
+    r.write("a", "a");
+    let o = r.agent(long).unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(r.message(), "fix(api): close the socket\n\nIt leaked.");
+    for command in [
+        "git commit --allow-empty -m 'feat!: drop v1'",
+        "git commit --allow-empty -F - <<'EOF'\ndocs: say why\nEOF",
+        "git commit --allow-empty -m 'fixup! docs: say why'",
+        "git -C . commit --allow-empty -am 'fix: a b'",
+    ] {
+        assert!(r.agent(command).unwrap().status.success(), "{command}");
+    }
+    // What the guard cannot see, the hooks refuse.
+    r.stage("k.pem");
+    let o = r.agent("git commit -m 'fix: a b'").unwrap();
+    assert!(
+        !o.status.success() && err(&o).contains("k.pem"),
+        "{}",
+        err(&o)
+    );
+}
+
+#[test]
+fn a_bad_plain_commit_comes_back_corrected() {
+    let r = Repo::hooked();
+    let long = format!("git commit -m 'fix(api): {}'", "word ".repeat(20));
+    for (command, line) in [
+        (
+            "git commit -m 'ui: align it'",
+            "cz-rs commit --type fix --scope ui --subject \"align it\"",
+        ),
+        (
+            "git commit -m 'Add the login' -m Why.",
+            "cz-rs commit --type <type> --subject \"Add the login\" --body \"<why>\"",
+        ),
+        (
+            "git commit -m 'fix(api): wip'",
+            "cz-rs commit --type fix --scope api --subject \"<what changed>\"",
+        ),
+        (
+            &long,
+            "cz-rs commit --type fix --scope api --subject \"<at most 62 characters>\"",
+        ),
+        (
+            "git commit -m 'ui: say \"hi\"'",
+            "--subject \"<same subject>\"",
+        ),
+        ("git commit", "cz-rs commit --type <type> [--scope"),
+    ] {
+        let reason = r.agent(command).unwrap_err();
+        assert!(
+            reason.starts_with("Commit through cz-rs. Run: "),
+            "{reason}"
+        );
+        assert!(reason.contains(line), "{command}: {reason}");
+        let chained = r.agent(&format!("git add . && {command}")).unwrap_err();
+        assert!(chained.starts_with("Nothing ran, redo"), "{chained}");
+        assert!(chained.len() <= 200, "{}: {chained}", chained.len());
+    }
+}
+
+#[test]
+fn a_plain_commit_needs_hooks_that_run() {
+    let good = "git commit --allow-empty -m 'fix: a b'";
+    let r = Repo::new();
+    assert!(r
+        .agent(good)
+        .unwrap_err()
+        .contains("hooks may not run here"));
+    r.ok(&["setup", "--agent", "claude"]);
+    r.write("sub/x", "");
+    let plain = Repo::new();
+    let other = plain.path().to_str().unwrap();
+    for command in [good, &format!("cd sub && {good}")] {
+        assert!(r.agent(command).unwrap().status.success(), "{command}");
+    }
+    for command in [
+        format!("cd {other} && {good}"),
+        format!("git -C {other} commit --allow-empty -m 'fix: a b'"),
+        format!("cd \"$DIR\" && {good}"),
+        format!("cd missing; {good}"),
+        format!("git config core.hooksPath /dev/null && {good}"),
+        format!("rm .git/hooks/pre-commit; {good}"),
+        format!("GIT_CONFIG_COUNT=1 {good}"),
+        "git -c core.hooksPath=/dev/null commit -m 'fix: a b'".to_string(),
+        format!("{good} --no-verify"),
+        format!("bash -c \"{good}\""),
+    ] {
+        let reason = r.agent(&command).unwrap_err();
+        assert!(
+            reason.contains("cz-rs commit") && reason.len() <= 200,
+            "{command}: {reason}"
+        );
+    }
+    r.command("chmod", &["-x", ".git/hooks/pre-commit"])
+        .status()
+        .unwrap();
+    assert!(r
+        .agent(good)
+        .unwrap_err()
+        .contains("hooks may not run here"));
+}
+
+#[test]
+fn a_plain_commit_still_needs_a_person_where_cz_rs_commit_does() {
+    let r = Repo::hooked();
+    r.user_config("mode = 'strict'\n");
+    let (decision, reason) = r.decide("git commit -m 'fix: a b'", claude());
+    assert!(
+        decision == "ask" && reason.contains("strict mode"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn an_edited_cz_toml_asks_only_where_it_is_committed() {
+    let r = Repo::hooked();
+    r.write("cz.toml", "max_header = 90\n");
+    r.write("src/a", "a");
+    for command in [
+        "git add src && git commit -m 'fix: a b'",
+        "git add src/a && cz-rs commit -m 'fix: a b' && git status",
+    ] {
+        assert_eq!(r.decide(command, claude()), Default::default(), "{command}");
+    }
+    for command in [
+        "git add . && git commit -m 'fix: a b'",
+        "git add cz.toml && cz-rs commit -m 'fix: a b'",
+        "cz-rs commit -am 'fix: a b'",
+        "cz-rs commit --retry",
+    ] {
+        let (decision, reason) = r.decide(command, claude());
+        assert!(
+            decision == "ask" && reason.contains("rules in cz.toml"),
+            "{command}: {reason}"
+        );
+    }
+    r.git(&["add", "cz.toml"]);
+    assert_eq!(r.decide("cz-rs commit -m 'fix: a b'", claude()).0, "ask");
+    r.git(&["commit", "-qm", "chore: add rules"]);
+    r.write("cz.toml", "max_header = 80\n");
+    assert_eq!(r.decide("git commit -m 'fix: a b'", claude()).0, "");
+    r.git(&["add", "cz.toml"]);
+    assert_eq!(r.decide("git commit -m 'fix: a b'", claude()).0, "ask");
+}
+
+#[test]
+fn after_an_amend_the_named_commands_work() {
+    let r = Repo::hooked();
+    let remote = TempDir::new().unwrap();
+    let url = remote.path().to_str().unwrap();
+    r.git(&["init", "-q", "--bare", url]);
+    r.git(&["remote", "add", "origin", url]);
+    r.stage("a");
+    r.git(&["commit", "-qm", "feat: add a"]);
+    r.git(&["push", "-qu", "origin", "main"]);
+    r.write("a", "changed");
+    r.ok(&["commit", "-a", "--amend"]);
+    assert!(!r.git(&["push"]).status.success());
+    let (decision, reason) = r.decide("git push --force", claude());
+    assert_eq!(decision, "deny");
+    assert!(
+        reason.contains("git reset --soft origin/<branch>") && reason.len() <= 200,
+        "{reason}"
+    );
+    r.git(&["reset", "--soft", "origin/main"]);
+    r.ok(&["commit", "-m", "fix: correct the text"]);
+    assert!(r.git(&["push"]).status.success());
+    assert_eq!(out(&r.git(&["show", "origin/main:a"])), "changed");
 }

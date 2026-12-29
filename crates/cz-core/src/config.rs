@@ -391,6 +391,11 @@ fn repo_layer(repo: &Repo) -> Result<Option<(String, String)>, String> {
 
 /// Whether `cz.toml` differs from the committed one, or is new.
 pub fn is_changed(repo: &Repo) -> bool {
+    change(repo).is_some()
+}
+
+/// Whether a changed `cz.toml` is staged. `None` without a change.
+pub(crate) fn change(repo: &Repo) -> Option<bool> {
     let status = [
         "status",
         "--porcelain",
@@ -398,7 +403,10 @@ pub fn is_changed(repo: &Repo) -> bool {
         "--",
         ":/cz.toml",
     ];
-    repo.output(&status).is_ok_and(|s| !s.is_empty()) && repo.has_ref("HEAD")
+    let status = repo.output(&status).ok().filter(|s| !s.is_empty())?;
+    // `XY path`: X is the state of the index.
+    let staged = !status.starts_with([' ', '?']);
+    repo.has_ref("HEAD").then_some(staged)
 }
 
 fn read(path: &Path) -> Result<Option<String>, String> {

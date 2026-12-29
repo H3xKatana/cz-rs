@@ -7,11 +7,12 @@
 ```mermaid
 flowchart TD
     A["Agent wants to run a shell command"] --> G{"Guard<br/>cz-rs agent-hook"}
-    G -- "raw git commit, force-push,<br/>skipped hooks" --> D["Refused, with the<br/>command to run instead"]
+    G -- "unchecked git commit, force-push,<br/>skipped hooks" --> D["Refused, with the<br/>command to run instead"]
     D --> A
     G -- "push, merge, publish" --> Q{"Does a person agree?"}
     Q -- no --> D
     Q -- "yes, once" --> X["The command runs"]
+    G -- "git commit with a good message,<br/>git hooks active" --> C
     G -- "cz-rs commit" --> M{"Message rules"}
     P["Person runs cz commit"] --> M
     M -- "blocked" --> E["No commit, exit 1"]

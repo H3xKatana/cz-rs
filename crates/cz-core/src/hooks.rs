@@ -1,11 +1,11 @@
 use crate::{
     approve,
-    commit::{agree, check, prepare, read},
-    config,
+    commit::{agree, check, corrected, prepare, read},
+    config, doctor,
     git::at,
     global,
     guard::{self, Stop},
-    message, protect, Config, Error, Finding, Level, Mode, Repo,
+    message, protect, Config, Error, Finding, Level, Message, Mode, Repo,
 };
 use std::{
     env, fs,
@@ -49,19 +49,60 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
         Some(dir) => Repo::at(dir),
         None => repo.clone(),
     };
-    let stops = match guard::stops(command)? {
+    let stop = guard::stops(command)?;
+    let plan = guard::plan(command);
+    let refuse = |line: &str| {
+        let reason = plan.refusal(&format!("{}{line}", guard::THROUGH_US));
+        Some(answer("deny", &short(&reason)))
+    };
+    let raw = stop.has_raw();
+    let checked = raw && !global::applies_alone(&repo);
+    if checked && stop.has_nested() {
+        return refuse(guard::RECIPE);
+    }
+    if checked {
+        // Both need no repo, so the common refusal stays fast.
+        for message in &plan.messages {
+            match message {
+                None => return refuse(guard::RECIPE),
+                Some(text) => {
+                    if let Some(line) = Message::without_type(text) {
+                        return refuse(&line);
+                    }
+                }
+            }
+        }
+    }
+    // Where the commit runs, as far as that changes what it needs.
+    let mut places = vec![repo.clone()];
+    if checked {
+        match hooked(&repo, command, &plan) {
+            Some(found) => places = found,
+            None => {
+                let reason = "Commit through cz-rs, the git hooks may not run here. Run: cz-rs commit -m \"<same message>\"";
+                return Some(answer("deny", &plan.refusal(reason)));
+            }
+        }
+        for place in &places {
+            let config = match config::load(place) {
+                Ok(config) => config,
+                Err(e) => return Some(answer("deny", &short(&e))),
+            };
+            for text in plan.messages.iter().flatten() {
+                match corrected(place, &config, text) {
+                    Ok(None) => {}
+                    Ok(Some(line)) => return refuse(&line),
+                    Err(e) => return Some(answer("deny", &short(&e.to_string()))),
+                }
+            }
+        }
+    }
+    let stops = match stop {
         Stop::Deny(reason) => return Some(answer("deny", &reason)),
         Stop::Several(all) => all,
         one => vec![one],
     };
-    let raw = stops.iter().find_map(|stop| match stop {
-        Stop::Raw(reason) => Some(reason),
-        _ => None,
-    });
-    if let Some(reason) = raw.filter(|_| !global::applies_alone(&repo)) {
-        return Some(answer("deny", reason));
-    }
-    let commits = raw.is_some() || stops.contains(&Stop::Commit);
+    let commits = raw || stops.contains(&Stop::Commit);
     let asks_twice = stops.contains(&guard::PUSHES) && stops.contains(&guard::OPENS_PR);
     // Claude Code and Codex send `agent_id` only for a subagent.
     let subagent = event["agent_id"].as_str().is_some_and(|id| !id.is_empty());
@@ -93,10 +134,14 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
     if commits {
         // An earlier step of the same command line can be what writes the file.
         let before = command.split("commit").next().unwrap_or_default();
-        let edits = before.contains("cz.toml") && repo.has_ref("HEAD");
-        if edits || config::is_changed(&repo) {
+        let changes_rules = |repo: &Repo| match config::change(repo) {
+            Some(staged) => staged || plan.takes_rules,
+            None => plan.takes_rules && before.contains("cz.toml") && repo.has_ref("HEAD"),
+        };
+        let strict = |repo: &Repo| config::load(repo).is_ok_and(|c| c.mode == Mode::Strict);
+        if places.iter().any(changes_rules) {
             asks.insert(0, "changes the rules in cz.toml");
-        } else if config.mode == Mode::Strict {
+        } else if config.mode == Mode::Strict || places.iter().any(strict) {
             asks.insert(0, "commits, and this repo is in strict mode");
         } else if !asks.is_empty() {
             asks.insert(0, "commits");
@@ -148,6 +193,33 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
             false => full,
         },
     ))
+}
+
+/// The repos a plain `git commit` may run in, or `None` unless our git hooks check it in each.
+fn hooked(repo: &Repo, command: &str, plan: &guard::Plan) -> Option<Vec<Repo>> {
+    // Ways to switch hooks off within the same command line.
+    const SWITCHES: &[&str] = &[
+        "hookspath",
+        "git/hooks",
+        "git_config",
+        "git_dir",
+        "husky=",
+        "lefthook=",
+    ];
+    let text = command.to_lowercase();
+    let moves = plan.moves.as_ref().filter(|m| m.len() <= 4)?;
+    if plan.messages.len() > 5 || SWITCHES.iter().any(|s| text.contains(s)) {
+        return None;
+    }
+    let mut places = vec![repo.clone()];
+    for to in moves {
+        places.push(Repo::at(places.last()?.dir().join(to)));
+    }
+    // A commit fails by itself where there is no repo, but an earlier step may create one.
+    places.last()?.root().ok()?;
+    places.retain(|place| place.root().is_ok());
+    let all = places.iter().all(doctor::has_git_hooks);
+    all.then_some(places)
 }
 
 /// What a refusal says about a command line. The agent knows the rest, and the person sees it all.

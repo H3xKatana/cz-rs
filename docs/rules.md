@@ -168,7 +168,7 @@ Default: `block`. An agent wants to run something that other people see, or that
 | `twine` | `upload` |
 | `docker`, `podman` | `push` |
 | `cz-rs protect --apply` | always, also when this rule is `off` |
-| `cz-rs commit`, `cz-rs release --branch` | in strict mode, or while `cz.toml` differs from `HEAD` |
+| `cz-rs commit`, `cz-rs release --branch` | in strict mode, or when the commit contains a changed `cz.toml`. The same holds for a plain `git commit` |
 | `cz-rs pr`, `issue`, `ship`, `release --push`, `stack submit`, `stack land`, `queue add`, `queue remove` | always. They ask for themselves, with the exact text, also when a person runs them |
 
 **Allow it:** answer the agent's own dialog. If it has none, run [`cz-rs approve`](commands.md#cz-rs-approve) and tell the agent to repeat the command.
@@ -195,9 +195,9 @@ The guard refuses these commands from an agent, also inside chains, `bash -c`, `
 
 | Command | What to do instead |
 |---|---|
-| `git commit` | `cz-rs commit --type <type> --subject "<what changed>"` |
+| `git commit`, unless [it is checked](#plain-git-commit) | `cz-rs commit --type <type> --subject "<what changed>"` |
 | `--no-verify`, and `-n` for commit and am | Remove the option. Fix what the hook reports |
-| `git push --force`, `-f`, `--force-with-lease`, `+branch` | Add a new commit, then `git push` |
+| `git push --force`, `-f`, `--force-with-lease`, `+branch` | Add a new commit, then `git push`. After an amend: `git reset --soft origin/<branch>`, then `cz-rs commit` and `git push` |
 | `git reset --hard` | `git stash push -u` |
 | `git clean -f` | `git stash push -u -- <paths>`, which can be undone |
 | `cz-rs approve` | Ask the user to run it |
@@ -205,5 +205,15 @@ The guard refuses these commands from an agent, also inside chains, `bash -c`, `
 `git commit --no-edit`, `--dry-run` and `--help` are allowed.
 
 A push that breaks the [protected branches](configuration.md#protected-branches) of `cz.toml` is refused too.
+
+### Plain `git commit`
+
+A plain `git commit -m "..."` runs when its message passes the rules and the git hooks of `cz-rs` are active in that repo. The hooks then check message, content and author. It is refused when:
+
+- the message breaks a rule. The refusal shows the corrected `cz-rs commit` line when there is one
+- the message is not in the command, as with `-F`, an editor or a variable
+- the hooks are missing, or the command could switch them off
+
+[ADR 0039](adr/0039-let-a-checked-git-commit-run.md) has the reasons.
 
 The guard does not know every dangerous command. `git checkout -- .`, `git branch -D` and `git stash drop` pass. See [what it cannot stop](architecture.md#trust-boundary).

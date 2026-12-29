@@ -163,7 +163,7 @@ fn section(text: &str) -> Result<(String, String), String> {
     Ok((name.trim().into(), text.into()))
 }
 
-fn duration(text: &str) -> Result<Duration, String> {
+pub fn duration(text: &str) -> Result<Duration, String> {
     let (number, unit) = match text.strip_suffix('s') {
         Some(number) => (number, 1),
         None => match text.strip_suffix('h') {

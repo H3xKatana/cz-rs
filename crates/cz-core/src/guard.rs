@@ -3,12 +3,13 @@
 
 use std::{iter::Peekable, str::Chars};
 
-const RECIPE: &str =
+pub(crate) const RECIPE: &str =
     "cz-rs commit --type <type> [--scope <scope>] --subject \"<what changed>\" [--body \"<why>\"]";
 const PR: &str = "Open pull requests through cz-rs. Run: cz-rs pr --why \"<why>\" --tested \"<command and result>\" [--title \"<type>: <what>\"] [--base <branch>]";
 const ISSUE: &str =
     "Open issues through cz-rs. Run: cz-rs issue bug --help, or cz-rs issue feature --help";
 const KEEP_HOOKS: &str = "Hooks cannot be skipped. Remove the option that skips them.";
+const ONLY_USER: &str = "Only the user can do this. Ask them to run: cz-rs ";
 pub(crate) const PUSHES: Stop = Stop::Ask("pushes to a remote");
 pub(crate) const OPENS_PR: Stop = Stop::Own("opens or changes a pull request");
 const MAX_DEPTH: usize = 20;
@@ -21,9 +22,10 @@ pub enum Stop {
     Ask(&'static str),
     /// Makes a commit, which needs a person only under some rules.
     Commit,
-    /// Makes a commit without cz-rs. Says how to do it through cz-rs. The hook refuses it where
-    /// the repo uses our message rules, and treats it as `Commit` elsewhere.
-    Raw(String),
+    /// A plain `git commit`, `nested` when a shell inside the command line runs it. The hook lets
+    /// it run where our git hooks check it, or where the repo never chose our rules. `review`
+    /// knows no repo, so it refuses it. `plan` reads the message.
+    Raw { nested: bool },
     /// Publishes through cz-rs, which shows the text and asks by itself.
     Own(&'static str),
     /// Different ones of the above in one command line, in order. Never a `Deny`.
@@ -49,7 +51,7 @@ pub fn inspect(command: &str) -> Option<String> {
         one => vec![one],
     };
     parts.into_iter().find_map(|stop| match stop {
-        Stop::Deny(reason) | Stop::Raw(reason) => Some(reason),
+        Stop::Deny(reason) => Some(reason),
         _ => None,
     })
 }
@@ -58,6 +60,10 @@ pub fn inspect(command: &str) -> Option<String> {
 pub fn review(command: &str) -> Option<Stop> {
     let asks_itself = |stop: &Stop| matches!(stop, Stop::Own(_));
     match stops(command)? {
+        stop if stop.has_raw() => {
+            let text = format!("{THROUGH_US}{RECIPE}");
+            Some(plan(command).refusal(&text).into())
+        }
         Stop::Several(all) => join(all.into_iter().filter(|s| !asks_itself(s)).collect()),
         one => Some(one).filter(|s| !asks_itself(s)),
     }
@@ -116,12 +122,41 @@ pub(crate) fn pushes(command: &str) -> Vec<Push> {
     found
 }
 
+impl Stop {
+    pub(crate) fn has_raw(&self) -> bool {
+        self.has(&Self::Raw { nested: false }) || self.has_nested()
+    }
+
+    /// A plain `git commit` whose message `plan` does not see.
+    pub(crate) fn has_nested(&self) -> bool {
+        self.has(&Self::Raw { nested: true })
+    }
+
+    fn has(&self, stop: &Self) -> bool {
+        match self {
+            Self::Several(all) => all.contains(stop),
+            one => one == stop,
+        }
+    }
+
+    /// Refusals that a pause does not lift: they protect the hooks and the pause itself.
+    pub(crate) fn is_lasting(&self) -> bool {
+        let lasting = |r: &String| r.contains("Hooks cannot be skipped") || r.contains(ONLY_USER);
+        matches!(self, Self::Deny(reason) if lasting(reason))
+    }
+}
+
 /// The refusal, or else each different thing once.
 fn strictest(stops: impl Iterator<Item = Stop>) -> Option<Stop> {
     let mut found = Vec::new();
+    let mut refused = None;
     for stop in stops {
         let parts = match stop {
-            Stop::Deny(_) => return Some(stop),
+            Stop::Deny(_) if stop.is_lasting() => return Some(stop),
+            Stop::Deny(_) => {
+                refused.get_or_insert(stop);
+                continue;
+            }
             Stop::Several(all) => all,
             one => vec![one],
         };
@@ -131,7 +166,7 @@ fn strictest(stops: impl Iterator<Item = Stop>) -> Option<Stop> {
             }
         }
     }
-    join(found)
+    refused.or_else(|| join(found))
 }
 
 fn join(mut found: Vec<Stop>) -> Option<Stop> {
@@ -158,21 +193,298 @@ fn inspect_at(command: &str, depth: usize) -> Option<Stop> {
         let piped = before.replace(command).filter(|c| c.piped);
         inspect_one(command, piped.and_then(|c| c.heredoc.as_deref()), depth)
     }))?;
-    // Agents assume an earlier `git add` in the same chain took effect.
-    let chained = depth == 0 && parser.done.iter().filter(|c| c.top).count() > 1;
-    if !chained {
+    let Stop::Deny(reason) = stop else {
         return Some(stop);
-    }
-    let full = |reason| format!("Nothing ran, redo the other steps. {reason}");
-    let prefixed = |stop| match stop {
-        Stop::Deny(reason) => Stop::Deny(full(reason)),
-        Stop::Raw(reason) => Stop::Raw(full(reason)),
-        other => other,
     };
-    Some(match stop {
-        Stop::Several(all) => Stop::Several(all.into_iter().map(prefixed).collect()),
-        one => prefixed(one),
+    Some(if depth == 0 && is_chain(&parser.done) {
+        format!("{NOTHING_RAN}{reason}").into()
+    } else {
+        reason.into()
     })
+}
+
+/// Agents assume an earlier `git add` in the same chain took effect, so a refusal says otherwise.
+const NOTHING_RAN: &str = "Nothing ran, redo the other steps. ";
+
+fn is_chain(all: &[Simple]) -> bool {
+    all.iter().filter(|c| c.top).count() > 1
+}
+
+pub(crate) const THROUGH_US: &str = "Commit through cz-rs. Run: ";
+
+/// What a command line with a commit does around it.
+pub(crate) struct Plan {
+    /// The message of each plain `git commit`, or `None` where the text does not hold it.
+    pub messages: Vec<Option<String>>,
+    /// Folders the commit may run in, after the starting one and relative to the one before.
+    /// `None` when the text does not say.
+    pub moves: Option<Vec<String>>,
+    /// Whether an edited `cz.toml` that is not staged yet can end up in the commit.
+    pub takes_rules: bool,
+    chained: bool,
+}
+
+impl Plan {
+    pub fn refusal(&self, reason: &str) -> String {
+        let start = if self.chained { NOTHING_RAN } else { "" };
+        format!("{start}{reason}")
+    }
+}
+
+/// Reads a command line that `stops` found a commit in. When in doubt it says `None` or true.
+pub(crate) fn plan(command: &str) -> Plan {
+    let mut parser = Parser {
+        chars: command.chars().peekable(),
+        done: Vec::new(),
+        depth: 0,
+        quoted: 0,
+    };
+    let _ = parser.list(None);
+    let mut plan = Plan {
+        messages: Vec::new(),
+        moves: Some(Vec::new()),
+        takes_rules: false,
+        chained: is_chain(&parser.done),
+    };
+    let mut before: Option<&Simple> = None;
+    for command in &parser.done {
+        let piped = before.replace(command).filter(|c| c.piped);
+        let Some(words) = unwrap(&command.words) else {
+            continue;
+        };
+        let args = &words[1..];
+        let name = program(&words[0]);
+        match name {
+            "cd" => match args {
+                [to] if is_plain_path(to) => plan.moves.iter_mut().for_each(|m| m.push(to.clone())),
+                _ => plan.moves = None,
+            },
+            "pushd" | "popd" => plan.moves = None,
+            "eval" | "bash" | "sh" | "zsh" | "dash" | "ksh" | "find" => plan.takes_rules = true,
+            "git" | "cz" | "cz-rs" => {
+                let ours = name != "git";
+                let Some(git) = Git::read(args, ours) else {
+                    continue;
+                };
+                match git.sub {
+                    "commit" => {}
+                    "status" | "diff" | "log" | "show" | "push" | "fetch" | "branch"
+                    | "rev-parse" => continue,
+                    "add" => {
+                        let harmless = ["--", "-v", "-f", "--verbose", "--force"];
+                        let takes = |a: &String| {
+                            !harmless.contains(&a.as_str())
+                                && (a.starts_with('-') || may_hold_rules(a))
+                        };
+                        plan.takes_rules |= git.given.iter().any(takes);
+                        continue;
+                    }
+                    _ => {
+                        plan.takes_rules |= !ours;
+                        continue;
+                    }
+                }
+                if ours && git.only_dir {
+                    let split = git.given.iter().position(|a| a == "--");
+                    let (own, rest) = git.given.split_at(split.unwrap_or(git.given.len()));
+                    let all = |a: &String| a == "--all" || a == "--retry";
+                    plan.takes_rules |= own.iter().any(all) || has_short("commit", own, 'a');
+                    plan.takes_rules |= CommitArgs::read(rest.get(1..).unwrap_or_default()).takes;
+                    continue;
+                }
+                let given = CommitArgs::read(git.given);
+                plan.takes_rules |= given.takes;
+                if git.only_dir && git.given.iter().any(|a| a == "--no-edit") {
+                    continue;
+                }
+                let wrappers = &command.words[..command.words.len() - words.len()];
+                let direct = command.top && git.only_dir && wrappers.iter().all(|w| is_quiet(w));
+                let heredoc = command.heredoc.as_deref();
+                let heredoc = heredoc.or(piped.and_then(|c| c.heredoc.as_deref()));
+                let text = given.message(heredoc).filter(|_| direct);
+                plan.messages.push(text);
+                for dir in args[..args.len() - git.given.len()].chunks(2) {
+                    match dir {
+                        [_, to] if is_plain_path(to) => {
+                            plan.moves.iter_mut().for_each(|m| m.push(to.clone()));
+                        }
+                        [_] => {}
+                        _ => plan.moves = None,
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    plan
+}
+
+/// Words before a program that change nothing about how it runs.
+fn is_quiet(word: &str) -> bool {
+    let keywords = [
+        "if", "then", "else", "elif", "while", "until", "do", "!", "{", "time", "rtk", "proxy",
+    ];
+    is_assignment(word) || keywords.contains(&word)
+}
+
+/// A path that the shell does not change.
+fn is_plain_path(path: &str) -> bool {
+    !path.is_empty() && !path.starts_with(['-', '~']) && !path.contains(['$', '*', '?', '[', '`'])
+}
+
+/// Whether a path given to git can stand for the `cz.toml` at the top.
+fn may_hold_rules(path: &str) -> bool {
+    path.contains("cz.toml")
+        || !is_plain_path(path)
+        || path.contains(':')
+        || path.starts_with('/')
+        || path.split('/').any(|part| part == "..")
+        || path.split('/').all(|part| part.is_empty() || part == ".")
+}
+
+/// The options of `git commit` that matter here.
+#[derive(Default)]
+struct CommitArgs {
+    messages: Vec<String>,
+    /// The message comes from stdin.
+    stdin: bool,
+    /// The message comes from somewhere else, such as a file or another commit.
+    elsewhere: bool,
+    /// It commits more than what is staged, and that can include `cz.toml`.
+    takes: bool,
+}
+
+impl CommitArgs {
+    fn read(args: &[String]) -> Self {
+        const VALUED: &[&str] = &[
+            "--author",
+            "--cleanup",
+            "--date",
+            "--fixup",
+            "--reedit-message",
+            "--reuse-message",
+            "--squash",
+            "--template",
+            "--trailer",
+        ];
+        const TAKING: &[&str] = &[
+            "--all",
+            "--include",
+            "--interactive",
+            "--only",
+            "--patch",
+            "--pathspec-from-file",
+        ];
+        let mut found = Self::default();
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            if arg == "--" {
+                found.takes |= args.any(|a| may_hold_rules(a));
+                break;
+            }
+            if arg.starts_with("--") {
+                let (name, value) = match arg.split_once('=') {
+                    Some((name, value)) => (name, Some(value.to_string())),
+                    None => (arg.as_str(), None),
+                };
+                // Git also accepts the start of a long option.
+                found.takes |= name.len() > 3 && TAKING.iter().any(|t| t.starts_with(name));
+                match name {
+                    "--message" => found
+                        .messages
+                        .extend(value.or_else(|| args.next().cloned())),
+                    "--file" => found.file(value.or_else(|| args.next().cloned())),
+                    _ if VALUED.contains(&name) => {
+                        found.elsewhere |=
+                            !["--author", "--cleanup", "--date", "--trailer"].contains(&name);
+                        if value.is_none() {
+                            args.next();
+                        }
+                    }
+                    _ => {}
+                }
+            } else if let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.is_empty()) {
+                for (at, c) in cluster.char_indices() {
+                    let rest = &cluster[at + c.len_utf8()..];
+                    let mut value = || match rest {
+                        "" => args.next().cloned(),
+                        text => Some(text.to_string()),
+                    };
+                    match c {
+                        'a' | 'i' | 'o' | 'p' => found.takes = true,
+                        'm' => found.messages.extend(value()),
+                        'F' => found.file(value()),
+                        'C' | 'c' | 't' => {
+                            value();
+                            found.elsewhere = true;
+                        }
+                        _ => {}
+                    }
+                    if "mFCctuS".contains(c) {
+                        break;
+                    }
+                }
+            } else {
+                found.takes |= may_hold_rules(arg);
+            }
+        }
+        found
+    }
+
+    fn file(&mut self, name: Option<String>) {
+        match name.as_deref() {
+            Some("-") => self.stdin = true,
+            _ => self.elsewhere = true,
+        }
+    }
+
+    fn message(&self, heredoc: Option<&str>) -> Option<String> {
+        let text = match (self.stdin, self.elsewhere) {
+            (_, true) => return None,
+            (true, _) if !self.messages.is_empty() => return None,
+            (true, _) => heredoc?.to_string(),
+            _ => self.messages.join("\n\n"),
+        };
+        let text = text.trim();
+        // A variable: its value is not in the command.
+        (!text.is_empty() && !text.starts_with('$')).then(|| text.into())
+    }
+}
+
+/// A git command line, split at its command.
+struct Git<'a> {
+    sub: &'a str,
+    /// What follows the command.
+    given: &'a [String],
+    /// No global option but `-C`.
+    only_dir: bool,
+}
+
+impl<'a> Git<'a> {
+    fn read(args: &'a [String], ours: bool) -> Option<Self> {
+        let mut i = 0;
+        let mut only_dir = true;
+        while let Some(arg) = args.get(i).filter(|a| a.starts_with('-')) {
+            if ours && only_dir && is_commit_option(arg) {
+                let (sub, given) = ("commit", &args[i..]);
+                return Some(Self {
+                    sub,
+                    given,
+                    only_dir,
+                });
+            }
+            let valued = ["-C", "-c", "--git-dir", "--work-tree", "--namespace"];
+            only_dir &= arg == "-C";
+            i += if valued.contains(&arg.as_str()) { 2 } else { 1 };
+        }
+        let sub = args.get(i)?;
+        let given = &args[i + 1..];
+        Some(Self {
+            sub,
+            given,
+            only_dir,
+        })
+    }
 }
 
 struct Simple {
@@ -317,7 +629,23 @@ impl Parser<'_> {
                     // Kept before anything else, as in a Windows path.
                     Some(c) => word.extend(['\\', c]),
                 },
-                '$' if self.chars.peek() == Some(&'(') => self.substitution()?,
+                '$' if self.chars.peek() == Some(&'(') => {
+                    let from = self.done.len();
+                    self.substitution()?;
+                    // `"$(cat <<EOF ...)"` is how agents write a text of several lines.
+                    if let Some(
+                        [Simple {
+                            words,
+                            heredoc: Some(text),
+                            ..
+                        }],
+                    ) = self.done.get(from..)
+                    {
+                        if *words == ["cat"] {
+                            word.push_str(text.trim_end_matches('\n'));
+                        }
+                    }
+                }
                 '`' => self.nested('`')?,
                 c => word.push(c),
             }
@@ -750,20 +1078,11 @@ pub fn is_commit_option(arg: &str) -> bool {
 }
 
 fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
-    let mut i = 0;
-    let mut only_dir = true;
-    let mut named = true;
-    while let Some(arg) = args.get(i).filter(|a| a.starts_with('-')) {
-        if ours && only_dir && is_commit_option(arg) {
-            named = false;
-            break;
-        }
-        let valued = ["-C", "-c", "--git-dir", "--work-tree", "--namespace"];
-        only_dir &= arg == "-C";
-        i += if valued.contains(&arg.as_str()) { 2 } else { 1 };
-    }
-    let sub = if named { args.get(i)? } else { "commit" };
-    let given = &args[i + usize::from(named)..];
+    let Git {
+        sub,
+        given,
+        only_dir,
+    } = Git::read(args, ours)?;
     let rest = given;
     // With other global options, `cz` hands the whole command to git.
     let checked = ours && only_dir && sub == "commit";
@@ -781,8 +1100,10 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
         args.iter().any(|a| modes.contains(&a.as_str()))
     };
     let has_hooks = matches!(sub, "commit" | "push" | "merge" | "rebase" | "am" | "pull");
+    // Git also accepts the start of a long option.
+    let no_verify = |a: &String| a.len() > "--no-v".len() && "--no-verify".starts_with(a.as_str());
     let skips_hooks =
-        (has_hooks && has("--no-verify")) || (matches!(sub, "commit" | "am") && short('n'));
+        (has_hooks && rest.iter().any(no_verify)) || (matches!(sub, "commit" | "am") && short('n'));
     match sub {
         "commit" if checked && skips_hooks => Some(KEEP_HOOKS.into()),
         "commit" if checked => (!harmless(given)).then_some(Stop::Commit),
@@ -801,9 +1122,7 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
                 _ => None,
             }
         }
-        "approve" if ours => {
-            Some("Only the user can approve. Ask them to run: cz-rs approve".into())
-        }
+        "approve" if ours => Some(format!("{ONLY_USER}{sub}").into()),
         "setup" if ours && has("--undo") => Some(Stop::Ask("removes the cz-rs hooks")),
         "setup" if ours && has("--global") => {
             Some(Stop::Ask("changes your settings for all repos"))
@@ -813,12 +1132,13 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
             let long = |a: &String| a.starts_with("--message") || a.starts_with("--file");
             let writes = rest.iter().any(long) || short('m') || short('F');
             let keeps_message = has("--no-edit") && !writes && !skips_hooks;
-            let reason = format!("Commit through cz-rs. Run: {RECIPE}");
             match keeps_message {
                 _ if harmless(rest) => None,
+                _ if skips_hooks => {
+                    Some(format!("Hooks cannot be skipped. {THROUGH_US}{RECIPE}").into())
+                }
                 true => Some(Stop::Commit),
-                false if skips_hooks => Some(reason.into()),
-                false => Some(Stop::Raw(reason)),
+                false => Some(Stop::Raw { nested: depth > 0 }),
             }
         }
         _ if skips_hooks => Some(KEEP_HOOKS.into()),
@@ -828,7 +1148,7 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
                     .iter()
                     .any(|a| a.starts_with("--force") || a.starts_with('+')) =>
         {
-            Some("Force-push is blocked. Add a new commit, then run: git push origin HEAD".into())
+            Some("Force-push is blocked. After an amend, run: git reset --soft origin/<branch> && cz-rs commit -m '<type>: <what changed>' && git push origin HEAD".into())
         }
         "push" if !(short('n') || has("--dry-run") || has("--help")) => Some(PUSHES),
         "reset" if has("--hard") => {
@@ -884,6 +1204,97 @@ mod tests {
                 inspect(c).is_some_and(|r| r.contains("cz-rs commit")),
                 "{c}"
             );
+        }
+    }
+
+    #[test]
+    fn reads_the_message_of_a_plain_commit() {
+        for (command, message) in [
+            ("git commit -m 'fix: a b'", "fix: a b"),
+            (
+                "git add x && git commit -qam 'fix: a b' -m Why.",
+                "fix: a b\n\nWhy.",
+            ),
+            (
+                "git commit --message='fix: a b' --author 'A <a@b>'",
+                "fix: a b",
+            ),
+            (
+                "git commit -m \"$(cat <<'EOF'\nfix: a b\n\nIt's `x`.\nEOF\n)\"",
+                "fix: a b\n\nIt's `x`.",
+            ),
+            ("git commit -F - <<'EOF'\nfix: a b\nEOF", "fix: a b"),
+            ("cat <<EOF | git commit --file=-\nfix: a b\nEOF", "fix: a b"),
+            ("A=1 git -C sub commit -m 'fix: a b'", "fix: a b"),
+        ] {
+            assert!(stops(command).is_some_and(|s| s.has_raw()), "{command}");
+            assert_eq!(plan(command).messages, [Some(message.into())], "{command}");
+        }
+        for command in [
+            "git commit",
+            "git commit -m \"$MSG\"",
+            "git commit -F message.txt",
+            "git commit -C HEAD",
+            "git commit -m x -F y",
+            "xargs git commit -m 'fix: a b'",
+            "sudo git commit -m 'fix: a b'",
+            "OUT=$(git commit -m 'fix: a b')",
+            "git -c core.hooksPath=/dev/null commit -m 'fix: a b'",
+        ] {
+            assert_eq!(plan(command).messages, [None], "{command}");
+        }
+    }
+
+    #[test]
+    fn a_plain_commit_never_skips_hooks() {
+        for c in [
+            "git commit -m 'fix: a b' --no-verify",
+            "git commit -m 'fix: a b' --no-verif",
+            "git commit -nm 'fix: a b'",
+            "git reset --hard; git commit -m 'fix: a b' -n",
+            "git push --no-veri",
+        ] {
+            assert!(stops(c).is_some_and(|s| s.is_lasting()), "{c}");
+        }
+        assert!(!stops("git reset --hard").unwrap().is_lasting());
+        for c in ["cz-rs approve", "cz-rs pause", "cd x && cz pause 1h"] {
+            assert!(stops(c).is_some_and(|s| s.is_lasting()), "{c}");
+        }
+    }
+
+    #[test]
+    fn knows_when_an_edited_cz_toml_can_be_committed() {
+        let commit = "git commit -m 'fix: a b'";
+        for c in [
+            "git add . && git commit -m x",
+            "git add -A && cz-rs commit -m x",
+            "git add src/.. && cz-rs commit -m x",
+            "git add /repo && cz-rs commit -m x",
+            "git add *.toml && cz-rs commit -m x",
+            "git add ./cz.toml; cz-rs commit -m x",
+            "git stash pop && cz-rs commit -m x",
+            "bash -c 'git add . && cz-rs commit -m x'",
+            "git commit -am x",
+            "git commit -m x --al",
+            "git commit -m x .",
+            "git commit -m x -- cz.toml",
+            "cz-rs commit -am x",
+            "cz-rs -a -m x",
+            "cz-rs commit --retry",
+            "cz-rs commit -m x -- -- .",
+            "cz-rs commit -m x -- --include cz.toml",
+        ] {
+            assert!(plan(c).takes_rules, "{c}");
+        }
+        for c in [
+            commit,
+            "cz-rs commit --type fix --subject 'read cz.toml'",
+            "git add src/lib.rs docs && cz-rs commit -m x",
+            "cargo test && git add -- src && git commit -m x && git push",
+            "git commit -m x -- src",
+            "cz-rs commit -m x -- -- src",
+        ] {
+            assert!(!plan(c).takes_rules, "{c}");
         }
     }
 

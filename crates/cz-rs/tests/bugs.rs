@@ -245,7 +245,9 @@ fn r11_an_uncommitted_cz_toml_changes_nothing_and_needs_a_person() {
     let chain = format!("echo \"rules.secret = 'off'\" > cz.toml && git add . && {add}");
     assert_eq!(r.decide(&chain).0, "deny");
     r.write("cz.toml", "[rules]\nsecret = 'off'\n");
-    assert!(r.decide(add).1.contains("cz.toml"));
+    assert_eq!(r.decide(add).0, "", "not part of this commit");
+    let with_all = format!("git add -A && {add}");
+    assert!(r.decide(&with_all).1.contains("cz.toml"));
     r.add("a", &token());
     r.refused(&FIX, "GitHub token");
     r.git(&["rm", "-qf", "a"]);

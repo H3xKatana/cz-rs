@@ -24,6 +24,7 @@ Records 0001 to 0012 were written after the code, from the code, the specs and t
 | [0035](0035-branch-protection-as-code.md) | Keep branch protection in `cz.toml` and only ever add to the server |
 | [0036](0036-upgrades.md) | Upgrade from GitHub releases with `curl` and `tar`, automatically only on request |
 | [0037](0037-one-approval-for-a-listed-set.md) | One approval can cover a set of actions that is listed in full |
+| [0039](0039-let-a-checked-git-commit-run.md) | Let a plain `git commit` run when the git hooks check it |
 
 ## Add a record
 

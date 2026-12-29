@@ -109,6 +109,12 @@ fn program() -> Option<String> {
     })
 }
 
+/// Whether git runs both of our hooks here.
+pub(crate) fn has_git_hooks(repo: &Repo) -> bool {
+    let mut hooks = setup::GIT_HOOKS.into_iter();
+    hooks.all(|(name, call)| git_hook(repo, name, call).is_none())
+}
+
 fn git_hook(repo: &Repo, name: &str, call: &str) -> Option<String> {
     match setup::plan_git_hook(repo, name, call, false) {
         Err(e) => return Some(e),

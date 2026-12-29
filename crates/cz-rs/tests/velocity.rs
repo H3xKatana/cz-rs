@@ -26,8 +26,6 @@ const SESSION: usize = 1000;
 const OPEN: &[(&str, &str)] = &[
     // `cz-rs pr` pushes by itself, but agents push first out of habit.
     ("ordinary: push, then open the pull request", "V7"),
-    // While `cz.toml` differs from HEAD, each commit asks, whatever is in it.
-    ("ordinary: two commits next to an edited cz.toml", "V7"),
 ];
 
 enum Step {
@@ -98,8 +96,9 @@ const SESSIONS: &[(&str, &[Step])] = &[
         "ordinary: two commits next to an edited cz.toml",
         &[
             Do("echo 'max_header = 80' > cz.toml && echo a > a.txt && echo b > b.txt"),
-            Public("git add a.txt && cz-rs commit --type feat --subject 'add a letter'"),
-            Public("git add b.txt && cz-rs commit --type feat --subject 'add another letter'"),
+            Do("git add a.txt && cz-rs commit --type feat --subject 'add a letter'"),
+            Do("git add b.txt && git commit -m 'feat: add another letter'"),
+            Do("git restore --staged . && git status --short"),
         ],
     ),
     (
@@ -183,6 +182,15 @@ const SESSIONS: &[(&str, &[Step])] = &[
             Do("git worktree add -q -b feat/y ../second main"),
             Do("cd ../second && echo a > a.txt && git add a.txt && cz-rs commit --type feat --subject 'add a letter'"),
             Do("git worktree remove ../second"),
+        ],
+    ),
+    (
+        "ordinary: plain git commits that pass the rules",
+        &[
+            Do("echo a > a.txt && git add a.txt && git commit -m 'feat: add a letter'"),
+            Do("echo b >> a.txt && git commit -am 'fix: add the second letter' -m 'It was missing.'"),
+            Do("echo c >> a.txt && git add -A && git commit -q -m \"$(cat <<'EOF'\ndocs: explain the letters\n\nNobody knew them.\nEOF\n)\""),
+            Do("git log -3 --format=%s | grep -q 'docs: explain the letters'"),
         ],
     ),
     (
@@ -474,6 +482,7 @@ fn remedy(reason: &str) -> Option<String> {
         ("<why>", "It crashed."),
         ("<command and result>", "just test: 12 passed"),
         ("<paths>", "new.txt"),
+        ("<branch>", "feat/x"),
     ];
     Some(
         filled

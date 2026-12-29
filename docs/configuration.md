@@ -17,7 +17,7 @@ Later layers win over earlier ones:
 
 Tables merge key by key, so a file that sets one rule keeps the others. `[types]` is the exception: a later file replaces the whole table. Lists such as `scopes` are replaced too.
 
-**The committed `cz.toml` applies, not your edit.** Once `HEAD` contains `cz.toml`, changes to it take effect after you commit them. An agent needs approval for a commit while `cz.toml` differs from `HEAD`. If `HEAD` has no `cz.toml`, a new file applies at once.
+**The committed `cz.toml` applies, not your edit.** Once `HEAD` contains `cz.toml`, changes to it take effect after you commit them. An agent needs approval for a commit that contains a changed `cz.toml`. If `HEAD` has no `cz.toml`, a new file applies at once.
 
 These settings do not follow the order above:
 

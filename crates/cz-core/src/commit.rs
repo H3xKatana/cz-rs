@@ -131,6 +131,14 @@ pub(crate) fn sort_out(found: Vec<Finding>) -> Result<Vec<Finding>, Error> {
     }
 }
 
+/// The command that commits this text corrected, or `None` when the hooks will accept it.
+pub(crate) fn corrected(repo: &Repo, config: &Config, text: &str) -> Result<Option<String>, Error> {
+    let message = read(repo, config, text)?;
+    let flaws = message.flaws(config);
+    let blocks = flaws.iter().any(|f| f.finding.level == Level::Block);
+    Ok(blocks.then(|| message.corrected(&flaws)))
+}
+
 /// Reads a whole message, the same way for `cz-rs commit -m` and the `commit-msg` hook.
 pub fn read(repo: &Repo, config: &Config, text: &str) -> Result<Message, Error> {
     // A merge has its own wording; a continued pick or revert keeps the original message.

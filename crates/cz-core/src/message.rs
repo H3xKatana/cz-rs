@@ -95,6 +95,68 @@ impl Message {
         })
     }
 
+    /// The command that commits this message with its flaws corrected, within the budget of a
+    /// refusal.
+    pub(crate) fn corrected(&self, flaws: &[Flaw]) -> String {
+        let blocking = flaws.iter().filter(|f| f.finding.level == Level::Block);
+        let mut options: Vec<&str> = Vec::new();
+        for fix in blocking.map(|f| f.fix.as_str()) {
+            let name = fix.split(' ').next().unwrap_or_default();
+            if !options.iter().any(|o| o.starts_with(name)) {
+                options.push(fix);
+            }
+        }
+        let fixed = |name: &str| options.iter().any(|o| o.contains(name));
+        let mut line = String::from("cz-rs commit");
+        if !fixed("--type") {
+            line += &format!(" --type {}", self.kind);
+        }
+        if let Some(scope) = self.scope.as_ref().filter(|_| !fixed("--scope")) {
+            line += &format!(" --scope {scope}");
+        }
+        for option in &options {
+            line += &format!(" {option}");
+        }
+        if !fixed("--subject") {
+            let plain = !self.subject.contains(['"', '$', '`', '\\', '!']);
+            let subject = match plain && line.len() + self.subject.len() <= 100 {
+                true => self.subject.as_str(),
+                false => "<same subject>",
+            };
+            line += &format!(" --subject \"{subject}\"");
+        }
+        if self.breaking {
+            line += " --breaking \"<what>\"";
+        } else if !self.body.is_empty() {
+            line += " --body \"<why>\"";
+        }
+        line
+    }
+
+    /// Whether this text has neither a type nor the wording of git, whatever the rules are.
+    /// Then it is the command that commits the same words, with the type left open.
+    pub(crate) fn without_type(text: &str) -> Option<String> {
+        if is_generated(text) || Self::parse(text).is_ok() {
+            return None;
+        }
+        let words = Self {
+            kind: "<type>".into(),
+            plain: false,
+            ..Self::plain(text)
+        };
+        let mut flaws = Vec::new();
+        if words.subject.chars().count() > 60 || is_vague(&words.subject) {
+            flaws.push(Flaw {
+                finding: Finding {
+                    level: Level::Block,
+                    text: String::new(),
+                },
+                fix: "--subject \"<what changed>\"".into(),
+            });
+        }
+        Some(words.corrected(&flaws))
+    }
+
     /// The same message with a type that exists. An unknown one is often a scope: `ui: ...`.
     fn with_known_type(&self, config: &Config) -> Option<Self> {
         const NAMES: &[(&str, &str)] = &[
