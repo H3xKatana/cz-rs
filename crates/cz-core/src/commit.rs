@@ -78,25 +78,31 @@ pub fn check(repo: &Repo, config: &Config, git_args: &[String]) -> Result<Vec<Fi
 pub(crate) fn agree(
     repo: &Repo,
     config: &Config,
+    git_args: &[String],
     warnings: &[Finding],
     person: Person,
 ) -> Result<(), Error> {
-    let marked: Vec<_> = warnings.iter().filter(|f| scan::is_marked(f)).collect();
-    if marked.is_empty() || config.rules.approval == Level::Off {
+    if !warnings.iter().any(scan::is_marked) || config.rules.approval == Level::Off {
         return Ok(());
     }
-    let places: Vec<_> = marked.iter().map(|f| f.text.as_str()).collect();
+    let marked = scan::marked(repo, config, git_args)?;
+    let (places, blobs): (Vec<_>, Vec<_>) = marked.clone().into_iter().unzip();
     let text = format!("commit with this accepted: {}", places.join(", "));
-    if approve::agreed(repo, &text)? {
+    if approve::agreed(repo, &text, &blobs)? {
         return Ok(());
     }
-    approve::ask(repo, &text)?;
+    approve::ask_about(repo, &text, &blobs)?;
     if let Some(agrees) = person {
         let mut shown = approve::pending(repo)?;
         shown.retain(|r| r.command == text);
         if !agrees(&text) {
             approve::refuse(repo, &shown)?;
             return Err(Error::Other("not approved, nothing was committed".into()));
+        }
+        if scan::marked(repo, config, git_args)? != marked {
+            approve::refuse(repo, &shown)?;
+            let why = "the files changed while you read, so nothing was committed";
+            return Err(Error::Other(why.into()));
         }
         // Kept for the `pre-commit` hook, which looks for it too.
         return approve::grant(repo, &shown);
@@ -180,7 +186,7 @@ pub fn commit(
         },
         e => e,
     })?;
-    agree(repo, config, &found, person)?;
+    agree(repo, config, &git_args, &found, person)?;
     warnings.extend(found);
     let amend = git_args.iter().any(|a| a == "--amend");
     repo.commit(&message.render(), &git_args)?;

@@ -1,6 +1,7 @@
 //! Secret scanning, with the built binary. Requirements are in `docs/specs/SPEC-leaks.md`.
 mod common;
 
+use cz_core::commit;
 use std::{
     fs,
     path::Path,
@@ -227,6 +228,93 @@ fn l5_only_a_person_accepts_a_marked_line() {
     r.approve("y");
     assert!(r.git(&plain).status.success());
     assert!(r.passes(&["scan"]).contains("accepted in the line: a.py:1"));
+}
+
+/// Another value than `marked`, in the same place and of the same kind.
+fn swapped() -> String {
+    marked().replace(BODY, &BODY.chars().rev().collect::<String>())
+}
+
+#[cfg(unix)]
+#[test]
+fn l5_a_yes_is_for_the_value_that_was_there() {
+    let r = Repo::new();
+    r.passes(&["setup", "--agent", "claude"]);
+    r.add("a.py", "k = 1\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qnm", "chore: hooks"]);
+    r.add("a.py", &marked());
+    r.fails(&FIX, 5, "cz-rs approve");
+    r.approve("y");
+    r.add("a.py", &swapped());
+    let plain = ["commit", "-qm", "fix: correct the parser"];
+    let o = r.git(&plain);
+    assert!(err(&o).contains("cz-rs approve"), "{}", err(&o));
+    r.fails(&FIX, 5, "cz-rs approve");
+    r.approve("y");
+    r.passes(&FIX);
+
+    // The same for a file that `-a` takes from the working tree. The hook sees it staged.
+    let all = [&FIX[..], &["-a"]].concat();
+    r.write("a.py", &marked());
+    r.fails(&all, 5, "cz-rs approve");
+    r.approve("y");
+    r.write("a.py", &swapped().replace("k =", "key ="));
+    let shown = r.fails(&all, 5, "cz-rs approve");
+    assert!(!shown.contains(BODY), "{shown}");
+    r.approve("y");
+    r.passes(&all);
+}
+
+#[cfg(unix)]
+#[test]
+fn l5_a_yes_is_for_the_ignore_file_that_was_there() {
+    for config in ["", "[scan]\ngitleaks = true\n"] {
+        let r = Repo::new();
+        r.user_config(config);
+        r.fake_gitleaks("echo '[]'");
+        r.add(".gitleaksignore", "a:github-pat:1\n");
+        r.fails(&FIX, 5, "cz-rs approve");
+        r.approve("y");
+        r.add(".gitleaksignore", "b:github-pat:1\n");
+        r.fails(&FIX, 5, "cz-rs approve");
+        r.approve("y");
+        r.passes(&FIX);
+    }
+}
+
+#[test]
+fn l5_nothing_changes_while_the_person_reads() {
+    let r = Repo::new();
+    r.add("a.py", &marked());
+    let repo = cz_core::Repo::at(r.0.path());
+    let config = cz_core::config::from_layers(&[]).unwrap();
+    let message = commit::read(&repo, &config, "fix: correct the parser").unwrap();
+    let answer = |swaps: bool| {
+        let agrees = |_: &str| {
+            if swaps {
+                r.add("a.py", &swapped());
+            }
+            true
+        };
+        commit::commit(&repo, &config, &message, Vec::new(), Some(&agrees))
+    };
+    let why = answer(true)
+        .err()
+        .expect("the file has changed")
+        .to_string();
+    assert!(why.contains("changed while"), "{why}");
+    assert!(answer(false).is_ok());
+}
+
+#[test]
+fn l5_many_warnings_do_not_hide_a_mark() {
+    let r = Repo::new();
+    for n in 0..25 {
+        r.add(&format!("a{n}"), "mail jane@acme.io\n");
+    }
+    r.add("b.py", &marked());
+    r.fails(&FIX, 5, "cz-rs approve");
 }
 
 #[test]

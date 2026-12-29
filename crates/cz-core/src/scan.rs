@@ -138,12 +138,35 @@ const LOG: [&str; 13] = [
 /// Whether the finding is about something that only a person may accept: a mark in the line, or
 /// a change to what gitleaks accepts.
 pub fn is_marked(finding: &Finding) -> bool {
-    finding.text.ends_with(MARKED) || finding.text.ends_with(CHANGED)
+    needs_person(&finding.text)
+}
+
+fn needs_person(text: &str) -> bool {
+    text.ends_with(MARKED) || text.ends_with(CHANGED)
 }
 
 /// Scans what `git commit` with these options adds: the index, or with `--all` or paths what
 /// is in the working tree.
 pub fn changes(repo: &Repo, config: &Config, git_args: &[String]) -> Result<Vec<Finding>, String> {
+    let next = "take the secret out of the file. If it is not one, end its line with `cz:allow`, which a person has to approve";
+    Ok(added(repo, config, git_args)?.done_with(next))
+}
+
+/// The findings of `changes` that only a person may accept, each with the git blob it is in. The
+/// blob changes with the value and does not show it.
+pub(crate) fn marked(
+    repo: &Repo,
+    config: &Config,
+    git_args: &[String],
+) -> Result<BTreeMap<String, String>, String> {
+    Ok(added(repo, config, git_args)?.marked)
+}
+
+fn added<'a>(
+    repo: &'a Repo,
+    config: &'a Config,
+    git_args: &[String],
+) -> Result<Report<'a>, String> {
     let split = git_args.iter().position(|a| a == "--");
     let (options, after) = git_args.split_at(split.unwrap_or(git_args.len()));
     let mut only: Vec<&str> = after.iter().skip(1).map(String::as_str).collect();
@@ -203,6 +226,13 @@ pub fn changes(repo: &Repo, config: &Config, git_args: &[String]) -> Result<Vec<
     };
     for name in gitleaks::FILES {
         if paths.contains(&name) || edited.ends_with(name) {
+            // What git commits, or the file on disk when gitleaks reads it. A deleted one has none.
+            let staged = format!(":{name}");
+            let blob = match all || config.scan.gitleaks {
+                true => Repo::at(repo.root()?).output(&["hash-object", "--", name]),
+                false => repo.output(&["rev-parse", &staged]),
+            };
+            report.blob = blob.unwrap_or_default();
             report.insert(name.into(), Level::Warn, CHANGED.into());
         }
     }
@@ -215,7 +245,7 @@ pub fn changes(repo: &Repo, config: &Config, git_args: &[String]) -> Result<Vec<
             "--no-ext-diff",
             "--no-textconv",
         ][..],
-        &["-U0", "--no-prefix", "--no-relative"],
+        &["-U0", "--no-prefix", "--no-relative", "--full-index"],
         &["--diff-filter=ACMRT"],
         &against,
     ];
@@ -225,8 +255,7 @@ pub fn changes(repo: &Repo, config: &Config, git_args: &[String]) -> Result<Vec<
     if all {
         report.run_gitleaks(&["git", "--pre-commit"])?;
     }
-    let next = "take the secret out of the file. If it is not one, end its line with `cz:allow`, which a person has to approve";
-    Ok(report.done_with(next))
+    Ok(report)
 }
 
 /// Scans text that is about to be published. `place` names it in the findings.
@@ -311,6 +340,10 @@ struct Report<'a> {
     gitleaks: Option<Gitleaks>,
     /// Whether the lines are new, so that a mark in them is too.
     marks_count: bool,
+    /// The new content of the file that `lines` is in, as git names it.
+    blob: String,
+    /// The findings that need a person, each with its blob.
+    marked: BTreeMap<String, String>,
     notes: Vec<String>,
 }
 
@@ -330,6 +363,8 @@ impl<'a> Report<'a> {
             unpushed: None,
             gitleaks: None,
             marks_count: false,
+            blob: String::new(),
+            marked: BTreeMap::new(),
             notes: Vec::new(),
         }
     }
@@ -416,13 +451,21 @@ impl<'a> Report<'a> {
         if level == Level::Off {
             return;
         }
-        // Counted per level, so that many warnings cannot push out what blocks.
+        let text = format!("{place}: {what}");
+        let marked = needs_person(&text);
+        if marked {
+            self.marked.insert(text.clone(), self.blob.clone());
+        }
+        // Counted per level, so that many warnings cannot push out what blocks. What a person has
+        // to see is never left out.
         let same = self.found.values().filter(|f| f.level == level).count();
-        if same == MAX_FINDINGS && !self.found.contains_key(&(place.clone(), what.clone())) {
+        if !marked
+            && same >= MAX_FINDINGS
+            && !self.found.contains_key(&(place.clone(), what.clone()))
+        {
             self.more[usize::from(level != Level::Block)] += 1;
             return;
         }
-        let text = format!("{place}: {what}");
         self.found.insert((place, what), Finding { level, text });
     }
 
@@ -503,6 +546,10 @@ impl<'a> Report<'a> {
                     number += 1;
                     added -= 1;
                 }
+            } else if let Some((_, new)) =
+                line.strip_prefix("index ").and_then(|i| i.split_once(".."))
+            {
+                self.blob = new.split(' ').next().unwrap_or(new).into();
             } else if let Some(name) = line.strip_prefix("+++ ") {
                 let name = name.trim_end_matches('\t');
                 path = name.trim_matches('"').into();

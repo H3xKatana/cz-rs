@@ -15,7 +15,7 @@ Test names in `crates/cz-rs/tests/leaks.rs` and in `crates/cz-core/src/scan` sta
 - **L2** A finding in a commit says whether a remote already has it. One line at the end says that the key must be replaced at its provider. A blocked commit says what to do too.
 - **L3** Tokens of known providers are found by prefix, allowed characters and length. Values without a format are found by the name beside them, and only when they look random. Neither the text nor `--json` holds the value or a hash of it.
 - **L4** A long line is read to its end, in parts, so memory does not grow with it.
-- **L5** `cz:allow` or `gitleaks:allow` in a line accepts it only after a person agreed to that commit. The finding stays visible as a warning, in `cz-rs scan` and in what `cz-rs approve` shows.
+- **L5** `cz:allow` or `gitleaks:allow` in a line accepts it only after a person agreed to that commit. The yes is for the content of the file at that moment: after any change to the file, a person is asked again. The finding stays visible as a warning, in `cz-rs scan` and in what `cz-rs approve` shows.
 - **L6** The config accepts findings by path, by word, by kind, and by place in one commit (`commit:path:line`). A committed `cz.toml` counts, an edit does not.
 - **L7** `[scan.tokens]` adds formats by prefix. A repo can add to the user's own and cannot remove them.
 - **L8** A repo that used gitleaks keeps its decisions: marks, `.gitleaksignore`, and the parts of `.gitleaks.toml` that can be applied exactly. The rest is named in one line. Changing these files needs a person.
@@ -64,4 +64,3 @@ The files of Kubernetes take 6 s. The history of Redis (12,605 commits) takes 6.
 - Binary files, and files that `.gitattributes` marks as binary or `-diff`, are not read in commits.
 - What a merge commit changes by itself is not shown by `git log -p`, so a scan of past commits does not see it. The commit hook does.
 - Encoded and compressed secrets are not found.
-- The approval of a mark names the file, the line and the kind. It does not notice another value put in the same place before the commit.

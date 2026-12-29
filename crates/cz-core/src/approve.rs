@@ -21,6 +21,9 @@ pub struct Request {
     /// The folder the agent is in, relative to the root: `npm publish` depends on it.
     pub dir: String,
     approved_at: Option<u64>,
+    /// The git blobs that the yes is about, when it is about files. Other content needs another.
+    #[serde(default)]
+    blobs: Vec<String>,
     #[serde(default)]
     asked_at: u64,
     /// Set only in the file, where the newest request holds the ones asked before it.
@@ -110,12 +113,18 @@ pub fn pending(repo: &Repo) -> Result<Vec<Request>, Error> {
 /// Records what the agent asked for, so the person can see it. Requests made at the same commit
 /// within ten minutes wait together. An answer closes that set: what is left of it ends here.
 pub fn ask(repo: &Repo, command: &str) -> Result<(), Error> {
+    ask_about(repo, command, &[])
+}
+
+/// `ask`, for the content of these git blobs only.
+pub(crate) fn ask_about(repo: &Repo, command: &str, blobs: &[String]) -> Result<(), Error> {
     let request = Request {
         command: command.into(),
         head: repo.head(),
         branch: branch(repo),
         dir: dir(repo),
         approved_at: None,
+        blobs: blobs.into(),
         asked_at: now(),
         earlier: Vec::new(),
     };
@@ -134,14 +143,15 @@ pub fn ask(repo: &Repo, command: &str) -> Result<(), Error> {
     })
 }
 
-/// Whether a person approved this at the current commit. It is not used up: a commit is checked
+/// Whether a person approved this for these blobs at the current commit. It is not used up: a commit is checked
 /// again by its hook, and the approval ends when `HEAD` moves.
-pub(crate) fn agreed(repo: &Repo, text: &str) -> Result<bool, Error> {
+pub(crate) fn agreed(repo: &Repo, text: &str, blobs: &[String]) -> Result<bool, Error> {
     let (head, branch) = (repo.head(), branch(repo));
     let applies = |request: &Request| {
         let age = request.approved_at.and_then(|t| now().checked_sub(t));
         age.is_some_and(|a| a <= LIFETIME)
             && request.command == text
+            && request.blobs == blobs
             && request.is_here(&head, &branch)
     };
     update(repo, |all| all.iter().any(applies))
