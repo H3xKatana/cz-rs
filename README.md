@@ -1,9 +1,9 @@
-<p align="center">
+<h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
     <img src="assets/logo-light.svg" alt="cz-rs" width="206">
   </picture>
-</p>
+</h1>
 
 `cz-rs` catches messy commits, leaked secrets and unapproved pushes from coding agents and people. It works through git hooks, and through a hook in Claude Code, Codex, opencode and pi.
 
