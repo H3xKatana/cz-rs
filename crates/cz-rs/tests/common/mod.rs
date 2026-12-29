@@ -12,8 +12,19 @@ pub fn answer(
     question: &str,
     key: &str,
 ) -> String {
+    answer_after(command, args, question, key, || ())
+}
+
+/// Like `answer`, and calls `first` between the question and the key.
+pub fn answer_after(
+    command: impl FnOnce(&str, &[&str]) -> Command,
+    args: &[&str],
+    question: &str,
+    key: &str,
+    first: impl Fn(),
+) -> String {
     let line = format!("cz-rs {}", args.join(" "));
-    // `script` differs between BSD and Linux. The BSD form has not been run yet.
+    // `script` differs between BSD and Linux.
     let script = if cfg!(target_os = "macos") {
         [&["-q", "/dev/null", "cz-rs"], args].concat()
     } else {
@@ -46,6 +57,7 @@ pub fn answer(
         shown.extend(&part[..n]);
         if !asked && String::from_utf8_lossy(&shown).contains(question) {
             asked = true;
+            first();
             keys.write_all(format!("{key}\r").as_bytes()).unwrap();
         }
     }

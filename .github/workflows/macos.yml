@@ -25,7 +25,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast
 
   arm:
     if: github.event_name != 'push'
@@ -36,4 +36,4 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast

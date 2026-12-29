@@ -11,6 +11,8 @@ use std::{
 };
 use tempfile::TempDir;
 
+mod common;
+
 /// `gh api <path>` answers from the file with that name, `/` written as `_`. A write is stored as
 /// the server would store it, unless the file `deaf` exists.
 const FAKE: &str = r#"#!/bin/sh
@@ -160,10 +162,8 @@ impl World {
     }
     /// Approves what is waiting, in a real pseudo-terminal, and returns what the person saw.
     fn approve(&self) -> String {
-        let script =
-            "(sleep 0.5; printf 'y\\r'; sleep 0.5) | script -qec 'cz-rs approve' /dev/null";
-        let o = self.command("bash", &["-c", script], "work").output();
-        both(&o.unwrap()).1
+        let command = |program: &str, args: &[&str]| self.command(program, args, "work");
+        common::answer(command, &["approve"], "Allow this once?", "y")
     }
     fn agent(&self, command: &str) -> (String, String) {
         let mut child = self

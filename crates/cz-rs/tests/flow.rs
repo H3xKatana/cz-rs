@@ -7,8 +7,16 @@ use std::{
 };
 use tempfile::TempDir;
 
+mod common;
+
 /// A folder with `origin.git` and one clone, `app`.
 struct World(TempDir);
+
+/// Under the real path, as git prints it. On macOS the temp folder is behind a link.
+fn folder() -> TempDir {
+    let base = std::env::temp_dir().canonicalize().unwrap();
+    TempDir::new_in(base).unwrap()
+}
 
 fn out(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).trim().to_string()
@@ -25,7 +33,7 @@ fn write(path: impl AsRef<Path>, text: &str) {
 impl World {
     /// Without a remote.
     fn local() -> Self {
-        let w = World(TempDir::new().unwrap());
+        let w = World(folder());
         w.run(w.0.path(), "git", &["init", "-q", "-b", "main", "app"]);
         w.git(&["config", "user.name", "T"]);
         w.git(&["config", "user.email", "t@example.com"]);
@@ -739,15 +747,19 @@ fn f12a_a_person_at_the_terminal_is_asked() {
     w.squash("feat/a");
     write(dir.join(".env"), "s3cret");
     // The second file appears while the person reads, so the yes does not cover it.
-    let late = "touch ../app-worktrees/feat-a/.env2; printf 'y\\r'";
-    for (answer, says) in [
-        ("printf 'n\\r'", "not approved, nothing was done"),
-        (late, "cannot restore: .env2. Save"),
-        ("printf 'y\\r'", "removed feat/a"),
+    for (key, late, says) in [
+        ("n", false, "not approved, nothing was done"),
+        ("y", true, "cannot restore: .env2. Save"),
+        ("y", false, "removed feat/a"),
     ] {
-        let finish = "cz-rs finish feat/a --discard-ignored";
-        let script = format!("(sleep 0.4; {answer}; sleep 0.4) | script -qec '{finish}' /dev/null");
-        let shown = out(&w.run(&w.app(), "bash", &["-c", &script]));
+        let command = |program: &str, args: &[&str]| w.command(&w.app(), program, args);
+        let finish = ["finish", "feat/a", "--discard-ignored"];
+        let first = || {
+            if late {
+                write(dir.join(".env2"), "");
+            }
+        };
+        let shown = common::answer_after(command, &finish, "Go ahead?", key, first);
         assert!(shown.contains(".env") && shown.contains(says), "{shown}");
         assert_eq!(dir.exists(), !says.starts_with("removed"), "{shown}");
     }
@@ -843,7 +855,9 @@ fn f10a_finish_all_leaves_a_worktree_that_may_be_in_use() {
     let shown = w.ok(&["finish", "--all", "--dry-run"]);
     let done = w.ok(&["finish", "--all"]);
     let cleaned = w.ok(&["trees", "clean", "--apply", "--idle", "0"]);
-    w.ok(&["finish", "feat/running"]);
+    if cfg!(target_os = "linux") {
+        w.ok(&["finish", "feat/running"]); // Elsewhere the process is not seen, and it is gone.
+    }
     process.kill().unwrap();
     process.wait().unwrap();
     for text in [&shown, &done] {
@@ -886,7 +900,7 @@ fn f15_undo_a_commit_keeps_its_changes_staged() {
 
 #[test]
 fn f15_undo_the_first_commit_and_an_amend() {
-    let w = World(TempDir::new().unwrap());
+    let w = World(folder());
     w.run(w.0.path(), "git", &["init", "-q", "-b", "main", "app"]);
     w.git(&["config", "user.name", "T"]);
     w.git(&["config", "user.email", "t@example.com"]);
@@ -1082,9 +1096,8 @@ fn f18_a_project_can_block_or_ignore_names() {
 impl World {
     /// Answers `cz-rs approve` in a real pseudo-terminal.
     fn approve(&self, dir: &Path) -> String {
-        let script =
-            "(sleep 0.4; printf 'y\\r'; sleep 0.4) | script -qec 'cz-rs approve' /dev/null";
-        let shown = out(&self.run(dir, "bash", &["-c", script]));
+        let command = |program: &str, args: &[&str]| self.command(dir, program, args);
+        let shown = common::answer(command, &["approve"], "Allow this once?", "y");
         assert!(shown.contains("ok approved"), "{shown}");
         shown
     }
@@ -2073,7 +2086,7 @@ fn f13a_a_killed_finish_can_be_undone() {
     // Kills `cz-rs` once the second branch is gone.
     let kill = "#!/bin/sh\n[ \"$1\" = prepared ] || [ \"$1\" = committed ] || exit 0\n\
         case \"$(cat)\" in *refs/heads/feat/b*) ;; *) exit 0 ;; esac\n\
-        [ \"$1\" = committed ] && kill -9 \"$(cut -d' ' -f4 /proc/$PPID/stat)\"\nexit 0\n";
+        [ \"$1\" = committed ] && kill -9 $(ps -o ppid= -p $PPID || cut -d' ' -f4 /proc/$PPID/stat)\nexit 0\n";
     let hook = w.app().join(".git/hooks/reference-transaction");
     w.hook(hook.clone(), kill);
     let o = w.cz(&["finish", "feat/a", "feat/b"]);
