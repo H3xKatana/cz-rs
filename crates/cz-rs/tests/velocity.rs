@@ -532,7 +532,7 @@ fn v9_every_refusal_names_a_command_that_works() {
         }
         let next = remedy(&reason).unwrap_or_else(|| panic!("no command in: {reason}"));
         println!("{next}");
-        // A person runs the first two. The third needs a merged branch.
+        // A person runs the first two. The third needs a merged branch, see below.
         if ["cz-rs approve", "cz-rs pause", "cz-rs finish feat/x"].contains(&next.as_str()) {
             continue;
         }
@@ -540,6 +540,38 @@ fn v9_every_refusal_names_a_command_that_works() {
         let out = w.sh(&next);
         let done = matches!(out.status.code(), Some(0 | 5));
         assert!(done, "{reason}\n{next}\n{}", text(&out));
+    }
+}
+
+#[test]
+fn v9_the_command_named_for_a_worktree_or_a_branch_works() {
+    for line in [
+        "git worktree remove --force ../second",
+        "git branch -D feat/y",
+    ] {
+        let w = World::new();
+        let made = w.sh(
+            "git worktree add -q -b feat/y ../second main && cd ../second \
+             && echo a > a.txt && git add a.txt && git commit -qm 'feat: add a letter' \
+             && git push -q origin HEAD:main HEAD:feat/y",
+        );
+        assert!(made.status.success(), "{}", text(&made));
+        let Guard::Deny(reason) = w.guard(line) else {
+            panic!("{line} went through");
+        };
+        let next = remedy(&reason).unwrap().replace("feat/x", "feat/y");
+        assert_eq!(next, "cz-rs finish feat/y");
+        assert!(matches!(w.guard(&next), Guard::Silent));
+        // Ignored files of the user are why a plain removal is refused.
+        w.sh("echo .env >> .git/info/exclude && echo KEY=1 > ../second/.env");
+        let kept = w.sh(&next);
+        assert!(!kept.status.success(), "{}", text(&kept));
+        assert!(w.at("second/.env").exists() && text(&kept).contains(".env"));
+        w.sh("rm ../second/.env");
+        let done = w.sh(&next);
+        assert!(done.status.success(), "{}", text(&done));
+        let gone = w.sh("git rev-parse --verify --quiet feat/y");
+        assert!(!gone.status.success() && !w.at("second").exists());
     }
 }
 
