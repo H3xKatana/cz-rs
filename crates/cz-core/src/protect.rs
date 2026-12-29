@@ -3,7 +3,8 @@
 
 use crate::{
     approve::{self, Person},
-    commit, config, guard,
+    commit, config,
+    guard::Push,
     host::{self, count, line, Host, Place, Protection, RuleSet},
     owners::{self, matches, some, Owners},
     Config, Error, Finding, Level, Repo,
@@ -373,18 +374,27 @@ pub fn pre_push(
 }
 
 /// The same check for a command an agent is about to run, from what is known without the network.
+/// The folders of `pushes` are seen from `base`, and `config` is that of the repo `known`.
 /// `Err` refuses it. `Ok` may hold a text for the person who is asked about the push.
 pub(crate) fn agent_push(
-    repo: &Repo,
+    base: &Repo,
+    known: &Repo,
     config: &Config,
-    command: &str,
+    pushes: &[Push],
 ) -> Result<Option<String>, String> {
-    if !is_on(config) {
-        return Ok(None);
-    }
     let mut warning = None;
-    for push in guard::pushes(command) {
-        let repo = Repo::at(repo.dir().join(push.dir));
+    for push in pushes {
+        let Some(repo) = base.enter(&push.dir) else {
+            continue;
+        };
+        let other = match repo.dir() == known.dir() {
+            true => None,
+            false => Some(config::load(&repo)?),
+        };
+        let config = other.as_ref().unwrap_or(config);
+        if !is_on(config) {
+            continue;
+        }
         // What cannot be read here is left to the git hook.
         let Some((remote, updates)) = targets(&repo, &push.args) else {
             continue;

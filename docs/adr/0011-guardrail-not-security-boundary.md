@@ -21,7 +21,7 @@ The guard stops common mistakes, and says so in public. It does not try to stop 
 - Documentation must not call this a security tool.
 - A bypass that an honest agent can hit by accident is a bug. A bypass that needs intent is a known limit.
 - Git hooks give a second check for commits, but `git commit --no-verify` skips them outside the guard.
-- Some destructive commands pass today, for example `git checkout -- .`, `git branch -D` and `git stash drop`.
+- Some destructive commands pass today, for example `git checkout -- .` and `git restore .`. (Corrected on 2026-12-29: `git branch -D` and `git stash drop` are refused now.)
 
 ## Sources
 

@@ -167,6 +167,8 @@ Shows what an agent asked to do and asks for a yes or no. It needs a terminal, a
 
 It shows the exact command, the branch, up to 21 commits that no remote has, and what the scanner finds in them.
 
+A request is kept in the repo that the command enters. After `cd ../api && git push`, run `cz-rs -C ../api approve`. The agent is told the exact line.
+
 Requests that an agent makes at the same commit within ten minutes wait together, at most five. One answer covers all of them, each for one use. A new wording of a request with the same first line takes the place of the old one. After your answer, the next request starts a new set, and what was not used ends.
 
 | Situation | Result |

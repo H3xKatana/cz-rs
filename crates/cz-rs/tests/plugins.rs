@@ -483,6 +483,22 @@ fn repos_that_never_chose_cz_rs_keep_their_commit_format() {
         decision == "deny" && reason.contains("subagent"),
         "{reason}"
     );
+    // Also when the agent starts in another folder, with or without a repo of its own.
+    let ruled = Machine::new();
+    fs::write(ruled.repo.join("cz.toml"), "").unwrap();
+    let outside = m.repo.parent().unwrap();
+    for start in [outside, &ruled.repo] {
+        for command in [
+            format!("cd {} && git commit -m x", m.repo.display()),
+            format!("git -C {} commit -m x", m.repo.display()),
+        ] {
+            let event = json!({"cwd": start, "cz_dialog": true});
+            let (decision, reason) = m.hook(&["agent-hook"], &command, event);
+            assert_eq!(decision, "", "{command}: {reason}");
+        }
+        let back = format!("cd {} && git commit -m x", ruled.repo.display());
+        assert_eq!(m.ask(&back).0, "deny");
+    }
     // Any one sign that the repo uses cz-rs brings the message rules back.
     for file in ["cz.toml", ".codex/hooks.json"] {
         let path = m.in_repo(file, "# cz-rs agent-hook\n");

@@ -685,6 +685,11 @@ fn r6_agent_hook_stays_small_on_long_commands() {
         "cd a && git commit -m 'fix: a b' && ",
         "git commit -m \"$(cat <<A\n",
         "git add a; git commit -C ",
+        "cd a; git push; ",
+        "(cd a; git push); ",
+        "(cd a && ",
+        "git push \"$(cd a; ls)\"; ",
+        "git -C a push; git -C b push; ",
     ] {
         let command = part.repeat(5_000);
         let input = serde_json::json!({ "tool_input": { "command": command } }).to_string();

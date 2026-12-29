@@ -1,7 +1,11 @@
 //! Decides whether a shell command an agent is about to run may touch git directly.
 //! This is a guardrail: a script or alias can still call git, which the commit-msg hook covers.
 
-use std::{iter::Peekable, str::Chars};
+use std::{
+    iter::Peekable,
+    path::{Path, PathBuf},
+    str::Chars,
+};
 
 pub(crate) const RECIPE: &str =
     "cz-rs commit --type <type> [--scope <scope>] --subject \"<what changed>\" [--body \"<why>\"]";
@@ -78,50 +82,10 @@ pub(crate) fn stops(command: &str) -> Option<Stop> {
 
 /// A `git push` in a command line.
 pub(crate) struct Push {
-    /// Folder from `-C`, or empty.
-    pub dir: String,
+    /// The folder it runs in, seen from where the command line starts.
+    pub dir: PathBuf,
     /// Everything after `push`.
     pub args: Vec<String>,
-}
-
-/// The pushes in a command line. None when an earlier step may change the folder or the branch:
-/// what they push is only known when git runs the hook.
-pub(crate) fn pushes(command: &str) -> Vec<Push> {
-    let mut parser = Parser {
-        chars: command.chars().peekable(),
-        done: Vec::new(),
-        depth: 0,
-        quoted: 0,
-    };
-    let _ = parser.list(None);
-    let mut found = Vec::new();
-    for words in parser.done.iter().filter_map(|c| unwrap(&c.words)) {
-        match program(&words[0]) {
-            "cd" | "pushd" | "popd" => return Vec::new(),
-            "git" | "cz" | "cz-rs" => {}
-            _ => continue,
-        }
-        let mut dir = Vec::new();
-        let mut rest = words[1..].iter();
-        let sub = loop {
-            match rest.next().map(String::as_str) {
-                Some("-C") => dir.extend(rest.next().cloned()),
-                Some("-c") => drop(rest.next()),
-                Some("--git-dir" | "--work-tree" | "--namespace") => return Vec::new(),
-                Some(a) if a.starts_with('-') => {}
-                other => break other,
-            }
-        };
-        match sub {
-            Some("switch" | "checkout" | "branch" | "rebase" | "merge") => return Vec::new(),
-            Some("push") => found.push(Push {
-                dir: dir.join("/"),
-                args: rest.cloned().collect(),
-            }),
-            _ => {}
-        }
-    }
-    found
 }
 
 impl Stop {
@@ -181,12 +145,7 @@ fn join(mut found: Vec<Stop>) -> Option<Stop> {
 }
 
 fn inspect_at(command: &str, depth: usize) -> Option<Stop> {
-    let mut parser = Parser {
-        chars: command.chars().peekable(),
-        done: Vec::new(),
-        depth,
-        quoted: 0,
-    };
+    let mut parser = Parser::new(command, depth);
     let readable = depth < MAX_DEPTH && parser.list(None).is_some();
     if !readable {
         return Some("This command is nested too deeply to check. Split it up.".into());
@@ -220,9 +179,12 @@ pub(crate) const THROUGH_US: &str = "Commit through cz-rs. Run: ";
 pub(crate) struct Plan {
     /// The message of each plain `git commit`, or `None` where the text does not hold it.
     pub messages: Vec<Option<String>>,
-    /// Folders the commit may run in, after the starting one and relative to the one before.
-    /// `None` when the text does not say.
-    pub moves: Option<Vec<String>>,
+    /// The folders its guarded steps run in, seen from where it starts. `None` when the text does
+    /// not say.
+    pub places: Option<Vec<PathBuf>>,
+    /// Empty when an earlier step may change the branch or the folder: what they push is only
+    /// known when git runs the hook.
+    pub pushes: Vec<Push>,
     /// Whether an edited `cz.toml` that is not staged yet can end up in the commit.
     pub takes_rules: bool,
     chained: bool,
@@ -233,23 +195,35 @@ impl Plan {
         let start = if self.chained { NOTHING_RAN } else { "" };
         format!("{start}{reason}")
     }
+
+    /// Notes where a guarded step runs.
+    fn visit(&mut self, place: Option<PathBuf>) {
+        self.places = match (self.places.take(), place) {
+            (Some(all), Some(place)) if all.contains(&place) => Some(all),
+            (Some(mut all), Some(place)) if all.len() < MAX_PLACES => {
+                all.push(place);
+                Some(all)
+            }
+            _ => None,
+        };
+    }
 }
 
-/// Reads a command line that `stops` found a commit in. When in doubt it says `None` or true.
+/// Reads a command line that `stops` found something in. When in doubt it says `None` or true.
 pub(crate) fn plan(command: &str) -> Plan {
-    let mut parser = Parser {
-        chars: command.chars().peekable(),
-        done: Vec::new(),
-        depth: 0,
-        quoted: 0,
-    };
+    let mut parser = Parser::new(command, 0);
     let _ = parser.list(None);
     let mut plan = Plan {
         messages: Vec::new(),
-        moves: Some(Vec::new()),
+        places: Some(Vec::new()),
+        pushes: Vec::new(),
         takes_rules: false,
         chained: is_chain(&parser.done),
     };
+    // Where each shell is after its last `cd`. `None` once that is unclear.
+    let mut dirs: Vec<Option<Option<PathBuf>>> = vec![None; parser.outer.len()];
+    dirs[0] = Some(Some(PathBuf::new()));
+    let mut pushes_known = true;
     let mut before: Option<&Simple> = None;
     for command in &parser.done {
         let piped = before.replace(command).filter(|c| c.piped);
@@ -258,18 +232,59 @@ pub(crate) fn plan(command: &str) -> Plan {
         };
         let args = &words[1..];
         let name = program(&words[0]);
+        let mut shell = command.shell;
+        while dirs[shell].is_none() {
+            shell = parser.outer[shell];
+        }
+        let dir = dirs[shell].clone().flatten();
+        let given = piped.and_then(|c| c.heredoc.as_deref());
+        if inspect_one(command, given, 0).is_some() {
+            let wrappers = &command.words[..command.words.len() - words.len()];
+            let elsewhere =
+                |w: &String| w.starts_with("GIT_DIR=") || w.starts_with("GIT_WORK_TREE=");
+            let place = match name {
+                _ if wrappers.iter().any(elsewhere) => None,
+                "git" | "cz" | "cz-rs" => {
+                    let to = Git::read(args, name != "git").and_then(|git| git.dir);
+                    dir.as_ref().zip(to).map(|(dir, to)| enter(dir, &to))
+                }
+                // A command line of its own, which may move.
+                "eval" | "bash" | "sh" | "zsh" | "dash" | "ksh" => {
+                    let text = command.heredoc.as_deref().or(given).unwrap_or_default();
+                    let mut texts = args.iter().map(String::as_str).chain([text]);
+                    let moves = texts.any(|t| t.contains("cd ") || t.contains("-C "));
+                    dir.clone().filter(|_| !moves)
+                }
+                _ => dir.clone(),
+            };
+            plan.visit(place);
+        }
         match name {
-            "cd" => match args {
-                [to] if is_plain_path(to) => plan.moves.iter_mut().for_each(|m| m.push(to.clone())),
-                _ => plan.moves = None,
-            },
-            "pushd" | "popd" => plan.moves = None,
+            "cd" => {
+                let to = match (&dir, args) {
+                    (Some(dir), [to]) if is_place(to) => Some(enter(dir, Path::new(to))),
+                    _ => None,
+                };
+                dirs[command.shell] = Some(to.filter(|to| to.as_os_str().len() < MAX_PATH));
+            }
+            "pushd" | "popd" => dirs[command.shell] = Some(None),
             "eval" | "bash" | "sh" | "zsh" | "dash" | "ksh" | "find" => plan.takes_rules = true,
             "git" | "cz" | "cz-rs" => {
                 let ours = name != "git";
                 let Some(git) = Git::read(args, ours) else {
                     continue;
                 };
+                match git.sub {
+                    "switch" | "checkout" | "branch" | "rebase" | "merge" => pushes_known = false,
+                    "push" => match (&dir, &git.dir) {
+                        (Some(dir), Some(to)) => plan.pushes.push(Push {
+                            dir: enter(dir, to),
+                            args: git.given.to_vec(),
+                        }),
+                        _ => pushes_known = false,
+                    },
+                    _ => {}
+                }
                 match git.sub {
                     "commit" => {}
                     "status" | "diff" | "log" | "show" | "push" | "fetch" | "branch"
@@ -307,20 +322,33 @@ pub(crate) fn plan(command: &str) -> Plan {
                 let heredoc = heredoc.or(piped.and_then(|c| c.heredoc.as_deref()));
                 let text = given.message(heredoc).filter(|_| direct);
                 plan.messages.push(text);
-                for dir in args[..args.len() - git.given.len()].chunks(2) {
-                    match dir {
-                        [_, to] if is_plain_path(to) => {
-                            plan.moves.iter_mut().for_each(|m| m.push(to.clone()));
-                        }
-                        [_] => {}
-                        _ => plan.moves = None,
-                    }
-                }
             }
             _ => {}
         }
     }
+    if !pushes_known {
+        plan.pushes.clear();
+    }
     plan
+}
+
+/// Longer paths come from repeated input, not from people.
+const MAX_PATH: usize = 1000;
+/// Checking a folder costs a few git processes.
+const MAX_PLACES: usize = 4;
+
+/// A folder that the shell does not compute.
+fn is_place(path: &str) -> bool {
+    path == "~" || is_plain_path(path.strip_prefix("~/").unwrap_or(path))
+}
+
+fn enter(dir: &Path, to: &Path) -> PathBuf {
+    match to.starts_with("~") {
+        true => to.into(),
+        // Joining nothing would add a slash.
+        false if to.as_os_str().is_empty() => dir.into(),
+        false => dir.join(to),
+    }
 }
 
 /// Words before a program that change nothing about how it runs.
@@ -451,7 +479,8 @@ impl CommitArgs {
         };
         let text = text.trim();
         // A variable: its value is not in the command.
-        (!text.is_empty() && !text.starts_with('$')).then(|| text.into())
+        let known = !text.starts_with('$') && !text.contains("$()");
+        (!text.is_empty() && known).then(|| text.into())
     }
 }
 
@@ -462,12 +491,15 @@ struct Git<'a> {
     given: &'a [String],
     /// No global option but `-C`.
     only_dir: bool,
+    /// Where `-C` leads. `None` when that is unclear.
+    dir: Option<PathBuf>,
 }
 
 impl<'a> Git<'a> {
     fn read(args: &'a [String], ours: bool) -> Option<Self> {
         let mut i = 0;
         let mut only_dir = true;
+        let mut dir = Some(PathBuf::new());
         while let Some(arg) = args.get(i).filter(|a| a.starts_with('-')) {
             if ours && only_dir && is_commit_option(arg) {
                 let (sub, given) = ("commit", &args[i..]);
@@ -475,10 +507,18 @@ impl<'a> Git<'a> {
                     sub,
                     given,
                     only_dir,
+                    dir,
                 });
             }
             let valued = ["-C", "-c", "--git-dir", "--work-tree", "--namespace"];
             only_dir &= arg == "-C";
+            if arg == "-C" {
+                let to = args.get(i + 1).filter(|to| is_place(to));
+                dir = dir.zip(to).map(|(dir, to)| enter(&dir, Path::new(to)));
+                dir = dir.filter(|dir| dir.as_os_str().len() < MAX_PATH);
+            } else if arg.starts_with("--git-dir") || arg.starts_with("--work-tree") {
+                dir = None;
+            }
             i += if valued.contains(&arg.as_str()) { 2 } else { 1 };
         }
         let sub = args.get(i)?;
@@ -487,6 +527,7 @@ impl<'a> Git<'a> {
             sub,
             given,
             only_dir,
+            dir,
         })
     }
 }
@@ -498,6 +539,8 @@ struct Simple {
     top: bool,
     /// The next command reads what this one prints.
     piped: bool,
+    /// The shell it runs in: `(...)` and `$(...)` start one, and a `cd` ends with it.
+    shell: usize,
 }
 
 /// Finds the simple commands in shell text. It understands quoting, substitution, comments,
@@ -507,18 +550,34 @@ struct Parser<'a> {
     done: Vec<Simple>,
     depth: usize,
     quoted: usize,
+    shell: usize,
+    /// For each shell, the one that started it.
+    outer: Vec<usize>,
 }
 
 /// A heredoc's end marker, and the index of the command it feeds once that is known.
 type Heredoc = (String, Option<usize>);
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
+    fn new(text: &'a str, depth: usize) -> Self {
+        Self {
+            chars: text.chars().peekable(),
+            done: Vec::new(),
+            depth,
+            quoted: 0,
+            shell: 0,
+            outer: Vec::new(),
+        }
+    }
+
     /// Reads commands up to `end`. Returns `None` when nesting is too deep.
     fn list(&mut self, end: Option<char>) -> Option<()> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return None;
         }
+        let outer = std::mem::replace(&mut self.shell, self.outer.len());
+        self.outer.push(outer);
         let mut words = Vec::new();
         let mut word: Option<String> = None;
         let mut heredocs: Vec<Heredoc> = Vec::new();
@@ -602,6 +661,7 @@ impl Parser<'_> {
         }
         words.extend(word);
         self.finish(&mut words, &mut heredocs);
+        self.shell = outer;
         self.depth -= 1;
         Some(())
     }
@@ -620,6 +680,7 @@ impl Parser<'_> {
             heredoc: None,
             top: self.quoted == 0,
             piped: false,
+            shell: self.shell,
         });
     }
 
@@ -636,6 +697,7 @@ impl Parser<'_> {
                 '$' if self.chars.peek() == Some(&'(') => {
                     let from = self.done.len();
                     self.substitution()?;
+                    let known = word.len();
                     // `"$(cat <<EOF ...)"` is how agents write a text of several lines.
                     if let Some(
                         [Simple {
@@ -649,8 +711,14 @@ impl Parser<'_> {
                             word.push_str(text.trim_end_matches('\n'));
                         }
                     }
+                    if word.len() == known {
+                        word.push_str("$()");
+                    }
                 }
-                '`' => self.nested('`')?,
+                '`' => {
+                    word.push_str("$()");
+                    self.nested('`')?;
+                }
                 c => word.push(c),
             }
         }
@@ -1086,6 +1154,7 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
         sub,
         given,
         only_dir,
+        ..
     } = Git::read(args, ours)?;
     let rest = given;
     // With other global options, `cz` hands the whole command to git.
@@ -1800,16 +1869,51 @@ mod tests {
     }
 
     #[test]
+    fn follows_the_folder_a_step_runs_in() {
+        for (command, places) in [
+            ("git push", &[""][..]),
+            ("cd a && git push", &["a"]),
+            ("cd a && cd b && make && git push", &["a/b"]),
+            ("cd /x && cd ~/y && git push", &["~/y"]),
+            ("git -C a -C b push", &["a/b"]),
+            ("cd a && cz-rs -C ../c commit -m x", &["a/../c"]),
+            ("(cd a && make) && git push", &[""]),
+            ("(cd a && git push); (cd b; npm publish)", &["a", "b"]),
+            ("echo $(cd a && ls) && git push", &[""]),
+            ("cd a && (git push)", &["a"]),
+            ("cd a && bash -c 'git push'", &["a"]),
+            ("git push && cd a", &[""]),
+        ] {
+            let places: Vec<_> = places.iter().map(PathBuf::from).collect();
+            assert_eq!(plan(command).places, Some(places), "{command}");
+        }
+        for command in [
+            "cd $X && git push",
+            "cd \"$(git rev-parse --show-toplevel)/a\" && git push",
+            "cd - && git push",
+            "cd && git push",
+            "pushd a && git push",
+            "git -C \"$X\" push",
+            "git --git-dir x push",
+            "GIT_DIR=x git push",
+            "bash -c 'cd a && git push'",
+        ] {
+            assert_eq!(plan(command).places, None, "{command}");
+        }
+    }
+
+    #[test]
     fn l4_finds_the_pushes_it_can_place() {
         let found = |c: &str| -> Vec<String> {
-            let all = pushes(c).into_iter();
-            all.map(|p| format!("{}|{}", p.dir, p.args.join(" ")))
+            let all = plan(c).pushes.into_iter();
+            all.map(|p| format!("{}|{}", p.dir.display(), p.args.join(" ")))
                 .collect()
         };
         assert_eq!(found("git push origin main"), ["|origin main"]);
         assert_eq!(found("git add a && timeout 5 cz -C sub push"), ["sub|"]);
+        assert_eq!(found("cd x && git push origin main"), ["x|origin main"]);
         for c in [
-            "cd x && git push origin main",
+            "cd $X && git push origin main",
             "git switch -c x && git push",
             "git --git-dir x push",
             "git -C",

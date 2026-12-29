@@ -771,3 +771,81 @@ fn a_person_can_pause_the_guard_and_an_agent_cannot() {
         assert_eq!(r.decide("git push --force", claude()).0, "deny");
     }
 }
+
+// Commands that enter another repo
+
+/// Ways to run a command of cz-rs or git in that folder.
+fn entering(dir: &Path, program: &str, rest: &str) -> [String; 3] {
+    let dir = dir.display();
+    [
+        format!("cd {dir} && {program} {rest}"),
+        format!("{program} -C {dir} {rest}"),
+        format!("(cd {dir}; true && {program} {rest})"),
+    ]
+}
+
+#[test]
+fn a_command_is_judged_by_the_repo_it_enters() {
+    let (here, there) = (Repo::new(), Repo::new());
+    let commit = "commit --type fix --subject 'add a thing'";
+    there.write("cz.toml", "mode = 'strict'\n");
+    there.git(&["add", "-A"]);
+    for command in entering(there.path(), "cz-rs", commit) {
+        let (decision, reason) = here.decide(&command, claude());
+        assert!(
+            decision == "ask" && reason.contains("rules in cz.toml"),
+            "{command}: {reason}"
+        );
+    }
+    there.git(&["commit", "-qm", "chore: add rules"]);
+    for command in entering(there.path(), "cz-rs", commit) {
+        let (decision, reason) = here.decide(&command, claude());
+        assert!(
+            decision == "ask" && reason.contains("strict mode"),
+            "{command}: {reason}"
+        );
+        // The other way round, the strict repo has no say.
+        let back = command.replace(
+            there.path().to_str().unwrap(),
+            here.path().to_str().unwrap(),
+        );
+        assert_eq!(there.decide(&back, claude()).0, "", "{back}");
+    }
+    // After the subshell the command is back where it started.
+    let command = format!("(cd {}; ls) && cz-rs {commit}", there.path().display());
+    assert_eq!(here.decide(&command, claude()).0, "", "{command}");
+    let r = Repo::hooked();
+    let good = "commit -m 'fix: a b'";
+    for command in entering(r.path(), "git", good) {
+        assert_eq!(here.decide(&command, claude()).0, "", "{command}");
+    }
+}
+
+#[test]
+fn an_approval_belongs_to_the_repo_a_command_enters() {
+    let codex = || json!({"turn_id": "t"});
+    for form in 0..3 {
+        let (here, there) = (Repo::new(), Repo::new());
+        there.stage("theirs");
+        there.git(&["commit", "-qm", "feat: only there"]);
+        let command = &entering(there.path(), "git", "push")[form];
+        let (decision, reason) = here.decide(command, codex());
+        assert_eq!(decision, "deny");
+        let named = format!("`cz-rs -C {} approve`", there.path().display());
+        assert!(reason.contains(&named) && reason.len() <= 200, "{reason}");
+        let shown = there.approve("y");
+        assert!(shown.contains("feat: only there"), "{shown}");
+        assert_eq!(here.decide(command, codex()).0, "", "{command}");
+        assert_eq!(here.decide(command, codex()).0, "deny", "used once");
+        there.approve("y");
+        there.stage("later");
+        there.git(&["commit", "-qm", "feat: added after the yes"]);
+        assert_eq!(here.decide(command, codex()).0, "deny", "{command}");
+    }
+    // From a folder without a repo.
+    let (nowhere, there) = (TempDir::new().unwrap(), Repo::new());
+    let event = json!({"turn_id": "t", "cwd": nowhere.path()});
+    let command = format!("cd {} && git push", there.path().display());
+    let (_, reason) = there.decide(&command, event);
+    assert!(reason.contains("approve`"), "{reason}");
+}

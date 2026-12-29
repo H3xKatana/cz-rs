@@ -16,6 +16,7 @@ Nothing private is committed by accident, nothing becomes public without a perso
 ## Approval
 - **A1** Actions that publish or are hard to undo need a person: push, merge, close, release, package publishing, and posting or editing PRs, issues and comments.
 - **A2** The person sees the exact command, the branch and commits involved, and the scan result. Approval is for that command at that commit, on that branch and in that folder. It works once, also when several agents ask together, and expires after ten minutes or when the clock is set back. One answer can cover up to five requests made at the same commit, when all are shown in full (ADR 0037).
+- **A2a** A command is judged by the repo it enters, not by the folder the agent starts in: a `cd` to a fixed path, `git -C` and `cz-rs -C` are followed, and a `cd` in `(...)` ends there. That repo gives the rules and keeps the request. When the text does not say where a step runs, as with `cd "$DIR"`, the starting folder counts, publishing is still asked about there, and a plain `git commit` is refused.
 - **A3** Where an agent has its own confirmation dialog, that is used. Elsewhere the agent is refused, and the person runs `cz approve` in a terminal.
 - **A4** An agent cannot run `cz approve`.
 - **A7** A subagent does not publish where its agent says that it is one. The user can turn this off, a repo cannot.

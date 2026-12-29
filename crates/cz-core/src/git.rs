@@ -1,6 +1,7 @@
 use crate::Error;
 use std::{
     collections::HashMap,
+    env,
     ffi::OsString,
     fs::{self, File},
     io::{Read, Write},
@@ -167,6 +168,18 @@ impl Repo {
     pub(crate) fn own_file(&self, name: &str) -> Result<PathBuf, String> {
         self.path_once(&self.own_dir, "--absolute-git-dir")
             .map(|dir| dir.join(name))
+    }
+
+    /// The repo in another folder, seen from this one. `None` without that folder.
+    pub(crate) fn enter(&self, to: &Path) -> Option<Self> {
+        if to.as_os_str().is_empty() {
+            return Some(self.clone());
+        }
+        let dir = match to.strip_prefix("~") {
+            Ok(rest) => PathBuf::from(env::var_os("HOME")?).join(rest),
+            Err(_) => self.dir.join(to),
+        };
+        dir.is_dir().then(|| Self::at(dir))
     }
 
     pub fn root(&self) -> Result<PathBuf, String> {

@@ -44,19 +44,30 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
     if !global && event.get("turn_id").is_some() && global::answers_for_codex() {
         return None;
     }
-    // The agent says where it runs; a leading `cd` inside the command is not followed.
-    let repo = match event["cwd"].as_str() {
+    // The agent says where it starts.
+    let base = match event["cwd"].as_str() {
         Some(dir) => Repo::at(dir),
         None => repo.clone(),
     };
     let stop = guard::stops(command)?;
     let plan = guard::plan(command);
+    let known = plan.places.as_ref().and_then(|places| {
+        let places = places.iter().map(|to| base.enter(to));
+        places.collect::<Option<Vec<_>>>()
+    });
+    // The repo that the command enters. Where that is unclear, the one it starts in.
+    let repo = match known.as_deref() {
+        Some([one]) if one.dir() == base.dir() || one.root().is_ok() => one.clone(),
+        _ => base.clone(),
+    };
+    let places = known.clone().unwrap_or_else(|| vec![base.clone()]);
     let refuse = |line: &str| {
         let reason = plan.refusal(&format!("{}{line}", guard::THROUGH_US));
         Some(answer("deny", &short(&reason)))
     };
     let raw = stop.has_raw();
-    let checked = raw && !global::applies_alone(&repo);
+    let ruled = |place: &&Repo| !global::applies_alone(place);
+    let checked = raw && places.iter().any(|place| ruled(&place));
     if checked && stop.has_nested() {
         return refuse(guard::RECIPE);
     }
@@ -76,17 +87,13 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
     if !stop.is_lasting() && pause_left(&repo).is_some() {
         return None;
     }
-    // Where the commit runs, as far as that changes what it needs.
-    let mut places = vec![repo.clone()];
     if checked {
-        match hooked(&repo, command, &plan) {
-            Some(found) => places = found,
-            None => {
-                let reason = "Commit through cz-rs, the git hooks may not run here. Run: cz-rs commit -m \"<same message>\"";
-                return Some(answer("deny", &plan.refusal(reason)));
-            }
+        let mut ours = known.iter().flatten().filter(ruled);
+        if known.is_none() || hooks_can_be_off(command) || !ours.all(doctor::has_git_hooks) {
+            let reason = "Commit through cz-rs, the git hooks may not run here. Run: cz-rs commit -m \"<same message>\"";
+            return Some(answer("deny", &plan.refusal(reason)));
         }
-        for place in &places {
+        for place in places.iter().filter(ruled) {
             let config = match config::load(place) {
                 Ok(config) => config,
                 Err(e) => return Some(answer("deny", &short(&e))),
@@ -153,7 +160,7 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
     if asks.is_empty() {
         return None;
     }
-    let note = match protect::agent_push(&repo, &config, command) {
+    let note = match protect::agent_push(&base, &repo, &config, &plan.pushes) {
         Err(reason) => return Some(answer("deny", &reason)),
         Ok(warning) => warning.map_or(String::new(), |text| format!(". Note: {text}")),
     };
@@ -185,8 +192,15 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
         return Some(answer("deny", &short(&e.to_string())));
     }
     let what = brief(&asks);
-    let next =
-        "Ask the user to run `cz-rs approve` in a terminal here, then repeat this exact command.";
+    // The request is kept in the repo that the command enters.
+    let there = match plan.places.as_deref() {
+        Some([to]) if repo.dir() != base.dir() => format!("-C {} ", to.display()),
+        _ => String::new(),
+    };
+    let next = match there.len() <= 60 {
+        true => format!("Ask the user to run `cz-rs {there}approve` in a terminal here, then repeat this exact command."),
+        false => "Ask the user to run `cz-rs approve` in a terminal in that repo, then repeat this exact command.".into(),
+    };
     let set = "Related actions? Try them all first.";
     let full = format!("Needs the user: it {what}{note}. {next}");
     Some(answer(
@@ -198,9 +212,8 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
     ))
 }
 
-/// The repos a plain `git commit` may run in, or `None` unless our git hooks check it in each.
-fn hooked(repo: &Repo, command: &str, plan: &guard::Plan) -> Option<Vec<Repo>> {
-    // Ways to switch hooks off within the same command line.
+/// Whether a command line may switch git hooks off before a commit in it.
+fn hooks_can_be_off(command: &str) -> bool {
     const SWITCHES: &[&str] = &[
         "hookspath",
         "git/hooks",
@@ -211,19 +224,7 @@ fn hooked(repo: &Repo, command: &str, plan: &guard::Plan) -> Option<Vec<Repo>> {
         "--undo",
     ];
     let text = command.to_lowercase();
-    let moves = plan.moves.as_ref().filter(|m| m.len() <= 4)?;
-    if plan.messages.len() > 5 || SWITCHES.iter().any(|s| text.contains(s)) {
-        return None;
-    }
-    let mut places = vec![repo.clone()];
-    for to in moves {
-        places.push(Repo::at(places.last()?.dir().join(to)));
-    }
-    // A commit fails by itself where there is no repo, but an earlier step may create one.
-    places.last()?.root().ok()?;
-    places.retain(|place| place.root().is_ok());
-    let all = places.iter().all(doctor::has_git_hooks);
-    all.then_some(places)
+    SWITCHES.iter().any(|s| text.contains(s))
 }
 
 fn now() -> u64 {
