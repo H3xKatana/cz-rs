@@ -261,6 +261,11 @@ fn added<'a>(
     Ok(report)
 }
 
+/// Whether the text holds a token of a known format.
+pub(crate) fn has_token(text: &str) -> bool {
+    known_format(text).is_some()
+}
+
 /// Scans text that is about to be published. `place` names it in the findings.
 pub fn text(repo: &Repo, config: &Config, place: &str, text: &str) -> Vec<Finding> {
     let mut report = Report::new(repo, config);

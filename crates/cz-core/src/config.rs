@@ -338,16 +338,34 @@ fn merge(base: &mut toml::Table, over: toml::Table) {
     }
 }
 
+/// The error without the value that caused it, because that can be a secret in the wrong place.
+fn without_value(error: &str) -> String {
+    let kinds = ["unknown variant", "invalid type", "invalid value"];
+    let kind = kinds.iter().find(|k| error.starts_with(**k));
+    // The last one, because the value can hold any text.
+    if let (Some(kind), Some(at)) = (kind, error.rfind(", expected ")) {
+        // What was found: `string`, `integer` and the like. A variant is only a value.
+        let found = error[kind.len()..at].strip_prefix(": ");
+        let found = found.and_then(|f| f.split(' ').next());
+        let found = found.map(|f| format!(": {f}")).unwrap_or_default();
+        return format!("{kind}{found}{}", &error[at..]);
+    }
+    match scan::has_token(error) {
+        true => "a name in it looks like a secret".into(),
+        false => error.into(),
+    }
+}
+
 pub fn from_layers(layers: &[(String, String)]) -> Result<Config, String> {
     let mut table: toml::Table = DEFAULTS.parse().expect("built-in defaults parse");
     for (name, text) in layers {
-        let layer = text
-            .parse::<toml::Table>()
-            .map_err(|e| format!("{name}: {}", e.message()))?;
+        let wrong = |error: &str| format!("{name}: {}", without_value(error));
+        let layer = text.parse::<toml::Table>();
+        let layer = layer.map_err(|e| wrong(e.message()))?;
         merge(&mut table, layer);
         // Checked per layer so the error names the file that caused it.
         let config = Config::deserialize(table.clone());
-        let config = config.map_err(|e| format!("{name}: {}", e.message()))?;
+        let config = config.map_err(|e| wrong(e.message()))?;
         if config.scan.allow_words.iter().any(|w| w.len() < 3) {
             return Err(format!(
                 "{name}: a word in scan.allow_words needs 3 characters or more"
@@ -357,10 +375,10 @@ pub fn from_layers(layers: &[(String, String)]) -> Result<Config, String> {
         let short =
             |(prefix, token): &(&String, &scan::Token)| prefix.len() < 3 || token.length < 8;
         if let Some((prefix, _)) = config.scan.tokens.iter().find(short) {
-            return Err(format!("{name}: scan.tokens.\"{prefix}\" needs a prefix of 3 characters or more and a length of 8 or more"));
+            return Err(wrong(&format!("scan.tokens.\"{prefix}\" needs a prefix of 3 characters or more and a length of 8 or more")));
         }
-        protect::validate(&config.protect).map_err(|e| format!("{name}: {e}"))?;
-        jobs::validate(&config.jobs).map_err(|e| format!("{name}: {e}"))?;
+        protect::validate(&config.protect).map_err(|e| wrong(&e))?;
+        jobs::validate(&config.jobs).map_err(|e| wrong(&e))?;
     }
     Config::deserialize(table).map_err(|e| e.message().to_string())
 }
@@ -525,6 +543,33 @@ mod tests {
     fn a_typo_names_its_file() {
         let e = from_layers(&[layer("repo", "max_haeder = 9")]).unwrap_err();
         assert!(e.starts_with("repo: ") && e.contains("max_haeder"), "{e}");
+    }
+
+    #[test]
+    fn l3_an_error_does_not_repeat_a_value() {
+        let value = ["ghp", "_a8Kd02mQzR7vLx5TnB3cWy9JpHs4Gf6EuVbN"].concat();
+        for text in [
+            format!("mode = \"{value}\""),
+            format!("max_header = \"{value}\""),
+            format!("[rules]\nsecret = \"{value}\""),
+            format!("[hosts]\nx = \"{value}\""),
+            format!("[types]\n{value} = 1"),
+            format!("{value} = 1"),
+            format!("[scan.tokens]\n{value} = {{ name = \"x\", length = 1 }}"),
+            format!("[protect.\"{value}\"]\nreviews = 11"),
+            format!("token = {value}"),
+            format!("a = 1\n{value}"),
+        ] {
+            let e = from_layers(&[layer("repo", &text)]).unwrap_err();
+            assert!(e.starts_with("repo: ") && !e.contains(&value), "{e}");
+        }
+        // The rest of the message still helps.
+        let e = from_layers(&[layer("repo", "mode = 'hunter \\` 2'")]).unwrap_err();
+        assert!(e.contains("`strict`") && !e.contains("hunter"), "{e}");
+        let e = from_layers(&[layer("repo", "max_header = 'hunter'")]).unwrap_err();
+        assert!(e.contains("string") && !e.contains("hunter"), "{e}");
+        let e = from_layers(&[layer("repo", "mode = 7341")]).unwrap_err();
+        assert!(!e.contains("7341"), "{e}");
     }
 
     #[test]
