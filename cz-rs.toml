@@ -1,0 +1,24 @@
+# cz-rs checks its own repo with this file. CI runs it on each pull request in
+# .github/workflows/cz-rs.yml, with the cz-rs built from that pull request.
+
+[jobs.fmt]
+run = "cargo fmt --check"
+files = ["*.rs"]
+
+[jobs.clippy]
+on = "pre-push"
+run = "cargo clippy --workspace --all-targets --locked -- -D warnings"
+files = ["*.rs", "Cargo.toml", "Cargo.lock"]
+
+# An admin brings GitHub up to date with: cz-rs protect --apply
+# No required review: there is one maintainer, and GitHub does not let authors approve their own.
+[protect.main]
+pull_request = true
+reviews = 0
+checks = ["cz-rs", "check", "windows", "rust-version", "plugins", "scripts"]
+merge = ["merge", "squash"]
+
+[rules]
+branch-name = "block"
+ignored-file = "block"
+trailing-period = "block"

@@ -14,7 +14,7 @@ One long input once used all memory and took the machine down.
 
 ## Commands
 
-`just check` is the CI gate: format, lint, test. `just run <args>` runs the last `just build`. `just --list` shows the rest. One test: `dev/cargo.sh test --workspace --locked <name>`.
+`just check` is the CI gate: format, lint, test. CI also runs `cz-rs` with our `cz-rs.toml`: secrets, the title, format and lint. `just run <args>` runs the last `just build`. `just --list` shows the rest. One test: `dev/cargo.sh test --workspace --locked <name>`.
 
 ## What to change
 
@@ -61,4 +61,4 @@ Ask first: new dependency, changed default, writes outside the repo. New command
 
 ## Commit
 
-`git add` one idea with its test, then `just run commit --type fix --scope guard --subject "<what changed>" --body "<why>"`. The sandbox cannot see global git config: set your user's name and email in this repo, never an agent's. Push only when told to.
+`git add` one idea with its test, then `just run commit --type fix --scope guard --subject "<what changed>" --body "<why>"`. The sandbox cannot see global git config: set your user's name and email in this repo, never an agent's. Push only when told to. `main` changes only through a pull request, also for a release: `cz-rs release --branch`, then tag after the merge.
