@@ -7,7 +7,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
-    sync::{mpsc, OnceLock},
+    sync::{mpsc, Arc, OnceLock},
     thread,
     time::{Duration, Instant},
 };
@@ -81,18 +81,35 @@ impl Drop for Held {
 #[derive(Clone, Debug)]
 pub struct Repo {
     dir: PathBuf,
-    settings: OnceLock<HashMap<String, String>>,
-    root: OnceLock<PathBuf>,
-    own_dir: OnceLock<PathBuf>,
+    /// Shared by the clones, so that none asks again.
+    known: Arc<Known>,
 }
+
+/// What git said about a repo, kept in memory for this process only.
+#[derive(Debug, Default)]
+struct Known {
+    settings: OnceLock<HashMap<String, String>>,
+    /// In the order of `FOLDERS`, or why git could not name all of them.
+    folders: OnceLock<Result<[PathBuf; 3], String>>,
+}
+
+const ROOT: usize = 0;
+const OWN: usize = 1;
+const COMMON: usize = 2;
+/// The options of `git rev-parse` that print each folder.
+const FOLDERS: [&[&str]; 3] = [
+    // First, so when all are asked and git fails, its message answers this one.
+    &["--show-toplevel"],
+    &["--absolute-git-dir"],
+    // Last, because the first option also changes how git prints what follows it.
+    &["--path-format=absolute", "--git-common-dir"],
+];
 
 impl Repo {
     pub fn at(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
-            settings: OnceLock::new(),
-            root: OnceLock::new(),
-            own_dir: OnceLock::new(),
+            known: Arc::default(),
         }
     }
 
@@ -157,7 +174,7 @@ impl Repo {
     /// A git setting, with its section and name in lower case. All are read once,
     /// so use `output` for one that this process changes or that depends on the branch.
     pub(crate) fn setting(&self, key: &str) -> Option<&str> {
-        let settings = self.settings.get_or_init(|| {
+        let settings = self.known.settings.get_or_init(|| {
             let list = self.output(&["config", "--list", "-z"]);
             let list = list.unwrap_or_default();
             // The last value of a key wins, as in `git config <key>`.
@@ -288,8 +305,12 @@ impl Repo {
 
     /// Absolute path of a file that cz-rs keeps in this worktree's git directory.
     pub(crate) fn own_file(&self, name: &str) -> Result<PathBuf, String> {
-        self.path_once(&self.own_dir, "--absolute-git-dir")
-            .map(|dir| dir.join(name))
+        Ok(self.own_dir()?.join(name))
+    }
+
+    /// Absolute path of this worktree's git directory.
+    pub(crate) fn own_dir(&self) -> Result<PathBuf, String> {
+        self.folder(OWN)
     }
 
     /// The repo in another folder, seen from this one. `None` without that folder.
@@ -310,15 +331,30 @@ impl Repo {
     }
 
     pub fn root(&self) -> Result<PathBuf, String> {
-        self.path_once(&self.root, "--show-toplevel")
+        self.folder(ROOT)
     }
 
-    fn path_once(&self, known: &OnceLock<PathBuf>, question: &str) -> Result<PathBuf, String> {
-        if let Some(path) = known.get() {
-            return Ok(path.clone());
+    /// Absolute path of the git directory that all worktrees share.
+    pub(crate) fn common_dir(&self) -> Result<PathBuf, String> {
+        self.folder(COMMON)
+    }
+
+    fn folder(&self, which: usize) -> Result<PathBuf, String> {
+        let ask = |options: &[&str]| self.output(&[&["rev-parse"], options].concat());
+        // One git for all three, because a command that needs one mostly needs the others.
+        let all = self.known.folders.get_or_init(|| {
+            let text = ask(&FOLDERS.concat())?;
+            let paths = text.split('\n').map(|line| line.trim_end().into());
+            // A path with a line break gives more lines.
+            let paths: Result<[PathBuf; 3], _> = paths.collect::<Vec<_>>().try_into();
+            paths.map_err(|_| String::new())
+        });
+        match all {
+            Ok(paths) => Ok(paths[which].clone()),
+            Err(why) if which == ROOT && !why.is_empty() => Err(why.clone()),
+            // A bare repo has no root, but it has the others.
+            Err(_) => ask(FOLDERS[which]).map(PathBuf::from),
         }
-        let path = PathBuf::from(self.output(&["rev-parse", question])?);
-        Ok(known.get_or_init(|| path).clone())
     }
 
     /// Becomes git, so signals, pagers and exit codes behave as they do without cz-rs.
@@ -434,6 +470,46 @@ pub(crate) fn at(path: &Path, e: impl std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_kind_of_repo_knows_its_folders() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let git = |args: &[&str]| Repo::at(&temp).output(args).unwrap();
+        let folders = |dir: &str| {
+            let repo = Repo::at(temp.join(dir));
+            let all = [repo.root(), repo.own_dir(), repo.common_dir()];
+            // A clone says the same, and so does a second question.
+            assert_eq!(repo.clone().root(), all[0]);
+            all.map(|path| path.map(|p| p.strip_prefix(&temp).unwrap().display().to_string()))
+        };
+        let found = |paths: [&str; 3]| paths.map(|path| Ok::<_, String>(path.to_string()));
+        for name in ["plain", "with\nbreak"] {
+            git(&["init", "-q", name]);
+            let own = format!("{name}/.git");
+            assert_eq!(folders(name), found([name, &own, &own]));
+        }
+        let user = [
+            "-C",
+            "plain",
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.com",
+        ];
+        git(&[&user[..], &["commit", "-qm", "x", "--allow-empty"]].concat());
+        git(&["-C", "plain", "worktree", "add", "-q", "../linked"]);
+        let linked = ["linked", "plain/.git/worktrees/linked", "plain/.git"];
+        assert_eq!(folders("linked"), found(linked));
+        git(&["init", "-q", "--bare", "bare"]);
+        let [root, own, common] = folders("bare");
+        assert!(root.unwrap_err().contains("work tree"));
+        assert_eq!([own, common], [Ok("bare".into()), Ok("bare".into())]);
+        fs::create_dir(temp.join("none")).unwrap();
+        for answer in folders("none") {
+            assert!(answer.unwrap_err().contains("not a git repository"));
+        }
+    }
 
     #[test]
     fn a_silent_remote_is_given_up() {

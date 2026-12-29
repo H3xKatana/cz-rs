@@ -8,6 +8,10 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and vers
 
 - A prompt to paste, with which your agent looks at the project, proposes settings, tries them in a copy and explains them before it sets anything up
 
+### Changed
+
+- Commits ask git fewer questions: `cz-rs commit` with hooks starts 44 git processes instead of 52
+
 ## [0.2.0] - 2026-12-29
 
 The first public release. "Changed" and "Fixed" compare it with 0.1.0, which was never released and could only be built from source.

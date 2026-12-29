@@ -22,6 +22,11 @@ fn repo() -> TempDir {
 
 /// Runs `cz-rs` and returns how many git processes it started.
 fn spawned(dir: &Path, args: &[&str], input: &str) -> usize {
+    questions(dir, args, input).len()
+}
+
+/// Runs `cz-rs` and returns the arguments of each git process it started.
+fn questions(dir: &Path, args: &[&str], input: &str) -> Vec<String> {
     let trace = dir.join(".git/trace");
     let _ = fs::remove_file(&trace);
     let mut child = Command::new(env!("CARGO_BIN_EXE_cz-rs"))
@@ -38,7 +43,31 @@ fn spawned(dir: &Path, args: &[&str], input: &str) -> usize {
     drop(stdin);
     assert!(child.wait().unwrap().success());
     let text = fs::read_to_string(&trace).unwrap_or_default();
-    text.matches(r#""event":"start""#).count()
+    let events = text.lines().map(|l| serde_json::from_str(l).unwrap());
+    let starts = events.filter(|e: &serde_json::Value| e["event"] == "start");
+    starts.map(|e| e["argv"].to_string()).collect()
+}
+
+/// `cz-rs commit` is left out: it looks at `HEAD` and the index again on purpose, once it is its
+/// turn to commit.
+#[test]
+fn one_command_asks_git_nothing_twice() {
+    let dir = repo();
+    stage(dir.path(), "a", b"a");
+    fs::write(dir.path().join(".git/message"), "feat: add a").unwrap();
+    for (args, input) in [
+        (&["pre-commit"][..], ""),
+        (&["commit-msg", ".git/message"], ""),
+    ] {
+        let all = questions(dir.path(), args, input);
+        let mut once = all.clone();
+        once.sort_unstable();
+        once.dedup();
+        assert_eq!(all.len(), once.len(), "{args:?}: {all:#?}");
+        let folders = ["--show-toplevel", "-git-dir", "--git-common-dir"];
+        let folders = |a: &&String| folders.iter().any(|f| a.contains(f));
+        assert_eq!(all.iter().filter(folders).count(), 1, "{args:?}: {all:#?}");
+    }
 }
 
 #[test]
