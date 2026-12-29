@@ -75,7 +75,7 @@ plugins:
 # Check dependencies for advisories, licenses and sources, with the rules in deny.toml
 audit:
     docker build -q -t cz-rs-audit '{{ cargo_deny }}'
-    {{ scan }} -e RUSTUP_TOOLCHAIN=1.89.0 --entrypoint cargo-deny cz-rs-audit --all-features check
+    {{ scan }} -e RUSTUP_TOOLCHAIN=1.85.0 --entrypoint cargo-deny cz-rs-audit --all-features check
 
 # Check the shell scripts and GitHub workflows
 lint-scripts:
