@@ -1108,6 +1108,13 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
     let no_verify = |a: &String| a.len() > "--no-v".len() && "--no-verify".starts_with(a.as_str());
     let skips_hooks =
         (has_hooks && rest.iter().any(no_verify)) || (matches!(sub, "commit" | "am") && short('n'));
+    let first = rest.first().map(String::as_str);
+    let drops_branch = {
+        let forced = short('f') || has("--force");
+        // A copy of a remote branch comes back with the next fetch.
+        let copy = short('r') || has("--remotes");
+        !copy && (short('D') || (forced && (short('d') || has("--delete"))))
+    };
     match sub {
         "commit" if checked && skips_hooks => Some(KEEP_HOOKS.into()),
         "commit" if checked => (!harmless(given)).then_some(Stop::Commit),
@@ -1116,7 +1123,7 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
             if !only_dir || harmless(rest) {
                 return None;
             }
-            match (sub, rest.first().map(String::as_str)) {
+            match (sub, first) {
                 ("pr" | "ship", _) => Some(OPENS_PR),
                 ("issue", _) => Some(Stop::Own("opens an issue")),
                 ("release", _) if has("--push") => Some(Stop::Own("publishes a release")),
@@ -1160,6 +1167,18 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
         }
         "clean" if (short('f') || has("--force")) && !(short('n') || has("--dry-run")) => Some(
             "clean -f deletes files for good. Set them aside. Run: git stash push -u -- <paths>"
+                .into(),
+        ),
+        "worktree" if first == Some("remove") && !harmless(rest) => Some(
+            "This also deletes ignored files such as .env. Run: cz-rs finish <branch>, or ask the user."
+                .into(),
+        ),
+        "branch" if drops_branch && !harmless(rest) => Some(
+            "branch -D can lose commits. Run: cz-rs finish <branch>, or git branch -d <branch>. If both refuse, ask the user."
+                .into(),
+        ),
+        "stash" if matches!(first, Some("drop" | "clear")) && !harmless(rest) => Some(
+            "This deletes saved work. The stash can stay, or ask the user. To use it, run: git stash pop"
                 .into(),
         ),
         "submodule" => {
@@ -1326,6 +1345,59 @@ mod tests {
             "cz-rs commit --type fix --subject x -- --no-verify",
         ] {
             assert!(inspect(c).is_some(), "{c}");
+        }
+    }
+
+    #[test]
+    fn r6_refuses_to_throw_away_saved_work() {
+        for (command, named) in [
+            ("git worktree remove ../b", "cz-rs finish <branch>"),
+            (
+                "git -C /r worktree remove --force ../b",
+                "cz-rs finish <branch>",
+            ),
+            ("cz-rs worktree remove ../b", "cz-rs finish <branch>"),
+            ("git branch -D x", "git branch -d <branch>"),
+            ("git branch -qD x", "cz-rs finish <branch>"),
+            ("git branch -df x", "cz-rs finish <branch>"),
+            ("git branch --delete --force x", "cz-rs finish <branch>"),
+            ("bash -c 'git branch x -D'", "cz-rs finish <branch>"),
+            ("git stash drop", "git stash pop"),
+            ("git stash drop 'stash@{1}'", "git stash pop"),
+            ("git stash clear", "git stash pop"),
+        ] {
+            for command in [command.to_string(), format!("cd r && {command}")] {
+                let reason = inspect(&command).unwrap_or_else(|| panic!("{command}"));
+                assert!(reason.contains(named) && reason.len() <= 200, "{reason}");
+            }
+        }
+    }
+
+    #[test]
+    fn r6_allows_commands_near_the_ones_that_lose_work() {
+        for c in [
+            "git branch -d x",
+            "git branch --delete x",
+            "git branch -f x main",
+            "git branch -rD origin/x",
+            "git branch --list D",
+            "git branch new-D",
+            "git worktree list",
+            "git worktree prune",
+            "git worktree add ../remove",
+            "git worktree remove --help",
+            "git stash",
+            "git stash push -u -m drop",
+            "git stash pop",
+            "git stash apply",
+            "git stash list",
+            "git restore --staged a",
+            "git restore a",
+            "git checkout -- a",
+            "cz-rs finish x",
+            "echo git stash drop",
+        ] {
+            assert_eq!(inspect(c), None, "{c}");
         }
     }
 

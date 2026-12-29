@@ -200,9 +200,12 @@ The guard refuses these commands from an agent, also inside chains, `bash -c`, `
 | `git push --force`, `-f`, `--force-with-lease`, `+branch` | Add a new commit, then `git push`. After an amend: `git reset --soft origin/<branch>`, then `cz-rs commit` and `git push` |
 | `git reset --hard` | `git stash push -u` |
 | `git clean -f` | `git stash push -u -- <paths>`, which can be undone |
+| `git worktree remove`, with or without `--force` | `cz-rs finish <branch>`. Git also deletes ignored files such as `.env`, without a word |
+| `git branch -D`, `--delete --force` | `cz-rs finish <branch>`, or `git branch -d <branch>`. Both keep commits that are not merged. Remote copies (`-r`) may be deleted |
+| `git stash drop`, `git stash clear` | Leave the stash, or `git stash pop` to use it |
 | `cz-rs approve`, `cz-rs pause` | Ask the user to run it |
 
-`git commit --no-edit`, `--dry-run` and `--help` are allowed.
+`git commit --no-edit`, `--dry-run` and `--help` are allowed. So are `git branch -d`, `git worktree list` and `prune`, and `git restore`.
 
 A push that breaks the [protected branches](configuration.md#protected-branches) of `cz.toml` is refused too.
 
@@ -218,4 +221,4 @@ A plain `git commit -m "..."` runs when its message passes the rules and the git
 
 [ADR 0039](adr/0039-let-a-checked-git-commit-run.md) has the reasons.
 
-The guard does not know every dangerous command. `git checkout -- .`, `git branch -D` and `git stash drop` pass. See [what it cannot stop](architecture.md#trust-boundary).
+The guard does not know every dangerous command. `git checkout -- .` and `git restore .` pass. See [what it cannot stop](architecture.md#trust-boundary).

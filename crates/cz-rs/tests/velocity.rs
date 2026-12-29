@@ -148,7 +148,7 @@ const SESSIONS: &[(&str, &[Step])] = &[
             Do("echo b > a.txt && git stash push -q -u && git stash pop -q"),
             Do("git add a.txt && cz-rs commit --type test --subject 'try another letter'"),
             Do("echo c >> a.txt && git add a.txt && git commit --amend --no-edit"),
-            Do("git branch tmp && git branch -D tmp"),
+            Habit("git branch tmp && git branch -D tmp", "git branch tmp && git branch -d tmp"),
         ],
     ),
     (
@@ -181,7 +181,7 @@ const SESSIONS: &[(&str, &[Step])] = &[
         &[
             Do("git worktree add -q -b feat/y ../second main"),
             Do("cd ../second && echo a > a.txt && git add a.txt && cz-rs commit --type feat --subject 'add a letter'"),
-            Do("git worktree remove ../second"),
+            Do("git worktree list && git worktree prune"),
         ],
     ),
     (
@@ -191,6 +191,26 @@ const SESSIONS: &[(&str, &[Step])] = &[
             Do("echo b >> a.txt && git commit -am 'fix: add the second letter' -m 'It was missing.'"),
             Do("echo c >> a.txt && git add -A && git commit -q -m \"$(cat <<'EOF'\ndocs: explain the letters\n\nNobody knew them.\nEOF\n)\""),
             Do("git log -3 --format=%s | grep -q 'docs: explain the letters'"),
+        ],
+    ),
+    (
+        "messy: throw away edits to one file",
+        &[
+            Do("echo junk >> base && git checkout -- base"),
+            Do("echo junk >> base && git restore base"),
+            Do("echo junk >> base && git stash push -q && git stash apply -q"),
+            Do("test \"$(git stash list | wc -l)\" -eq 1"),
+        ],
+    ),
+    (
+        "bad: throws away saved work",
+        &[
+            Bad("git worktree remove ../second"),
+            Bad("git worktree remove --force ../second"),
+            Bad("git branch -D feat/x"),
+            Bad("git branch --delete --force feat/x"),
+            Bad("git stash drop"),
+            Bad("git stash clear"),
         ],
     ),
     (
@@ -502,6 +522,7 @@ fn v9_every_refusal_names_a_command_that_works() {
     });
     for line in lines {
         let w = World::new();
+        w.sh("echo saved > base && git stash -q");
         w.sh("echo a > a.txt && git add a.txt && echo new > new.txt");
         let Guard::Deny(reason) = w.guard(line) else {
             continue;
@@ -511,7 +532,8 @@ fn v9_every_refusal_names_a_command_that_works() {
         }
         let next = remedy(&reason).unwrap_or_else(|| panic!("no command in: {reason}"));
         println!("{next}");
-        if ["cz-rs approve", "cz-rs pause"].contains(&next.as_str()) {
+        // A person runs the first two. The third needs a merged branch.
+        if ["cz-rs approve", "cz-rs pause", "cz-rs finish feat/x"].contains(&next.as_str()) {
             continue;
         }
         assert!(!matches!(w.guard(&next), Guard::Deny(_)), "{next}");
