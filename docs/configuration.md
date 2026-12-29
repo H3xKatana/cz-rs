@@ -200,12 +200,12 @@ First make sure that the value is not a real secret. Then take the narrowest way
 
 | Way | Covers |
 |---|---|
-| `cz:allow` anywhere in the line, for example in a comment | This line |
-| `accept = ["418808f1eabb:src/client.py:2"]` under `[scan]` | One line in one past commit. `cz-rs scan --history` prints the text to copy |
+| `cz:allow` anywhere in the line, for example in a comment | This line of a file or of a commit message |
+| `accept = ["418808f1eabb:src/client.py:2"]` under `[scan]` | One line in one past commit, or in its message: `418808f1eabb:commit message:3`. `cz-rs scan --history` prints the text to copy |
 | `allow_words`, `allow_kinds` | Every secret with that word, or of that kind |
 | `allow_paths` | A file or a folder |
 
-An agent cannot accept a finding by itself. A commit that adds `cz:allow` stops until a person agrees, in the terminal or with [`cz-rs approve`](commands.md#cz-rs-approve), and so does a commit that changes `cz.toml` when an agent makes it. The yes is for the file as it is then: any later change to that file needs another. Accepted findings are still shown as warnings.
+An agent cannot accept a finding by itself. A commit that adds `cz:allow` stops until a person agrees, in the terminal or with [`cz-rs approve`](commands.md#cz-rs-approve), and so does a commit that changes `cz.toml` when an agent makes it. The yes is for the file as it is then: any later change to that file needs another. In a commit message, the yes is for the marked lines. Accepted findings are still shown as warnings.
 
 ### Your own token formats
 

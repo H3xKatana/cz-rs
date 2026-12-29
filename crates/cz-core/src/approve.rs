@@ -131,7 +131,9 @@ pub(crate) fn ask_about(repo: &Repo, command: &str, blobs: &[String]) -> Result<
     update(repo, |all| {
         all.retain(|r| {
             let age = request.asked_at.checked_sub(r.asked_at);
-            r.approved_at.is_none()
+            // A yes about exact content stays: a commit can need one for its files and one for
+            // its message, and asks for them one after the other.
+            (r.approved_at.is_none() || !r.blobs.is_empty())
                 && age.is_some_and(|a| a <= LIFETIME)
                 && r.is_here(&request.head, &request.branch)
                 && !request.replaces(r)
@@ -143,8 +145,8 @@ pub(crate) fn ask_about(repo: &Repo, command: &str, blobs: &[String]) -> Result<
     })
 }
 
-/// Whether a person approved this for these blobs at the current commit. It is not used up: a commit is checked
-/// again by its hook, and the approval ends when `HEAD` moves.
+/// Whether a person approved this for these blobs at the current commit. It is not used up: a
+/// commit is checked again by its hook, and the approval ends when `HEAD` moves.
 pub(crate) fn agreed(repo: &Repo, text: &str, blobs: &[String]) -> Result<bool, Error> {
     let (head, branch) = (repo.head(), branch(repo));
     let applies = |request: &Request| {

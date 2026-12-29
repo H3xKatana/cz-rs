@@ -54,6 +54,18 @@ impl Repo {
         }
     }
 
+    /// The name that git gives to this content. Nothing is stored.
+    pub(crate) fn blob(&self, content: &str) -> Result<String, String> {
+        let mut command = self.git();
+        command.args(["hash-object", "--stdin"]);
+        match within(command, content, Duration::from_secs(10)).map_err(cannot_run)? {
+            Some(out) if out.status.success() => {
+                Ok(String::from_utf8_lossy(&out.stdout).trim().into())
+            }
+            _ => Err("git hash-object failed".into()),
+        }
+    }
+
     /// `output` for a command that talks to a remote. A push may have arrived all the same when
     /// this fails, so look before saying that it did not.
     pub(crate) fn remote(&self, args: &[&str]) -> Result<String, String> {

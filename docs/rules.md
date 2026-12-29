@@ -61,6 +61,10 @@ Default: `block`. The line contains one of these:
 
 Placeholders that contain words such as `example`, `your`, `test` or `changeme`, or a run such as `12345678`, pass. So do references to variables, password hashes, form tokens and lock files.
 
+The message of a commit is checked like a file, line by line, and the finding says `commit message:3`. The same is true for `personal-data`, except in credit lines such as `Signed-off-by:`, which exist to hold an address.
+
+`git commit --patch` and `--interactive` choose lines after this check, so their content is checked only by the `pre-commit` hook. Run `cz-rs setup` to have it.
+
 **Fix:** remove the value and read it from the environment. If the value was ever committed or pushed, replace it at the service that issued it. Removing the line does not undo the leak.
 
 ### `personal-data`

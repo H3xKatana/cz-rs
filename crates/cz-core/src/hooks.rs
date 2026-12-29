@@ -1,6 +1,6 @@
 use crate::{
     approve,
-    commit::{agree, check, corrected, prepare, read, sort_out},
+    commit::{agree, check, check_message, corrected, prepare, read, sort_out},
     config, doctor,
     git::at,
     global,
@@ -333,7 +333,9 @@ pub fn commit_msg(repo: &Repo, config: &Config, file: &Path) -> Result<Vec<Findi
         return Ok(Vec::new());
     }
     let message = read(repo, config, &text).map_err(|e| Error::Other(e.to_string()))?;
-    prepare(config, &message).map(|(_, warnings)| warnings)
+    let (_, mut warnings) = prepare(config, &message)?;
+    warnings.extend(check_message(repo, config, &text, None)?);
+    Ok(warnings)
 }
 
 /// What git will keep after its own cleanup.

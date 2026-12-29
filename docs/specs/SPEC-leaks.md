@@ -21,6 +21,7 @@ Test names in `crates/cz-rs/tests/leaks.rs` and in `crates/cz-core/src/scan` sta
 - **L8** A repo that used gitleaks keeps its decisions: marks, `.gitleaksignore`, and the parts of `.gitleaks.toml` that can be applied exactly. The rest is named in one line. Changing these files needs a person.
 - **L9** With `gitleaks = true` the installed gitleaks runs too, and a place that both found is reported once.
 - **L10** Repeated input does not make the scan slow.
+- **L11** The message of a commit is scanned with the rules and levels for files: by `cz-rs commit`, by the `commit-msg` hook, before a push, and in a scan of past commits. No refusal and no success line repeats a line with a finding.
 
 ## Measured
 On 2026-12-28 with gitleaks 8.30.1. Repeat it with `benches/leaks.sh <repo>...`, which makes the tokens at run time.
@@ -63,6 +64,7 @@ Later on 2026-12-29 the scan learned to read binary files and the changes of mer
 - **Regular expressions.** See ADR 0033 for the cost.
 
 ## Limits
+- `git commit --patch` and `--interactive` choose lines after the check of `cz-rs commit`. Only the `pre-commit` hook sees those.
 - In a line with a zero byte, which is how binary data looks, only token formats and webhook addresses are found. UTF-16 text is read like any other. `.gitattributes` has no influence.
 - In a merge commit, git shows no lines of a file that it takes for binary. The scan names such a file. The commit hook reads it.
 - Encoded and compressed secrets are not found.

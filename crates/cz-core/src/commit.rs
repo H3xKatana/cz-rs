@@ -4,7 +4,7 @@ use crate::{
     Repo,
 };
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf};
+use std::{collections::BTreeMap, fs, path::PathBuf};
 
 pub struct Committed {
     pub hash: String,
@@ -97,7 +97,19 @@ pub(crate) fn agree(
     if !warnings.iter().any(scan::is_marked) || config.rules.approval == Level::Off {
         return Ok(());
     }
-    let marked = scan::marked(repo, config, git_args)?;
+    agree_to(repo, person, || scan::marked(repo, config, git_args))
+}
+
+/// `agree`, for what `look` finds: each finding with the git blob it is in.
+fn agree_to(
+    repo: &Repo,
+    person: Person,
+    look: impl Fn() -> Result<BTreeMap<String, String>, String>,
+) -> Result<(), Error> {
+    let marked = look()?;
+    if marked.is_empty() {
+        return Ok(());
+    }
     let (places, blobs): (Vec<_>, Vec<_>) = marked.clone().into_iter().unzip();
     let text = format!("commit with this accepted: {}", places.join(", "));
     if approve::agreed(repo, &text, &blobs)? {
@@ -111,7 +123,7 @@ pub(crate) fn agree(
             approve::refuse(repo, &shown)?;
             return Err(Error::Other("not approved, nothing was committed".into()));
         }
-        if scan::marked(repo, config, git_args)? != marked {
+        if look()? != marked {
             approve::refuse(repo, &shown)?;
             let why = "the files changed while you read, so nothing was committed";
             return Err(Error::Other(why.into()));
@@ -141,8 +153,42 @@ pub(crate) fn corrected(repo: &Repo, config: &Config, text: &str) -> Result<Opti
     Ok(blocks.then(|| message.corrected(&flaws)))
 }
 
+/// Scans the text of a message like a file. Returns the warnings.
+pub fn scan_message(repo: &Repo, config: &Config, text: &str) -> Result<Vec<Finding>, Error> {
+    let found = sort_out(scan::message(repo, config, text)?.0);
+    found.map_err(|e| {
+        let why = e.to_string();
+        let with = match why.starts_with(&format!("{}:1: ", scan::MESSAGE)) {
+            true => "--subject \"<without it>\"",
+            false => "--body \"<without it>\"",
+        };
+        let with = with.into();
+        Error::Retry { why, with }
+    })
+}
+
+/// `scan_message`, and asks a person when a mark in the message accepts something.
+pub(crate) fn check_message(
+    repo: &Repo,
+    config: &Config,
+    text: &str,
+    person: Person,
+) -> Result<Vec<Finding>, Error> {
+    let found = scan_message(repo, config, text)?;
+    if found.iter().any(scan::is_marked) && config.rules.approval != Level::Off {
+        agree_to(repo, person, || Ok(scan::message(repo, config, text)?.1))?;
+    }
+    Ok(found)
+}
+
 /// Reads a whole message, the same way for `cz-rs commit -m` and the `commit-msg` hook.
 pub fn read(repo: &Repo, config: &Config, text: &str) -> Result<Message, Error> {
+    // First, because a refusal can repeat the text.
+    scan_message(repo, config, text)?;
+    read_as_it_is(repo, config, text)
+}
+
+fn read_as_it_is(repo: &Repo, config: &Config, text: &str) -> Result<Message, Error> {
     // A merge has its own wording; a continued pick or revert keeps the original message.
     let states = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"].map(String::from);
     if repo.sizes(&states)?.iter().any(Option::is_some) {
@@ -195,6 +241,7 @@ pub fn commit(
 ) -> Result<Committed, Error> {
     ensure_ready(repo, &git_args)?;
     let before = remember(repo, &git_args, &message.render())?;
+    scan_message(repo, config, &message.render())?;
     let (message, mut warnings) = prepare(config, message).map_err(|e| match e {
         Error::Rejected(_) => refusal(message.flaws(config)),
         e => e,
@@ -208,6 +255,13 @@ pub fn commit(
     })?;
     agree(repo, config, &git_args, &found, person)?;
     warnings.extend(found);
+    let told = check_message(repo, config, &message.render(), person)?;
+    let first = format!("{}:1: ", scan::MESSAGE);
+    let header = match told.iter().any(|f| f.text.starts_with(&first)) {
+        true => "(the scanner found something in the first line)".into(),
+        false => message.header(),
+    };
+    warnings.extend(told);
     let amend = git_args.iter().any(|a| a == "--amend");
     let printed = repo.commit(&message.render(), &git_args)?;
     let fixed = printed.lines().filter(|l| l.starts_with("fixed "));
@@ -223,7 +277,7 @@ pub fn commit(
     undo::remember_commit(repo, &before)?;
     Ok(Committed {
         hash,
-        header: message.header(),
+        header,
         warnings,
         fixed,
     })
@@ -277,6 +331,7 @@ pub fn retry(
         .and_then(|text| serde_json::from_str(&text).ok())
         .ok_or_else(|| "no failed commit to retry".to_string())?;
     if attempt.head != repo.head() {
+        scan_message(repo, config, &attempt.text)?;
         return Err(Error::Other(format!(
             "HEAD has moved since that attempt, so a retry could commit the wrong thing. Its message was:\n{}",
             attempt.text.trim_end()
@@ -290,10 +345,12 @@ pub fn retry(
         return Err(Error::Other(why));
     }
     let repo = Repo::at(attempt.dir);
-    let message = match read(&repo, config, &attempt.text) {
+    // Without a scan, because the change can be what takes a secret out. `commit` scans the result.
+    let message = match read_as_it_is(&repo, config, &attempt.text) {
         // With a type given, the text it was missing from is the rest of the message.
         Err(_) if changes.kind.is_some() => Ok(Message::plain(&attempt.text)),
-        other => other,
+        Err(e) => scan_message(&repo, config, &attempt.text).and(Err(e)),
+        message => message,
     };
     let done = message.and_then(|m| commit(&repo, config, &changes.apply(m), attempt.args, person));
     done.map_err(|e| match e {

@@ -28,6 +28,9 @@ const MARKS: [&str; 2] = ["cz:allow", "gitleaks:allow"];
 const MARKED: &str = " (accepted in the line)";
 const CHANGED: &str = "changes what the scanner accepts";
 
+/// How findings name the message of a commit, where a path would stand.
+pub(crate) const MESSAGE: &str = "commit message";
+
 /// `[scan.tokens]` in the config: a prefix, and what it starts.
 pub type Tokens = BTreeMap<String, Token>;
 
@@ -108,7 +111,7 @@ pub fn leaks(repo: &Repo, config: &Config, source: &Source) -> Result<Leaks, Str
             let new = repo.output(&["rev-list", commits, "--not", "--remotes", "--"])?;
             report.unpushed = Some(new.lines().map(String::from).collect());
         }
-        report.lines(&[&LOG[..], &["--diff-filter=ACMRT", commits, "--"]].concat())?;
+        report.lines(&[&LOG[..], &[commits, "--"]].concat())?;
         report.run_gitleaks(&["git", &format!("--log-opts={commits}")])?;
     } else {
         report.here()?;
@@ -119,8 +122,9 @@ pub fn leaks(repo: &Repo, config: &Config, source: &Source) -> Result<Leaks, Str
     Ok(leaks)
 }
 
-/// Added lines of commits, each commit after a line with its name.
-const LOG: [&str; 15] = [
+/// The messages of commits and the lines they add, each commit after a line with its name. A line
+/// of a message starts with a space, so it looks like nothing else.
+const LOG: [&str; 16] = [
     "-c",
     "core.quotePath=false",
     "-c",
@@ -128,7 +132,7 @@ const LOG: [&str; 15] = [
     "log",
     "--no-relative",
     "-p",
-    "--format=commit %H",
+    "--format=commit %H%n%w(0,1,1)%B",
     "--no-color",
     "--no-ext-diff",
     "--no-textconv",
@@ -137,6 +141,8 @@ const LOG: [&str; 15] = [
     "--cc",
     "-U0",
     "--no-prefix",
+    // Of a deleted file, only its name.
+    "--irreversible-delete",
 ];
 
 /// Whether the finding is about something that only a person may accept: a mark in the line, or
@@ -306,6 +312,38 @@ pub(crate) fn has_token(text: &str) -> bool {
     known_format(text).is_some()
 }
 
+/// Scans the message of a commit. Returns what it found, and what only a person may accept, with
+/// the blob that git makes of the marked lines.
+pub(crate) fn message(
+    repo: &Repo,
+    config: &Config,
+    text: &str,
+) -> Result<(Vec<Finding>, BTreeMap<String, String>), String> {
+    let is_marked = |line: &&str| MARKS.iter().any(|m| line.contains(m));
+    let marked: Vec<_> = text.lines().filter(is_marked).collect();
+    let blob = match marked.is_empty() {
+        true => String::new(),
+        false => repo.blob(&marked.join("\n"))?,
+    };
+    let read = |report: &mut Report| {
+        report.notes.clear();
+        report.blob.clone_from(&blob);
+        for (number, line) in text.lines().enumerate() {
+            report.message_line(number + 1, line);
+        }
+    };
+    let mut report = Report::new(repo, config);
+    read(&mut report);
+    if report.has_secret {
+        // Only now it matters what the repo decided for gitleaks, which takes git to read.
+        report = Report::with_gitleaks(repo, config)?;
+        read(&mut report);
+    }
+    let marked = std::mem::take(&mut report.marked);
+    let next = "take the secret out of the message. If it is not one, end its line with `cz:allow`, which a person has to approve";
+    Ok((report.done_with(next), marked))
+}
+
 /// Scans text that is about to be published. `place` names it in the findings.
 pub fn text(repo: &Repo, config: &Config, place: &str, text: &str) -> Vec<Finding> {
     let mut report = Report::new(repo, config);
@@ -324,7 +362,7 @@ pub fn unpushed(repo: &Repo, config: &Config) -> Result<Vec<Finding>, String> {
 pub fn unpushed_from(repo: &Repo, config: &Config, tip: &str) -> Result<Vec<Finding>, String> {
     let mut report = Report::with_gitleaks(repo, config)?;
     if repo.has_ref(tip) {
-        let range = ["--diff-filter=ACMRT", tip, "--not", "--remotes"];
+        let range = [tip, "--not", "--remotes"];
         report.lines(&[&LOG[..], &range].concat())?;
         let new = format!("--log-opts={tip} --not --remotes");
         report.run_gitleaks(&["git", &new])?;
@@ -595,6 +633,8 @@ impl<'a> Report<'a> {
         let mut added = 0usize;
         // A merge has a column of signs for each parent.
         let mut signs = 1;
+        // Lines read of a commit message, while in one.
+        let mut told = None;
         let mut buffer = Vec::new();
         while let Some(whole) = read_part(&mut input, &mut buffer)? {
             let line = decode(&buffer);
@@ -610,6 +650,10 @@ impl<'a> Report<'a> {
                     number += 1;
                     added -= 1;
                 }
+            } else if let (Some(count), Some(text)) = (told.as_mut(), line.strip_prefix(' ')) {
+                *count += 1;
+                (path, number) = (MESSAGE.into(), *count + 1);
+                self.message_line(*count, text);
             } else if let Some((_, new)) =
                 line.strip_prefix("index ").and_then(|i| i.split_once(".."))
             {
@@ -622,15 +666,19 @@ impl<'a> Report<'a> {
                 (number, added) = (start, count);
                 signs = line.bytes().take_while(|&b| b == b'@').count() - 1;
             } else if let Some(name) = line.strip_prefix("diff --cc ") {
+                told = None;
                 path = name.trim_matches('"').into();
                 skip = self.allowed(name);
             } else if line == "Binary files differ" && !skip {
                 self.not_shown(&path);
             } else if let Some(commit) = line.strip_prefix("commit ") {
-                self.commit = Some(commit.into());
+                (self.commit, told) = (Some(commit.into()), Some(0));
+            } else if line.starts_with("diff --") {
+                told = None;
             }
             if !whole {
-                let place = (is_added && !skip).then_some((path.as_str(), number - 1));
+                let is_told = told.is_some_and(|count| count > 0);
+                let place = (is_told || (is_added && !skip)).then_some((path.as_str(), number - 1));
                 self.rest_of_line(&mut input, &mut buffer, place)?;
             }
         }
@@ -735,7 +783,27 @@ impl<'a> Report<'a> {
             } else {
                 (level, "")
             };
-            self.insert(format!("{path}:{number}"), level, format!("{what}{end}"));
+            self.insert(self.place(path, number), level, format!("{what}{end}"));
+        }
+    }
+
+    fn message_line(&mut self, number: usize, text: &str) {
+        // `Signed-off-by:` and the like are there to hold an address.
+        let key = text.split_once(": ").map(|t| t.0.to_ascii_lowercase());
+        if key.is_some_and(|k| k == "cc" || (k.ends_with("-by") && !k.contains(' '))) {
+            self.secret(MESSAGE, number, text);
+        } else {
+            self.line(MESSAGE, number, text);
+        }
+    }
+
+    /// Where a finding is. Of a past message, the commit has to be in it.
+    fn place(&self, path: &str, number: usize) -> String {
+        match &self.commit {
+            Some(commit) if path == MESSAGE || self.leaks.is_some() => {
+                format!("{}:{path}:{number}", commit.get(..12).unwrap_or(commit))
+            }
+            _ => format!("{path}:{number}"),
         }
     }
 
@@ -807,7 +875,7 @@ impl<'a> Report<'a> {
             _ => (level, ""),
         };
         self.has_secret |= level == Level::Block;
-        self.insert(format!("{path}:{number}"), level, format!("{what}{end}"));
+        self.insert(self.place(path, number), level, format!("{what}{end}"));
     }
 
     /// `done`, and after a secret also what to do about it.

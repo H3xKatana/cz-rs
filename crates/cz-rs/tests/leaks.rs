@@ -675,3 +675,142 @@ fn l10_repeated_input_stays_cheap() {
         assert!(start.elapsed().as_secs() < 30, "{part}");
     }
 }
+
+#[test]
+fn l11_a_secret_in_the_message_stops_the_commit() {
+    let r = Repo::new();
+    r.passes(&["setup", "--agent", "claude"]);
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qnm", "chore: hooks"]);
+    r.add("a", "1\n");
+    let (subject, body) = (format!("use {}", token()), format!("Why:\n{}", token()));
+    let whole = format!("fix: use {}", token());
+    let trailer = format!("fix: use it\n\nwhy\n\nKey: {}", token());
+    let first = "commit message:1: GitHub token";
+    for (args, why) in [
+        (&["--type", "fix", "--subject", &subject][..], first),
+        (
+            &["--type", "fix", "--subject", &subject, "--dry-run"],
+            first,
+        ),
+        (&["-m", &whole], first),
+        // Another mistake in the same line does not bring the text back.
+        (&["-m", &whole.replace("fix", "Fixed")], first),
+        (&["-m", &trailer], "commit message:5: GitHub token"),
+        (
+            &["--type", "fix", "--subject", "use it", "--body", &body],
+            "commit message:4: GitHub token",
+        ),
+    ] {
+        let o = r.cz(&[&["commit"], args].concat());
+        let shown = out(&o) + &err(&o);
+        assert_eq!(o.status.code(), Some(1), "{args:?} {shown}");
+        assert!(shown.contains(why) && !shown.contains(BODY), "{shown}");
+        assert!(shown.contains("out of the message"), "{shown}");
+    }
+    // Git alone, through the hook.
+    let o = r.git(&["commit", "-qm", &whole]);
+    let shown = out(&o) + &err(&o);
+    assert!(!o.status.success() && shown.contains(first), "{shown}");
+    assert!(!shown.contains(BODY), "{shown}");
+    // The last attempt is kept, so only the subject has to be sent again.
+    r.fails(&["commit", "-m", &whole], 1, first);
+    r.passes(&["commit", "--retry", "--subject", "use the store"]);
+    // A retry that cannot go on does not repeat the text either.
+    r.add("a", "2\n");
+    r.fails(&["commit", "-m", &whole.replace("fix", "Fixed")], 1, first);
+    let shown = r.fails(&["commit", "--retry"], 1, first);
+    r.git(&["commit", "-qnm", "chore: other"]);
+    let shown = shown + &r.fails(&["commit", "--retry"], 1, first);
+    assert!(!shown.contains(BODY), "{shown}");
+}
+
+#[test]
+fn l11_the_message_follows_the_rules_for_files() {
+    let r = Repo::new();
+    r.user_config("[rules]\nsecret = \"warn\"\n");
+    r.add("a", "1\n");
+    let whole = format!("fix: use {}", token());
+    let shown = r.passes(&["commit", "-m", &whole]);
+    assert!(shown.contains("warning: commit message:1: GitHub token"));
+    assert!(!shown.contains(BODY), "{shown}");
+    // An address in a credit line belongs there.
+    r.user_config("");
+    r.add("a", "2\n");
+    let people = "fix: ask first\n\nAsk jane@acme.io\n\nSigned-off-by: Jo <jo@acme.io>";
+    let shown = r.passes(&["commit", "-m", people]);
+    assert!(shown.contains("commit message:3: email address"), "{shown}");
+    assert!(!shown.contains("commit message:5"), "{shown}");
+}
+
+#[cfg(unix)]
+#[test]
+fn l11_only_a_person_accepts_a_marked_line_of_a_message() {
+    let r = Repo::new();
+    r.passes(&["setup", "--agent", "claude"]);
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qnm", "chore: hooks"]);
+    r.add("a.py", "1\n");
+    let text = |line: &str| format!("fix: explain the sample\n\n{line}");
+    let (one, other) = (text(marked().trim()), text(swapped().trim()));
+    r.fails(&["commit", "-m", &one], 5, "cz-rs approve");
+    let shown = r.approve("y");
+    assert!(shown.contains("commit message:3: GitHub token"), "{shown}");
+    r.fails(&["commit", "-m", &other], 5, "cz-rs approve");
+    r.approve("y");
+    // A trailer that git adds is no other message.
+    r.passes(&["commit", "-m", &other, "--", "--signoff"]);
+    // A file and the message, each with a mark, through the hooks alone.
+    r.add("a.py", &marked());
+    let commit = ["commit", "-qm", &one];
+    for _ in 0..2 {
+        let o = r.git(&commit);
+        assert!(err(&o).contains("cz-rs approve"), "{}", err(&o));
+        r.approve("y");
+    }
+    let o = r.git(&commit);
+    assert!(o.status.success(), "{}", err(&o));
+}
+
+#[test]
+fn l11_scans_the_messages_of_past_commits() {
+    let r = Repo::new();
+    let start = out(&r.git(&["rev-parse", "HEAD"]));
+    let text = format!(
+        "chore: go\n\ncommit x\ndiff --git a b\n+++ c\n@@ -0,0 +1,9 @@\n{}",
+        token()
+    );
+    // One commit only deletes, one changes nothing.
+    r.git(&["rm", "-q", "base"]);
+    r.git(&["commit", "-qnm", &text]);
+    r.git(&[
+        "commit",
+        "-qn",
+        "--allow-empty",
+        "-m",
+        &format!("chore: {}", token()),
+    ]);
+    let ids = out(&r.git(&["log", "--format=%H", "-2"]));
+    let mut ids = ids.lines().map(|id| &id[..12]);
+    let (empty, deletes) = (ids.next().unwrap(), ids.next().unwrap());
+    let places = [
+        format!("{empty}:commit message:1"),
+        format!("{deletes}:commit message:7"),
+    ];
+    for args in [&["scan", "--history"][..], &["scan", &format!("{start}..")]] {
+        let shown = r.fails(args, 1, &format!("{}: GitHub token", places[0]));
+        assert!(shown.contains(&format!("{}: GitHub token", places[1])));
+        assert_eq!(shown.matches("GitHub token").count(), 2, "{shown}");
+    }
+    let config = cz_core::config::from_layers(&[]).unwrap();
+    let found = scan::unpushed(&cz_core::Repo::at(r.0.path()), &config).unwrap();
+    let place = format!("{}: GitHub token", places[1]);
+    assert!(found.iter().any(|f| f.text == place), "{found:?}");
+    r.user_config(&format!(
+        "[scan]\naccept = [\"{}\", \"{}\"]\n",
+        places[0], places[1]
+    ));
+    assert!(r
+        .passes(&["scan", "--history"])
+        .contains("accepted in the config"));
+}

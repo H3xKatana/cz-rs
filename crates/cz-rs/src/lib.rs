@@ -458,6 +458,7 @@ fn commit(repo: &Repo, args: CommitArgs) -> Result<i32, Error> {
     } else if args.dry_run {
         // Nothing is kept, so there is nothing to retry.
         let message = message(repo, &args, &config).map_err(|e| Error::Other(e.to_string()))?;
+        warn(&commit::scan_message(repo, &config, &message.render())?);
         let (message, warnings) = commit::prepare(&config, &message)?;
         warn(&warnings);
         print!("{}", message.render());
