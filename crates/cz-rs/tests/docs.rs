@@ -6,19 +6,80 @@ fn read(path: &str) -> String {
     fs::read_to_string(root.join(path)).unwrap()
 }
 
-#[test]
-fn every_setting_and_rule_is_documented() {
+/// The built-in configuration, as text.
+fn defaults() -> String {
     let source = read("crates/cz-core/src/config.rs");
     let defaults = source.split_once("DEFAULTS: &str = r#\"").unwrap().1;
-    let defaults = defaults.split_once("\"#;").unwrap().0;
+    defaults.split_once("\"#;").unwrap().0.to_owned()
+}
+
+#[test]
+fn every_setting_and_rule_is_documented() {
+    let defaults = defaults();
     let page = read("docs/configuration.md");
-    assert!(page.contains(defaults), "the Defaults block is out of date");
+    assert!(
+        page.contains(&defaults),
+        "the Defaults block is out of date"
+    );
     let rules = read("docs/rules.md");
     for line in defaults.split_once("[rules]\n").unwrap().1.lines() {
         let (name, level) = line.split_once(" = ").unwrap();
         let level = level.trim_matches('"');
         let entry = format!("### `{name}`\n\nDefault: `{level}`.");
         assert!(rules.contains(&entry), "rules.md lacks: {entry}");
+    }
+}
+
+/// Each setting with its table, such as `[pr]` and `max_lines = 1000`, without comments.
+/// The name in `[jobs.lint]` is free, so that table counts as `[jobs.*]`.
+fn settings(toml: &str) -> Vec<(String, String)> {
+    let mut table = String::new();
+    let mut found = Vec::new();
+    for line in toml.lines() {
+        let line = line.split("  #").next().unwrap().trim();
+        if let Some((kind, _)) = line.strip_prefix('[').and_then(|l| l.split_once('.')) {
+            table = format!("[{kind}.*]");
+        } else if line.starts_with('[') {
+            table = line.to_owned();
+        } else if line.contains(" = ") && !line.starts_with('#') {
+            found.push((table.clone(), line.to_owned()));
+        }
+    }
+    found
+}
+
+#[test]
+fn the_full_example_has_every_setting() {
+    let example = settings(&read("docs/examples/full/cz-rs.toml"));
+    for (table, line) in settings(&defaults()) {
+        // An empty table has nothing to show, so the example fills it.
+        let shown = match line.strip_suffix(" = {}") {
+            Some("hosts") => example.iter().any(|(t, _)| t == "[hosts]"),
+            Some("tokens") => example.iter().any(|(t, _)| t == "[scan.*]"),
+            Some(name) => example.iter().any(|(t, _)| *t == format!("[{name}.*]")),
+            None => example.contains(&(table.clone(), line.clone())),
+        };
+        assert!(shown, "the full example lacks {table} {line}");
+    }
+    for (table, file, name) in [
+        ("[jobs.*]", "jobs", "Job"),
+        ("[protect.*]", "protect", "Branch"),
+        ("[identity.*]", "config", "Person"),
+    ] {
+        let source = read(&format!("crates/cz-core/src/{file}.rs"));
+        let fields = source
+            .split_once(&format!("pub struct {name} {{\n"))
+            .unwrap()
+            .1;
+        let fields = fields.split("\n}").next().unwrap().lines();
+        for field in fields.filter_map(|l| l.trim().strip_prefix("pub ")) {
+            let start = format!("{} = ", field.split(':').next().unwrap());
+            let shown = |(t, line): &(String, String)| t == table && line.starts_with(&start);
+            assert!(
+                example.iter().any(shown),
+                "the full example lacks {table} {start}"
+            );
+        }
     }
 }
 
@@ -72,7 +133,7 @@ fn every_example_configuration_is_accepted() {
             }
         }
     }
-    assert!(count >= 7, "found only {count} examples");
+    assert!(count >= 8, "found only {count} examples");
 }
 
 fn accept(example: &Path) {

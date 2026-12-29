@@ -1,6 +1,6 @@
 # Examples
 
-Ready-made files for common situations. Each one sets only what differs from the [defaults](../configuration.md#defaults).
+Ready-made files for common situations. Each one sets only what differs from the [defaults](../configuration.md#defaults), except the [full file](full/cz-rs.toml), which shows every setting.
 
 | You are | Copy this | What it does |
 |---|---|---|
@@ -12,6 +12,7 @@ Ready-made files for common situations. Each one sets only what differs from the
 | A team with several projects in one repo | [monorepo/cz-rs.toml](monorepo/cz-rs.toml) | One scope for each folder, and jobs only for the folders that changed |
 | Coming from lefthook | [lefthook.yml](from-lefthook/lefthook.yml), [cz-rs.toml](from-lefthook/cz-rs.toml) | The same jobs before and after `cz-rs import` |
 | Checking pull requests on GitHub | [github-actions/cz-rs.yml](github-actions/cz-rs.yml) | One step: looks for secrets in each commit, checks the title and runs your jobs |
+| Looking for a setting | [full/cz-rs.toml](full/cz-rs.toml) | Every setting with its default, the other values and an example. Copy the parts you need |
 | Telling agents how to work | [agents/AGENTS.md](agents/AGENTS.md) | A short section for your `AGENTS.md` or `CLAUDE.md` |
 | Running several subagents | [agents/AGENTS-subagents.md](agents/AGENTS-subagents.md) | Goes below the section above: who commits, who publishes |
 
