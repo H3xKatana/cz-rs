@@ -194,6 +194,8 @@ pub(crate) struct Plan {
     pub edits_rules: bool,
     /// Where the text of each `QUERY` is: a file, or `None` when that is not known.
     pub queries: Vec<Option<String>>,
+    /// What its publishing steps name that can be a file, seen from where it starts.
+    pub files: Vec<PathBuf>,
     chained: bool,
 }
 
@@ -227,6 +229,7 @@ pub(crate) fn plan(command: &str) -> Plan {
         takes_rules: false,
         edits_rules: false,
         queries: Vec::new(),
+        files: Vec::new(),
         chained: is_chain(&parser.done),
     };
     // Where each shell is after its last `cd`. `None` once that is unclear.
@@ -276,6 +279,13 @@ pub(crate) fn plan(command: &str) -> Plan {
                 }
                 _ => dir.clone(),
             };
+            if !matches!(name, "git" | "cz" | "cz-rs") {
+                let from = place.as_deref().unwrap_or(Path::new(""));
+                let words = args.iter().map(|a| named_file(a));
+                let files = words.chain(piped.and_then(shown)).filter(|f| is_place(f));
+                let files = files.map(|file| enter(from, Path::new(file)));
+                plan.files.extend(files.take(MAX_FILES - plan.files.len()));
+            }
             plan.visit(place);
         }
         edited |= edits_rules(name, args, command);
@@ -369,6 +379,14 @@ pub(crate) fn plan(command: &str) -> Plan {
     plan
 }
 
+/// The file that an argument can name: `n.md`, `--notes-file=n.md`, `body=@n.md`, `app.zip#Label`.
+fn named_file(arg: &str) -> &str {
+    let text = arg.split_once('=').map_or(arg, |(_, value)| value);
+    let text = text.strip_prefix("-F").unwrap_or(text);
+    let text = text.strip_prefix('@').unwrap_or(text);
+    text.split('#').next().unwrap_or_default()
+}
+
 /// The file that a plain `cat` prints.
 fn shown(command: &Simple) -> Option<&str> {
     match command.words.as_slice() {
@@ -397,6 +415,8 @@ fn edits_rules(name: &str, args: &[String], command: &Simple) -> bool {
 
 /// Longer paths come from repeated input, not from people.
 const MAX_PATH: usize = 1000;
+/// Files that one approval covers.
+const MAX_FILES: usize = 100;
 /// Checking a folder costs a few git processes.
 const MAX_PLACES: usize = 4;
 

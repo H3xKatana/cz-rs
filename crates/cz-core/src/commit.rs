@@ -115,7 +115,7 @@ fn agree_to(
     if approve::agreed(repo, &text, &blobs)? {
         return Ok(());
     }
-    approve::ask_about(repo, &text, &blobs)?;
+    approve::ask_about(repo, &text, &blobs, &[])?;
     if let Some(agrees) = person {
         let mut shown = approve::pending(repo)?;
         shown.retain(|r| r.command == text);

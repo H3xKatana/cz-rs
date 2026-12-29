@@ -921,3 +921,87 @@ fn an_approval_belongs_to_the_repo_a_command_enters() {
     let (_, reason) = there.decide(&command, event);
     assert!(reason.contains("approve`"), "{reason}");
 }
+
+// What an approval covers
+
+#[test]
+fn an_approval_covers_where_a_push_goes() {
+    let codex = || json!({"turn_id": "t"});
+    let r = Repo::new();
+    r.git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://me:hidden@git.example.com/a/b",
+    ]);
+    let command = "git push -u origin main";
+    assert_eq!(r.decide(command, codex()).0, "deny");
+    let shown = r.approve("y");
+    assert!(
+        shown.contains("remote origin: https://git.example.com/a/b"),
+        "{shown}"
+    );
+    assert!(!shown.contains("hidden"), "{shown}");
+    let elsewhere = "https://other.example.com/a/b";
+    r.git(&["remote", "set-url", "--push", "origin", elsewhere]);
+    assert_eq!(r.decide(command, codex()).0, "deny", "another address");
+    assert!(r.approve("y").contains(elsewhere));
+    r.git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "https://git.example.com/fetch",
+    ]);
+    assert_eq!(r.decide(command, codex()).0, "", "a push does not go there");
+}
+
+#[test]
+fn an_approval_covers_the_files_a_command_names() {
+    let codex = || json!({"turn_id": "t"});
+    let r = Repo::new();
+    r.write("app.zip", "one");
+    r.write("sub/n.md", "one");
+    for (command, file) in [
+        ("gh release create v1 -F sub/n.md", "sub/n.md"),
+        ("gh release create v1 --notes-file=sub/n.md", "sub/n.md"),
+        ("gh release upload v1 'app.zip#For Linux'", "app.zip"),
+        ("cd sub && gh pr comment 1 --body-file n.md", "sub/n.md"),
+        ("gh api repos/a/b/issues -F body=@sub/n.md", "sub/n.md"),
+        ("gh api repos/a/b/issues --input sub/n.md", "sub/n.md"),
+        ("cat sub/n.md | gh issue comment 1 -F -", "sub/n.md"),
+    ] {
+        r.write(file, "one");
+        assert_eq!(r.decide(command, codex()).0, "deny", "{command}");
+        let shown = r.approve("y");
+        assert!(shown.contains(&format!("file {file}: content ")), "{shown}");
+        r.write(file, "two");
+        assert_eq!(r.decide(command, codex()).0, "deny", "{command}");
+        r.write(file, "one");
+        r.decide(command, codex());
+        r.approve("y");
+        // The same text again is no change.
+        r.write(file, "one");
+        assert_eq!(r.decide(command, codex()).0, "", "{command}");
+    }
+    // A file that was not there when the person looked.
+    let command = "gh release create v1 -F late.md";
+    r.decide(command, codex());
+    r.approve("y");
+    r.write("late.md", "x");
+    assert_eq!(r.decide(command, codex()).0, "deny");
+}
+
+#[test]
+fn an_approval_covers_the_commit_in_every_folder() {
+    let codex = || json!({"turn_id": "t"});
+    let (here, there) = (Repo::new(), Repo::new());
+    let command = format!("git push && git -C {} push", there.path().display());
+    here.decide(&command, codex());
+    let shown = here.approve("y");
+    assert!(shown.contains(" at "), "{shown}");
+    there.stage("later");
+    there.git(&["commit", "-qm", "feat: added after the yes"]);
+    assert_eq!(here.decide(&command, codex()).0, "deny");
+    here.approve("y");
+    assert_eq!(here.decide(&command, codex()).0, "");
+}

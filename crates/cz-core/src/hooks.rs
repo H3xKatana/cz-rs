@@ -126,7 +126,8 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
         stops.retain(|stop| *stop != guard::QUERY);
     }
     let commits = raw || stops.contains(&Stop::Commit);
-    let asks_twice = stops.contains(&guard::PUSHES) && stops.contains(&guard::OPENS_PR);
+    let pushes = stops.contains(&guard::PUSHES);
+    let asks_twice = pushes && stops.contains(&guard::OPENS_PR);
     // Claude Code and Codex send `agent_id` only for a subagent.
     let subagent = event["agent_id"].as_str().is_some_and(|id| !id.is_empty());
     let (mut asks, mut own) = (Vec::new(), Vec::new());
@@ -176,7 +177,10 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
         Err(reason) => return Some(answer("deny", &reason)),
         Ok(warning) => warning.map_or(String::new(), |text| format!(". Note: {text}")),
     };
-    if config.rules.approval == Level::Off || approve::take(&repo, command).unwrap_or(false) {
+    let about = || approve::subject(&base, &places, pushes, &plan.files);
+    if config.rules.approval == Level::Off
+        || approve::take_about(&repo, command, about).unwrap_or(false)
+    {
         return None;
     }
     if asks_twice {
@@ -200,7 +204,7 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
         let why = "There is no repo here to keep an approval in. Run it inside the repo it is about, or ask the user to run it.";
         return Some(answer("deny", why));
     }
-    if let Err(e) = approve::ask(&repo, command) {
+    if let Err(e) = approve::ask_about(&repo, command, &[], &about()) {
         return Some(answer("deny", &short(&e.to_string())));
     }
     let what = brief(&asks);

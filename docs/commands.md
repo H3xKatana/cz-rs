@@ -165,7 +165,11 @@ Reads the git hooks, the agent hooks, the configuration, the author and the logi
 
 Shows what an agent asked to do and asks for a yes or no. It needs a terminal, and the guard refuses it when an agent runs it.
 
-It shows the exact command, the branch, up to 21 commits that no remote has, and what the scanner finds in them.
+It shows the exact command, the branch, up to 21 commits that no remote has, and what the scanner finds in them. It also shows what the command depends on, and a change of it needs a new yes:
+
+- for a push, the push address of each remote, without a login
+- for each file the command names, up to 100, a short hash of its content (over 10 MB, its size and time)
+- when the command enters several folders, the commit and branch in each
 
 A request is kept in the repo that the command enters. After `cd ../api && git push`, run `cz-rs -C ../api approve`. The agent is told the exact line.
 

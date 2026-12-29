@@ -175,11 +175,16 @@ impl Repo {
         if to.as_os_str().is_empty() {
             return Some(self.clone());
         }
-        let dir = match to.strip_prefix("~") {
-            Ok(rest) => PathBuf::from(env::var_os("HOME")?).join(rest),
-            Err(_) => self.dir.join(to),
-        };
+        let dir = self.path_to(to)?;
         dir.is_dir().then(|| Self::at(dir))
+    }
+
+    /// A path as a shell in this folder reads it.
+    pub(crate) fn path_to(&self, path: &Path) -> Option<PathBuf> {
+        Some(match path.strip_prefix("~") {
+            Ok(rest) => PathBuf::from(env::var_os("HOME")?).join(rest),
+            Err(_) => self.dir.join(path),
+        })
     }
 
     pub fn root(&self) -> Result<PathBuf, String> {

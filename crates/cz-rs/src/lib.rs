@@ -787,6 +787,12 @@ fn approve(repo: &Repo) -> Result<i32, Error> {
             println!("  in {}:", printable(&request.dir));
         }
         println!("  {}\n", printable(&request.command));
+        for line in &request.about {
+            println!("  {}", printable(line));
+        }
+        if !request.about.is_empty() {
+            println!();
+        }
     }
     if !context.commits.is_empty() {
         println!("Commits not on any remote:");

@@ -24,6 +24,9 @@ pub struct Request {
     /// The git blobs that the yes is about, when it is about files. Other content needs another.
     #[serde(default)]
     blobs: Vec<String>,
+    /// What else the yes is about, shown to the person. A change of it needs another yes.
+    #[serde(default)]
+    pub about: Vec<String>,
     #[serde(default)]
     asked_at: u64,
     /// Set only in the file, where the newest request holds the ones asked before it.
@@ -113,11 +116,82 @@ pub fn pending(repo: &Repo) -> Result<Vec<Request>, Error> {
 /// Records what the agent asked for, so the person can see it. Requests made at the same commit
 /// within ten minutes wait together. An answer closes that set: what is left of it ends here.
 pub fn ask(repo: &Repo, command: &str) -> Result<(), Error> {
-    ask_about(repo, command, &[])
+    ask_about(repo, command, &[], &[])
 }
 
-/// `ask`, for the content of these git blobs only.
-pub(crate) fn ask_about(repo: &Repo, command: &str, blobs: &[String]) -> Result<(), Error> {
+/// What a command depends on besides the commit and its own text: where the remotes lead, what is
+/// in the files it names, and the commit in each folder when it enters several.
+pub(crate) fn subject(
+    base: &Repo,
+    places: &[Repo],
+    pushes: bool,
+    files: &[PathBuf],
+) -> Vec<String> {
+    let mut about = Vec::new();
+    for place in places {
+        let of = match places.len() {
+            0 | 1 => String::new(),
+            _ => {
+                let name = place.dir().strip_prefix(base.dir()).unwrap_or(place.dir());
+                let name = name.display();
+                about.push(format!(
+                    "folder ./{name} at {}, {}",
+                    place.head(),
+                    branch(place)
+                ));
+                format!(" of ./{name}")
+            }
+        };
+        let remotes = pushes.then(|| place.output(&["remote", "-v"]).unwrap_or_default());
+        for line in remotes.iter().flat_map(|r| r.lines()) {
+            if let Some((name, url)) = line
+                .split_once('\t')
+                .and_then(|(name, rest)| Some((name, rest.split_once(" (push)")?.0)))
+            {
+                about.push(format!("remote {name}{of}: {}", without_login(url)));
+            }
+        }
+    }
+    for file in files {
+        if let Some(state) = base.path_to(file).and_then(|path| state(base, &path)) {
+            about.push(format!("file {}: {state}", file.display()));
+        }
+    }
+    about
+}
+
+/// What tells one content of a file from another. `None` without such a file.
+fn state(repo: &Repo, path: &Path) -> Option<String> {
+    let known = fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
+    // Reading a large file would make the agent wait.
+    if known.len() > 10 << 20 {
+        let changed = known.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        return Some(format!(
+            "{} bytes, changed at {}",
+            known.len(),
+            changed.as_nanos()
+        ));
+    }
+    let hash = repo.output(&["hash-object", "--no-filters", "--", path.to_str()?]);
+    Some(format!("content {}", hash.ok()?.get(..12)?))
+}
+
+fn without_login(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.into();
+    };
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = host.rsplit('@').next().unwrap_or(host);
+    format!("{scheme}://{host}{path}")
+}
+
+/// `ask`, for the content of these git blobs and for this `subject` only.
+pub(crate) fn ask_about(
+    repo: &Repo,
+    command: &str,
+    blobs: &[String],
+    about: &[String],
+) -> Result<(), Error> {
     let request = Request {
         command: command.into(),
         head: repo.head(),
@@ -125,6 +199,7 @@ pub(crate) fn ask_about(repo: &Repo, command: &str, blobs: &[String]) -> Result<
         dir: dir(repo),
         approved_at: None,
         blobs: blobs.into(),
+        about: about.into(),
         asked_at: now(),
         earlier: Vec::new(),
     };
@@ -161,6 +236,15 @@ pub(crate) fn agreed(repo: &Repo, text: &str, blobs: &[String]) -> Result<bool, 
 
 /// Uses up the approval for this command. False when there is none, or it no longer applies.
 pub fn take(repo: &Repo, command: &str) -> Result<bool, Error> {
+    take_about(repo, command, Vec::new)
+}
+
+/// `take`, when the `subject` is still what the person saw. It is only looked up when needed.
+pub(crate) fn take_about(
+    repo: &Repo,
+    command: &str,
+    about: impl Fn() -> Vec<String>,
+) -> Result<bool, Error> {
     let (head, branch, dir) = (repo.head(), branch(repo), dir(repo));
     let applies = |request: &Request| {
         // An approval from the future means the clock was set back, so its age is unknown.
@@ -169,6 +253,7 @@ pub fn take(repo: &Repo, command: &str) -> Result<bool, Error> {
             && request.command == command
             && request.is_here(&head, &branch)
             && request.dir == dir
+            && request.about == about()
     };
     update(repo, |all| {
         let found = all.iter().position(applies);
