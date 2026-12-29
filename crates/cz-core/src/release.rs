@@ -8,14 +8,15 @@ use crate::{
     flow::{self, Base},
     git::at,
     host::{self, State},
-    undo,
+    setup, undo,
     versions::{self, Version},
     Config, Error, Message, Repo,
 };
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -386,6 +387,55 @@ fn refuse(plan: &Plan) -> Result<(), Error> {
     }
 }
 
+/// What a release is about to write, kept until its commit is made.
+#[derive(Serialize, Deserialize)]
+struct Halfway {
+    head: String,
+    files: Vec<(PathBuf, String)>,
+}
+
+fn halfway(repo: &Repo) -> Result<PathBuf, String> {
+    repo.own_file("CZ_RELEASE")
+}
+
+/// Takes back the files that a killed release wrote and did not commit, so that it can start
+/// again. A file that was changed since stays as it is.
+pub fn recover(repo: &Repo) -> Result<(), Error> {
+    let path = halfway(repo)?;
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Ok(());
+    };
+    // Git may still be making the commit.
+    let _turn = repo.turn()?;
+    let repo = &Repo::at(repo.root()?);
+    let root = repo.root()?;
+    if let Some(half) = serde_json::from_str::<Halfway>(&text)
+        .ok()
+        .filter(|h| h.head == repo.head())
+    {
+        for (name, text) in &half.files {
+            // The last one may have been written only in part.
+            if fs::read(root.join(name)).is_ok_and(|now| text.as_bytes().starts_with(&now)) {
+                put_back(repo, &root, name)?;
+            }
+        }
+    }
+    fs::remove_file(&path).map_err(|e| at(&path, e))?;
+    Ok(())
+}
+
+/// Gives a file the text it has in the last commit.
+fn put_back(repo: &Repo, root: &Path, name: &Path) -> Result<(), String> {
+    let file = name.to_string_lossy();
+    repo.output(&["reset", "--quiet", "--", &file])?;
+    match repo.has_ref(&format!("HEAD:{file}")) {
+        true => repo
+            .output(&["checkout", "--quiet", "--", &file])
+            .map(|_| ()),
+        false => fs::remove_file(root.join(name)).map_err(|e| at(name, e)),
+    }
+}
+
 /// Writes the files and commits them. Puts everything back when the commit is refused.
 fn make_commit(repo: &Repo, config: &Config, plan: &Plan, person: Person) -> Result<(), Error> {
     let root = repo.root()?;
@@ -405,6 +455,13 @@ fn make_commit(repo: &Repo, config: &Config, plan: &Plan, person: Person) -> Res
         let why = format!("{} is not tracked by git. Commit it first", changelog::FILE);
         return Err(Error::Other(why));
     }
+    let half = Halfway {
+        head: repo.head(),
+        files: plan.files.clone(),
+    };
+    let path = halfway(repo)?;
+    let json = serde_json::to_string(&half).map_err(|e| e.to_string())?;
+    setup::write(&path, Some(&json)).map_err(|e| at(&path, e))?;
     let attempt = || {
         for (name, text) in &plan.files {
             let path = root.join(name);
@@ -413,18 +470,14 @@ fn make_commit(repo: &Repo, config: &Config, plan: &Plan, person: Person) -> Res
         git(&["add", "--"])?;
         commit::commit(repo, config, &message, Vec::new(), person).map(|_| ())
     };
-    attempt().inspect_err(|_| {
+    let done = attempt().inspect_err(|_| {
         // The files were clean before, so HEAD has their old text.
-        let _ = git(&["reset", "--quiet", "--"]);
-        for name in &names {
-            let _ = match name == changelog::FILE && !had_changelog {
-                true => fs::remove_file(root.join(changelog::FILE)).map_err(|e| e.to_string()),
-                false => repo
-                    .output(&["checkout", "--quiet", "--", name])
-                    .map(|_| ()),
-            };
+        for (name, _) in &plan.files {
+            let _ = put_back(repo, &root, name);
         }
-    })
+    });
+    let _ = fs::remove_file(path);
+    done
 }
 
 /// Puts the release commit on its own local branch, for a pull request.
@@ -437,7 +490,16 @@ pub fn branch(repo: &Repo, config: &Config, plan: &Plan, person: Person) -> Resu
     }
     let name = format!("release/{}", plan.tag);
     let start = repo.head();
-    repo.output(&["switch", "--quiet", "--no-track", "-c", &name])?;
+    // A killed run may have made the branch, and nothing more.
+    match repo.output(&[
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        &format!("refs/heads/{name}"),
+    ]) {
+        Ok(tip) if tip == start => repo.output(&["switch", "--quiet", &name])?,
+        _ => repo.output(&["switch", "--quiet", "--no-track", "-c", &name])?,
+    };
     if let Err(e) = make_commit(repo, config, plan, person) {
         repo.output(&["switch", "--quiet", &plan.base.branch])?;
         flow::delete_branch(repo, &name, &start)?;

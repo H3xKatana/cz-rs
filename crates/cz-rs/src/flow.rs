@@ -247,6 +247,9 @@ fn release(
     push: Option<&WatchArgs>,
     branch: bool,
 ) -> Result<i32, Error> {
+    if push.is_some() || branch {
+        release::recover(repo)?;
+    }
     let config = config::load(repo)?;
     let plan = release::plan(repo, &config, version)?;
     if let Some(args) = push {

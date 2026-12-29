@@ -382,7 +382,7 @@ Shows the next release: version, files, notes, and what stands in its way. Witho
 | `--timeout` | How long to wait for CI after the push, as `30s`, `15m` or `1h`. Default 15 minutes, at most 2 hours |
 | `--every` | First pause between two looks. Default 10 seconds |
 
-An interrupted release continues when you repeat the command. Your CI builds and uploads the release, started by the tag. Exit codes 3, 4 and 5 after `ok pushed` are about that CI: the release itself is out.
+An interrupted release continues when you repeat the command. If it was `--branch`, go back to the release branch first: `git switch main`. A file you changed in between is left alone, and then the release asks for a clean tree. Your CI builds and uploads the release, started by the tag. Exit codes 3, 4 and 5 after `ok pushed` are about that CI: the release itself is out.
 
 ## `cz-rs pr`
 

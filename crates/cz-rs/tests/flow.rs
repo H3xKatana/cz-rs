@@ -1472,6 +1472,48 @@ fn l6_a_killed_release_continues() {
     assert_eq!(w.remote(&["rev-parse", "v0.1.1^{commit}"]), ready);
 }
 
+#[cfg(target_os = "linux")] // The shim kills its parent, cz-rs.
+#[test]
+fn l6_a_release_killed_before_its_commit_continues() {
+    let w = World::released();
+    let shim = w.0.path().join("bin/git");
+    let half = |args: &[&str]| {
+        if args[1] == "--push" {
+            w.asks(args);
+            w.approve(&w.app());
+        }
+        let kill = "#!/bin/sh\nPATH=\"${PATH#*:}\"\n[ \"$1\" = commit ] && kill -9 $PPID && exit\nexec git \"$@\"\n";
+        w.hook(shim.clone(), kill);
+        let o = w.cz(args);
+        fs::remove_file(&shim).unwrap();
+        assert_eq!(o.status.code(), None, "{} {}", out(&o), err(&o));
+        assert!(!w.git(&["status", "--porcelain"]).is_empty());
+    };
+    // What a person changed since is not taken back.
+    half(&["release", "--push"]);
+    write(w.app().join("CHANGELOG.md"), "mine\n");
+    assert!(w.no(&["release", "--push"]).contains("uncommitted changes"));
+    assert_eq!(w.read("CHANGELOG.md"), "mine\n");
+    w.git(&["reset", "-q", "--hard"]);
+
+    half(&["release", "--branch"]);
+    assert!(w.no(&["release", "--branch"]).contains("git switch main"));
+    assert_eq!(w.git(&["status", "--porcelain"]), "");
+    w.git(&["switch", "-q", "main"]);
+    w.ok(&["release", "--branch"]);
+    w.git(&["switch", "-q", "main"]);
+
+    half(&["release", "--push"]);
+    let o = w.push_release(&["release", "--push"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(w.git(&["status", "--porcelain"]), "");
+    assert_eq!(w.remote(&["tag"]), "v0.1.0\nv0.1.1");
+    assert_eq!(
+        w.remote(&["log", "-1", "--format=%s", "main"]),
+        "chore: release v0.1.1"
+    );
+}
+
 #[test]
 fn l5_approval_is_for_this_version_and_these_notes() {
     let w = World::released();
