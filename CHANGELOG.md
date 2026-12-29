@@ -4,6 +4,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and vers
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-29
+
 ### Added
 
 - A prompt to paste, with which your agent looks at the project, proposes settings, tries them in a copy and explains them before it sets anything up

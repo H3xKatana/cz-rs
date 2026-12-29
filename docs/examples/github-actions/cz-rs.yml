@@ -16,4 +16,4 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # If cz-rs.toml has jobs, install what they call here, for example Node and `npm ci`.
-      - uses: H3xKatana/cz-rs@v0.2.0
+      - uses: H3xKatana/cz-rs@v0.2.1

@@ -66,9 +66,9 @@ Medians of 20 runs on one Linux laptop, in Docker with 4 CPUs and 1 GB. Each com
 
 Without any hooks, a `git commit` takes 1.3 ms here. With `cz-rs` and no job it takes 18 ms.
 
-The commit times are from the code after 0.2.0, which is not released yet. It asks git fewer questions:
+The commit times are from version 0.2.1. It asks git fewer questions than 0.2.0:
 
-| Command, repo of 20 files | 0.2.0 | Now | git processes |
+| Command, repo of 20 files | 0.2.0 | 0.2.1 | git processes |
 |---|---:|---:|---:|
 | `cz-rs commit` with git hooks | 42.1 ms | 36.3 ms | 52 to 44 |
 | `git commit` with git hooks | 21.7 ms | 18.0 ms | 26 to 20 |
@@ -219,7 +219,7 @@ fix/cart-total: clean, 1 ahead, not merged, just now, /srv/shop-worktrees/fix-ca
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: H3xKatana/cz-rs@v0.2.0
+- uses: H3xKatana/cz-rs@v0.2.1
 ```
 
 This looks for secrets in every commit, checks the title, and runs your jobs on the changed files. It needs no token and no other setup, and one run shows every problem. Copy [the whole workflow](docs/examples/github-actions/cz-rs.yml), or read [the options](docs/jobs.md#in-github-actions).

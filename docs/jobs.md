@@ -65,7 +65,7 @@ One step checks a pull request. It installs `cz-rs`, fetches the history it need
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: H3xKatana/cz-rs@v0.2.0
+- uses: H3xKatana/cz-rs@v0.2.1
 ```
 
 If your jobs call other tools, install those before this step. All checks run even when one fails, so one run shows every problem.
