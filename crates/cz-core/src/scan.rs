@@ -940,8 +940,10 @@ fn decode(line: &[u8]) -> Cow<'_, str> {
         line[at] == 0 && !beside && (zero(at.checked_sub(2)) || zero(Some(at + 2)))
     };
     let kept = (0..line.len()).filter(|&at| !is_half(at));
-    let kept: Vec<u8> = kept.map(|at| line[at]).collect();
-    String::from_utf8_lossy(&kept).into_owned().into()
+    // Nothing that counts here is outside ASCII, and one byte for each keeps binary data small.
+    let ascii = |at: usize| if line[at].is_ascii() { line[at] } else { 1 };
+    let kept: String = kept.map(|at| char::from(ascii(at))).collect();
+    kept.into()
 }
 
 /// Start line and count of the added side of `@@ -a,b +c,d @@`, or of the longer form of a merge.
