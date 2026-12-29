@@ -206,9 +206,11 @@ fn known_token(text: &str) -> Option<Secret<'_>> {
             at += 1;
             continue;
         }
-        // In `\nghp_...` and `%20ghp_...` the token starts inside the word.
+        // In `\nghp_...`, `\u0022ghp_...` and `%20ghp_...` the token starts inside the word.
         let skip = match at.checked_sub(1).map(|b| bytes[b]) {
             Some(b'\\') if b"nrt".contains(&bytes[at]) => 1,
+            Some(b'\\') if bytes[at] == b'x' => 3,
+            Some(b'\\') if bytes[at] == b'u' => 5,
             Some(b'%') => 2,
             _ => 0,
         };
@@ -217,24 +219,36 @@ fn known_token(text: &str) -> Option<Secret<'_>> {
         if found.is_some() {
             return found;
         }
-        at += run(&bytes[at..], Word, ANY);
+        let end = at + run(&bytes[at..], Word, ANY);
+        // Behind a word of its own, as in `tok_ghp_...`.
+        let mut inside = (at..end).filter(|&i| bytes[i] == b'_');
+        let found = inside.find_map(|i| {
+            let shape = prefix_at(&text[i + 1..])?;
+            Some(whole(&text[i + 1..], shape))
+        });
+        if found.is_some() {
+            return found;
+        }
+        at = end;
     }
     None
 }
 
 /// The token at the start of `text`.
 fn token_at(text: &str) -> Option<Secret<'_>> {
-    let (kind, rule) = shape_at(text)?;
+    Some(whole(text, shape_at(text)?))
+}
+
+fn whole<'a>(text: &'a str, (kind, rule): (&'static str, &'static str)) -> Secret<'a> {
     // To its end, also where fewer characters were enough to know it.
     let end = |c: char| c.is_whitespace() || "\"'`,;()<>\\".contains(c);
     let value = &text[..text.find(end).unwrap_or(text.len())];
-    Some(Secret { kind, rule, value })
+    Secret { kind, rule, value }
 }
 
-/// What the text starts with, and the gitleaks rule for that.
-fn shape_at(text: &str) -> Option<(&'static str, &'static str)> {
-    let bytes = text.as_bytes();
-    let first = *bytes.first()?;
+/// The format in `TOKENS` that the text starts with.
+fn prefix_at(text: &str) -> Option<(&'static str, &'static str)> {
+    let first = *text.as_bytes().first()?;
     let from = TOKENS.partition_point(|t| t.0.as_bytes()[0] < first);
     for &(prefix, set, least, most, kind, rule) in &TOKENS[from..] {
         if prefix.as_bytes()[0] != first {
@@ -245,6 +259,16 @@ fn shape_at(text: &str) -> Option<(&'static str, &'static str)> {
             return Some((kind, rule));
         }
     }
+    None
+}
+
+/// What the text starts with, and the gitleaks rule for that.
+fn shape_at(text: &str) -> Option<(&'static str, &'static str)> {
+    if let Some(found) = prefix_at(text) {
+        return Some(found);
+    }
+    let bytes = text.as_bytes();
+    let first = *bytes.first()?;
     // Formats that a prefix alone does not tell.
     let part = |at: usize, set| run(bytes.get(at..).unwrap_or_default(), set, 200);
     if bytes.starts_with(b"eyJ") {
@@ -427,7 +451,7 @@ fn assigned_secret<'a>(path: &str, text: &'a str) -> Option<&'a str> {
     if !text.split_whitespace().any(may_hold) {
         return None;
     }
-    if !text.contains(['=', ':']) && !text.contains(" --") {
+    if !text.contains(['=', ':']) && !text.contains(" --") && !text.contains("</") {
         return None;
     }
     let settings = [
@@ -453,6 +477,9 @@ fn assigned_secret<'a>(path: &str, text: &'a str) -> Option<&'a str> {
     if let Some(value) = authorization(text) {
         return Some(value);
     }
+    if let Some(value) = curl_login(text) {
+        return Some(value);
+    }
     let settings = settings.iter().any(|s| name.contains(s));
     let mut start = 0;
     for part in text.split_inclusive([',', ';', '{', '(']) {
@@ -465,6 +492,22 @@ fn assigned_secret<'a>(path: &str, text: &'a str) -> Option<&'a str> {
         if is_flag.is_some_and(|f| f.starts_with("--")) && part[name_end..].starts_with(' ') {
             if let Some(value) = secret_value(&text[from + name_end..], settings) {
                 return Some(value);
+            }
+        }
+        let after = &text[from + name_end..];
+        // `<password>...</password>`
+        let element = after.strip_prefix('>').and_then(|t| t.split_once("</"));
+        if let Some(value) = element.and_then(|(inner, _)| secret_value(inner, true)) {
+            return Some(value);
+        }
+        // `DB_PASSWORD=...` is a setting in any file.
+        let word = |c: char| !is_token_char(c);
+        let word = part[..name_end].rsplit(word).next().unwrap_or_default();
+        if after.starts_with('=') && !word.contains(|c: char| c.is_ascii_lowercase()) {
+            let value = secret_value(after, true);
+            let value = value.filter(|v| switches(v) >= 3 && !v.contains('.'));
+            if value.is_some() {
+                return value;
             }
         }
         // More than one sign, because a type can stand in between: `KEY: &str = "..."`.
@@ -488,6 +531,17 @@ fn authorization(text: &str) -> Option<&str> {
     })
 }
 
+/// `curl -u name:password`
+fn curl_login(text: &str) -> Option<&str> {
+    let (_, options) = text.split_once("curl")?;
+    let mut login = [" -u ", " --user "].iter();
+    let login = login.find_map(|o| options.split_once(o))?.1;
+    let login = login.trim_start_matches(['"', '\'']);
+    let end = login.find(|c: char| c.is_whitespace() || "\"'".contains(c));
+    let (_, password) = login[..end.unwrap_or(login.len())].split_once(':')?;
+    secret_value(password, true)
+}
+
 /// Where a name such as `api_key` ends. Names of things around a secret, such as `token_url`
 /// and `secretName`, don't count, and neither do the one-time tokens of web forms.
 fn secret_name(text: &str) -> Option<usize> {
@@ -496,6 +550,7 @@ fn secret_name(text: &str) -> Option<usize> {
         "password",
         "passwd",
         "passphrase",
+        "pwd",
         "secret",
         "token",
         "api_key",
@@ -520,13 +575,20 @@ fn secret_name(text: &str) -> Option<usize> {
         return None;
     }
     let ends = |name: &&str| {
-        let mut ends = text.match_indices(name).map(|(at, _)| at + name.len());
-        ends.find(|&end| {
+        let mut places = text
+            .match_indices(name)
+            .map(|(at, _)| (at, at + name.len()));
+        let found = places.find(|&(at, end)| {
             let rest = &text[end..];
+            // The number of a token, and the public name of a .NET library.
+            if *name == "token" && (rest.starts_with("_id") || text[..at].ends_with("publickey")) {
+                return false;
+            }
             let rest = rest.strip_prefix('s').unwrap_or(rest);
             let rest = rest.strip_prefix('_').unwrap_or(rest);
             !around.iter().any(|a| rest.starts_with(a))
-        })
+        });
+        found.map(|(_, end)| end)
     };
     names.iter().filter_map(ends).min()
 }
@@ -732,6 +794,41 @@ mod tests {
         }
         let url = format!("https://app:{}@notexample.com/", &value[..16]);
         assert!(secret("a.md", &url).is_some());
+    }
+
+    #[test]
+    fn l3_finds_more_ways_to_write_one() {
+        let (token, value) = (fake("ghp_", 36), |n| fake("", n));
+        for (path, line) in [
+            ("a.py", format!("x = \"tok_{token}\"")),
+            ("a.json", format!("{{\"a\": \"\\u0022{token}\\u0022\"}}")),
+            ("a.js", format!("a = '\\x22{token}'")),
+            ("a.py", format!("DB_PASSWORD={}", value(14))),
+            ("a.py", format!("pwd=\"{}\"", value(20))),
+            ("a.md", format!("curl -u admin:{} https://x.io", value(16))),
+            ("a.md", format!("curl --user 'admin:{}' x.io", value(16))),
+            ("a.xml", format!("<password>{}</password>", value(14))),
+        ] {
+            assert!(secret(path, &line).is_some(), "{path} {line}");
+        }
+    }
+
+    #[test]
+    fn l3_lets_more_lookalikes_pass() {
+        for line in [
+            "token_id = \"6f1c2f1e-8a54-4c1e-9b0e-1f2a3b4c5d6e\"",
+            "<assemblyIdentity name=\"System\" publicKeyToken=\"b77a5c561934e089\" />",
+            "Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089",
+            "pwd = \"/home/app/v2/data1\"",
+            "PWD=/srv/app2/releases/x86_64",
+            "curl -u \"$USER:$PASSWORD_2_FOR_STAGE\" https://x.io",
+            "curl -u admin:admin https://x.io/v1",
+            "<token>refresh_token_expired_v2</token>",
+            "fn f() -> Vec<Token>",
+            "API_TOKEN=FEATURE_FLAG_V2_NAME",
+        ] {
+            assert_eq!(secret("a.py", line), None, "{line}");
+        }
     }
 
     #[test]
