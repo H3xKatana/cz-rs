@@ -1330,7 +1330,7 @@ pub(crate) fn remove(
             main.output(&["switch", "--quiet", &base.branch])?;
         }
         if let Some(path) = &found.worktree {
-            remove_if_safe(main, path, config, options)?;
+            remove_if_safe(main, path, &found.tip, config, options)?;
         }
         match branch {
             "" => Ok(()),
@@ -1368,10 +1368,12 @@ pub(crate) fn move_back(repo: &Repo, path: &Path) -> Result<bool, String> {
 }
 
 /// Moves the worktree away, looks at it again and deletes it. A program that writes to its path
-/// meanwhile finds nothing there, so no file is deleted that nobody looked at.
+/// meanwhile finds nothing there, so no file is deleted that nobody looked at. One that stands
+/// in the folder can no longer commit.
 fn remove_if_safe(
     main: &Repo,
     path: &Path,
+    tip: &str,
     config: &Config,
     options: &FinishOptions,
 ) -> Result<(), String> {
@@ -1398,8 +1400,18 @@ fn remove_if_safe(
     // Git refuses to move a worktree that is locked or has submodules.
     let go = |from: &str, to: &str| main.output(&["worktree", "move", "--", from, to]);
     go(&here, &there)?;
-    let done =
-        unsafe_to_remove(&aside, config, &discard).and_then(|()| remove_worktree(main, &aside));
+    let remove = || {
+        let repo = Repo::at(&aside);
+        let _held =
+            main.hold_head(&repo.own_file("")?, tip)
+                .map_err(|e| match repo.head() == tip {
+                    true => e,
+                    false => "a commit arrived meanwhile. Look again".into(),
+                })?;
+        unsafe_to_remove(&aside, config, &discard)?;
+        remove_worktree(main, &aside)
+    };
+    let done = remove();
     done.map_err(|e| {
         let e = e.replace(&there, &here);
         match go(&there, &here) {

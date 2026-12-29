@@ -2186,6 +2186,47 @@ exit $code
 }
 
 #[test]
+fn f12d_a_commit_made_while_finish_runs_is_not_lost() {
+    // An agent that stands in the folder commits right after it was moved, or right before it
+    // is deleted.
+    for (at, lands) in [("move", true), ("remove", false)] {
+        let w = World::new();
+        w.git(&["worktree", "add", "-q", "--detach", "../cmp"]);
+        let cmp = w.0.path().join("cmp");
+        let late = r#"#!/bin/sh
+PATH="${PATH#*:}"; w="$(cd "$(dirname "$0")/.." && pwd)"
+commit() { cd "$w"/.cmp.cz-rs-* && git commit -q --allow-empty -m "feat: late" && touch "$w/landed"; touch "$w/tried"; }
+[ "$1 $2" = "worktree remove" ] && [ WHEN = remove ] && (commit)
+git "$@"; code=$?
+[ "$1 $2" = "worktree move" ] && [ WHEN = move ] && [ ! -e "$w/tried" ] && (commit)
+exit $code
+"#;
+        let shim = w.0.path().join("bin/git");
+        w.hook(shim.clone(), &late.replace("WHEN", at));
+        let o = w.cz(&["finish", "../cmp"]);
+        fs::remove_file(shim).unwrap();
+        assert!(
+            w.0.path().join("tried").exists(),
+            "{at}: {} {}",
+            out(&o),
+            err(&o)
+        );
+        // The commit landed and stays, or the agent saw it fail.
+        assert_eq!(w.0.path().join("landed").exists(), lands, "{}", err(&o));
+        assert_eq!((o.status.success(), cmp.exists()), (!lands, lands));
+        if lands {
+            assert!(
+                out(&o).contains("a commit arrived meanwhile"),
+                "{}",
+                out(&o)
+            );
+            assert_eq!(w.git_in(&cmp, &["log", "-1", "--format=%s"]), "feat: late");
+            w.git_in(&cmp, &["commit", "-q", "--allow-empty", "-m", "feat: more"]);
+        }
+    }
+}
+
+#[test]
 fn f12d_a_worktree_that_a_killed_finish_moved_comes_back() {
     let w = World::new();
     w.ok(&["start", "feat/a", "-w"]);

@@ -4,7 +4,7 @@ use std::{
     env,
     ffi::OsString,
     fs::{self, File, TryLockError},
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     sync::{mpsc, OnceLock},
@@ -63,6 +63,17 @@ impl Drop for Turn {
     fn drop(&mut self) {
         // A program that a hook left running still has the file open.
         let _ = self.lock.unlock();
+    }
+}
+
+/// Keeps `HEAD` of a worktree where it is. Git holds the lock, and lets go when this is dropped
+/// or the process is killed, because its input ends.
+pub(crate) struct Held(Child);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
     }
 }
 
@@ -209,6 +220,31 @@ impl Repo {
     pub fn head(&self) -> String {
         self.output(&["rev-parse", "--verify", "--quiet", "HEAD"])
             .unwrap_or_default()
+    }
+
+    /// Makes every commit and switch in the worktree with this git directory fail from now on.
+    /// Refuses when its `HEAD` is not at `commit`.
+    pub(crate) fn hold_head(&self, git_dir: &Path, commit: &str) -> Result<Held, String> {
+        let mut command = self.git();
+        command.arg("--git-dir").arg(git_dir);
+        command.args(["update-ref", "--no-deref", "--stdin"]);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let child = command.stderr(Stdio::piped()).spawn().map_err(cannot_run)?;
+        let mut held = Held(child);
+        let ask = format!("start\nverify HEAD {commit}\nprepare\n");
+        // When git stopped already, its message says why.
+        let _ = held.0.stdin.as_mut().map(|i| i.write_all(ask.as_bytes()));
+        let said = BufReader::new(held.0.stdout.take().expect("stdout is piped"));
+        if said
+            .lines()
+            .map_while(Result::ok)
+            .any(|l| l == "prepare: ok")
+        {
+            return Ok(held);
+        }
+        let mut why = String::new();
+        let _ = held.0.stderr.take().map(|mut e| e.read_to_string(&mut why));
+        Err(why.trim().into())
     }
 
     /// Waits until no other `cz-rs commit` runs in this worktree.
