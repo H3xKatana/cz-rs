@@ -49,14 +49,15 @@ impl World {
         self.sh(
             ".",
             &format!(
-                "git clone -q --depth 1 file://{}/origin work",
+                "git clone -q --depth 1 --no-single-branch file://{}/origin work",
                 self.0.path().display()
             ),
         );
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../install/ci.sh");
         let mut c = self.command("work", script.to_str().unwrap());
         c.env_remove("GITHUB_EVENT_NAME").env_remove("GITHUB_SHA");
-        for name in ["CZ_VERSION", "CZ_REF", "CZ_TITLE", "CZ_BASE"] {
+        c.env("CZ_DEFAULT", "main");
+        for name in ["CZ_VERSION", "CZ_TITLE", "CZ_BASE"] {
             c.env(name, "");
         }
         let o = c
@@ -78,7 +79,7 @@ fn a_good_change_passes_with_the_default_checkout() {
     w.commit("b", "b", "feat: add b");
     let (code, text) = w.run(&[("CZ_BASE", &base), ("CZ_TITLE", "feat: add b")]);
     assert_eq!(code, 0, "{text}");
-    for line in ["ok no secrets found", "ok feat: add b", "ok good "] {
+    for line in ["ok no secrets found", "ok title", "ok good "] {
         assert!(text.contains(line), "{text}");
     }
     assert!(!text.contains("error"), "{text}");
@@ -88,10 +89,8 @@ fn a_good_change_passes_with_the_default_checkout() {
 fn one_run_shows_a_removed_secret_a_bad_title_and_a_failed_job() {
     let w = World::new();
     let base = w.commit("cz-rs.toml", JOB, "chore: add a job");
-    let token: String = (0..36)
-        .map(|i| char::from(b'a' + (i * 7 % 26) as u8))
-        .collect();
-    w.commit("key", &format!("ghp_{token}"), "feat: add a key");
+    let token = token();
+    w.commit("key", &token, "feat: add a key");
     w.commit("key", "bad", "fix: remove the key");
     let (code, text) = w.run(&[("CZ_BASE", &base), ("CZ_TITLE", "fixed $(touch pwned)")]);
     assert_eq!(code, 1, "{text}");
@@ -121,13 +120,88 @@ fn a_repo_without_jobs_or_with_jobs_off_passes() {
     assert_eq!(code, 0, "{text}");
 }
 
+/// Not a real token, and built here so that no scanner takes this file for a leak.
+fn token() -> String {
+    let end: String = (0..36)
+        .map(|i| char::from(b'a' + (i * 7 % 26) as u8))
+        .collect();
+    format!("ghp_{end}")
+}
+
 #[test]
-fn a_new_branch_is_checked_as_a_whole() {
+fn a_first_push_is_checked_from_where_the_branch_left_main() {
     let w = World::new();
     w.commit("cz-rs.toml", JOB, "chore: add a job");
-    w.commit("b", "bad", "feat: add b");
-    let (code, text) = w.run(&[("CZ_BASE", &"0".repeat(40))]);
-    assert!(code == 1 && text.contains("failed good "), "{text}");
+    w.commit("old", "bad", "feat: add old");
+    w.sh("origin", "git switch -qc feat/b");
+    w.commit("b", "b", "feat: add b");
+    let zeros = "0".repeat(40);
+    let (code, text) = w.run(&[("CZ_BASE", &zeros)]);
+    assert_eq!(code, 0, "old is not from this branch: {text}");
+    w.commit("key", &token(), "feat: add a key");
+    w.commit("key", "", "fix: remove the key");
+    for base in [zeros.as_str(), &"1".repeat(40), ""] {
+        let (code, text) = w.run(&[("CZ_BASE", base)]);
+        assert!(code == 1 && text.contains("key:1: GitHub token"), "{text}");
+    }
+}
+
+#[test]
+fn a_first_push_of_main_reads_its_whole_history() {
+    let w = World::new();
+    w.commit("key", &token(), "feat: add a key");
+    w.commit("key", "", "fix: remove the key");
+    let (code, text) = w.run(&[]);
+    assert!(code == 1 && text.contains("key:1: GitHub token"), "{text}");
+}
+
+#[test]
+fn a_title_that_only_a_local_commit_may_have_is_refused() {
+    let w = World::new();
+    let base = w.commit("b", "b", "feat: add b");
+    for title in [
+        "#12 fix thing",
+        "  ",
+        "fixup! feat: a",
+        "squash! x",
+        "amend! x",
+    ] {
+        let (code, text) = w.run(&[("CZ_BASE", &base), ("CZ_TITLE", title)]);
+        assert!(
+            code == 1 && text.contains("error: the title"),
+            "{title}: {text}"
+        );
+    }
+}
+
+#[test]
+fn it_installs_the_version_of_the_action_and_then_checks() {
+    let w = World::new();
+    let base = w.commit("b", "b", "feat: add b");
+    let place = format!("releases/download/v{}", env!("CARGO_PKG_VERSION"));
+    fs::create_dir_all(w.at(&place)).unwrap();
+    let bin = Path::new(env!("CARGO_BIN_EXE_cz-rs")).parent().unwrap();
+    let make = format!(
+        "for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-apple-darwin aarch64-apple-darwin; do
+           tar -czf cz-rs-$t.tar.gz -C '{}' cz-rs; done
+         (sha256sum *.gz || shasum -a 256 *.gz) > SHA256SUMS",
+        bin.display()
+    );
+    w.sh(&place, &make);
+    let releases = format!("file://{}", w.at("releases").display());
+    let temp = w.at("temp").display().to_string();
+    let path = std::env::var("PATH").unwrap();
+    let env = [
+        ("PATH", path.as_str()),
+        ("CZ_RS_RELEASES", &releases),
+        ("RUNNER_TEMP", &temp),
+        ("CZ_BASE", &base),
+    ];
+    let (code, text) = w.run(&env);
+    assert_eq!(code, 0, "{text}");
+    for line in [" installed in ", "ok no secrets found"] {
+        assert!(text.contains(line), "{text}");
+    }
 }
 
 #[test]

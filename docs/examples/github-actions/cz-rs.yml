@@ -2,7 +2,10 @@
 # Copy to .github/workflows/cz-rs.yml.
 name: cz-rs
 
-on: pull_request
+on:
+  pull_request:
+    # "edited" runs it again when somebody corrects the title.
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read

@@ -74,9 +74,12 @@ If your jobs call other tools, install those before this step. All checks run ev
 |---|---|---|
 | `jobs` | `true` | Run the jobs in `cz-rs.toml` |
 | `title` | `true` | Check the title, because a squash merge uses it as the commit message. Titles by bots are never checked |
-| `version` | the one after the `@` | Use another version. A `cz-rs` that is already on the runner is used when this is empty |
+| `version` | that of the action | Use another version. If you pin the action to a commit, the program is pinned too. A `cz-rs` that is already on the runner is used when this is empty |
 
-It runs on Linux and macOS runners, for the events `pull_request`, `merge_group` and `push`. It refuses `pull_request_target`, because that event would run code from a pull request with the secrets of your repo. The [example workflow](examples/github-actions/cz-rs.yml) is complete.
+It runs on Linux and macOS runners, for the events `pull_request`, `merge_group` and `push`.
+**What a pull request can change.** The workflow, `cz-rs.toml` with its jobs, `.gitleaks.toml` and a `cz:allow` mark all come from the pull request, and here no person is asked about them. Put `cz-rs.toml`, `.gitleaks*` and `.github/` in `CODEOWNERS` and require the owner's review, or read changes to them yourself.
+
+It refuses `pull_request_target`, because that event would run code from a pull request with the secrets of your repo. The [example workflow](examples/github-actions/cz-rs.yml) is complete, and also runs again when somebody corrects the title.
 
 ## By hand and in other CI
 
