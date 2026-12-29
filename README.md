@@ -124,11 +124,11 @@ Claude Code, opencode and pi ask you in their own dialog. Codex cannot, so you r
 
 | Step | Without | With cz-rs |
 |---|---:|---:|
-| Hook before `ls` | none | 0.9 ms |
-| `git commit`, 20 files | 1.2 ms | 21 ms |
-| `git commit`, 10,000 files | 5 ms | 30 ms |
+| Hook before `ls` | none | 0.8 ms |
+| `git commit`, 20 files | 1.1 ms | 23 ms |
+| `git commit`, 10,000 files | 5 ms | 31 ms |
 
-Medians of 20 runs at commit `6222c3d`, on one Linux laptop in Docker. Repeat them with `just bench`. The [benchmark page](docs/benchmarks.md) has the method and older, more detailed results.
+Medians of 20 runs at commit `78c2ec7`, on one Linux laptop in Docker. Repeat them with `just bench`. The [benchmark page](docs/benchmarks.md) has the method and more results.
 
 ## Limits
 

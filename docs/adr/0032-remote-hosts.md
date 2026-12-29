@@ -30,7 +30,7 @@ The hosts differ in more than names. The sources below were read on the day of t
 ## Options
 
 - **A. A trait in `cz-core`.** One file per host implements it with the host's own program. The compiler says what a new host lacks. A host needs a release of `cz-rs`.
-- **B. A separate command per host,** such as `cz-host-gitlab`, that answers in JSON. Others could add hosts without us. It needs a versioned protocol, one more program to install and to trust, and an answer for a program that is missing or old.
+- **B. A separate command per host,** such as `cz-rs-host-gitlab`, that answers in JSON. Others could add hosts without us. It needs a versioned protocol, one more program to install and to trust, and an answer for a program that is missing or old.
 - **C. Command templates in the configuration.** Adding a host needs no code. A template cannot join two requests, read a log or tell a failed job from a waiting one, and a repo could then choose which command runs on your machine.
 
 ## Decision

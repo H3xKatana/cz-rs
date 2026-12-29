@@ -1,70 +1,69 @@
 # Benchmarks
 
 `cz-rs agent-hook` runs before every shell command of an agent. For a command that is not a commit
-or a publish it takes about 0.6 ms. Starting any program on the same machine takes about 0.3 ms.
+or a publish it takes about 0.8 ms. Starting any program on the same machine takes about 0.3 ms.
 
-Measured on 2026-12-28: Intel Core Ultra 9 275HX, WSL2 (Linux 6.18), Docker 29.10 limited to 4 CPUs
-and 1 GB, git 2.39.5, rustc 1.100.1, release build. "Before" is commit `9a329d0`, "after" is `1657e6c`.
+Measured on 2026-12-29 at commit `78c2ec7`: Intel Core Ultra 9 275HX, WSL2 (Linux 6.18), Docker 29.10
+limited to 4 CPUs and 1 GB, git 2.39.5, rustc 1.100.1, release build.
 
 ## Results
 
-Times are medians in milliseconds, with the middle half of the runs in brackets.
+Times are medians of 20 runs in milliseconds, with the middle half of the runs in brackets.
 
-### Agent hook, 20 runs
+### Agent hook
 
-| Command the agent runs | Before | After | git processes |
-| --- | ---: | ---: | ---: |
-| `ls -la src` | 0.58 (0.56 to 0.66) | 0.62 (0.58 to 0.65) | 0 |
-| `git status` | 0.60 (0.57 to 0.62) | 0.62 (0.60 to 0.63) | 0 |
-| `git commit -m x`, refused | 0.62 (0.58 to 0.71) | 0.62 (0.61 to 0.66) | 0 |
-| `cz-rs commit ...` | 5.17 (4.80 to 5.47) | 4.72 (4.35 to 5.17) | 6 to 5 |
-| `git push`, needs a person | 4.16 (3.98 to 4.45) | 4.22 (4.03 to 4.45) | 5 |
+| Command the agent runs | Time | git processes |
+| --- | ---: | ---: |
+| `ls -la src` | 0.81 (0.77 to 0.90) | 0 |
+| `git status` | 0.88 (0.87 to 0.93) | 0 |
+| `git commit -m x`, refused | 0.84 (0.82 to 0.93) | 0 |
+| `cz-rs commit ...` | 9.24 (9.09 to 9.54) | 12 |
+| `git push`, needs a person | 7.76 (7.49 to 8.16) | 10 |
 
-Only the `cz-rs commit` row changed: one git process less. The first two were slow in an older version:
-at `bdfc94b` they took about 2.9 ms and three git processes, because the hook loaded its config for
-every command. Passing `git status` through `cz-rs status` takes 1.63 ms, plain `git status` 1.09 ms.
+Passing `git status` through `cz-rs status` takes 1.66 ms, plain `git status` 1.07 ms.
 
-Long commands: 4,000 repeated units (40 to 76 kB) take 1.3 to 2.1 ms and at most 5.3 MiB. From
-1,000 to 2,000 to 4,000 units the time never grows faster than the input. Many heredocs on one
-line did before: 0.86, 1.40, 3.19 ms. Now they take 0.78, 1.04, 1.61 ms.
+Long commands: 4,000 repeated units (40 to 76 kB) take 2.8 to 4.9 ms and at most 7.2 MiB. From
+1,000 to 2,000 to 4,000 units the time never grows faster than the input.
 
 ### Checks and commits
 
-Runs: 20 for the first two repos, 6 for many files, 12 for the large diff. "Hooks" means that
-`cz-rs setup` installed the git hooks. The last column counts git processes.
+"Hooks" means that `cz-rs setup` installed the git hooks. The last column counts git processes.
 
-| Repo and command | Before | After | git processes |
-| --- | ---: | ---: | ---: |
-| **Small**: 20 files, 1 staged | | | |
-| `git commit`, no hooks | | 1.06 (1.02 to 1.16) | 1 |
-| `cz-rs check` | 13.4 (13.1 to 14.6) | 10.1 (9.36 to 10.7) | 18 to 12 |
-| `cz-rs pre-commit` | 11.9 (11.2 to 13.2) | 9.07 (8.50 to 9.67) | 14 to 10 |
-| `git commit`, hooks | 21.4 (20.6 to 22.2) | 14.9 (14.6 to 15.6) | 25 to 16 |
-| `cz-rs commit`, hooks | 40.3 (39.2 to 41.1) | 27.5 (26.8 to 27.9) | 51 to 32 |
-| **Medium**: 10,000 files, 1 staged | | | |
-| `git commit`, no hooks | | 6.41 (5.92 to 6.99) | 1 |
-| `cz-rs check` | 37.0 (36.3 to 38.0) | 19.6 (19.1 to 21.0) | 18 to 12 |
-| `cz-rs pre-commit` | 27.4 (26.4 to 29.1) | 12.1 (11.5 to 12.9) | 14 to 10 |
-| `git commit`, hooks | 38.7 (37.4 to 41.0) | 23.2 (22.3 to 23.7) | 25 to 16 |
-| `cz-rs commit`, hooks | 72.7 (71.4 to 74.5) | 37.0 (36.3 to 39.1) | 51 to 32 |
-| **Many files**: 1,000 files, 1,000 staged | | | |
-| `git commit`, no hooks | | 9.23 (9.00 to 9.55) | 1 |
-| `cz-rs check` | 904 (854 to 943) | 38.4 (37.2 to 39.4) | 1017 to 12 |
-| `cz-rs pre-commit` | 892 (852 to 914) | 36.5 (35.4 to 37.3) | 1013 to 10 |
-| `git commit`, hooks | 852 (849 to 876) | 42.8 (42.6 to 44.0) | 1024 to 16 |
-| `cz-rs commit`, hooks | 1,734 (1,713 to 1,743) | 85.2 (82.1 to 89.9) | 2049 to 32 |
-| **Large diff**: 100 files staged, 100,000 added lines | | | |
-| `git commit`, no hooks | | 14.3 (14.0 to 14.8) | 1 |
-| `cz-rs check` | 245 (243 to 248) | 60.1 (59.8 to 60.8) | 117 to 12 |
-| `cz-rs pre-commit` | 243 (238 to 246) | 56.3 (56.0 to 56.7) | 113 to 10 |
-| `git commit`, hooks | 256 (251 to 259) | 66.0 (65.4 to 67.2) | 124 to 16 |
-| `cz-rs commit`, hooks | 506 (500 to 524) | 128 (127 to 129) | 249 to 32 |
+| Repo and command | Time | git processes |
+| --- | ---: | ---: |
+| **Small**: 20 files, 1 staged | | |
+| `git commit`, no hooks | 1.14 (1.12 to 1.21) | 1 |
+| `cz-rs check` | 14.27 (13.39 to 14.83) | 18 |
+| `cz-rs pre-commit` | 13.05 (12.67 to 13.67) | 17 |
+| `git commit`, hooks | 23.38 (22.36 to 24.85) | 26 |
+| `cz-rs commit`, hooks | 46.42 (44.93 to 49.53) | 52 |
+| **Medium**: 10,000 files, 1 staged | | |
+| `git commit`, no hooks | 5.29 (4.99 to 5.49) | 1 |
+| `cz-rs check` | 21.72 (20.88 to 22.39) | 18 |
+| `cz-rs pre-commit` | 15.77 (15.32 to 16.50) | 17 |
+| `git commit`, hooks | 31.19 (29.96 to 32.46) | 26 |
+| `cz-rs commit`, hooks | 56.92 (56.56 to 60.21) | 52 |
+| **Many files**: 1,000 files, 1,000 staged | | |
+| `git commit`, no hooks | 9.02 (8.82 to 9.27) | 1 |
+| `cz-rs check` | 37.60 (36.99 to 38.62) | 18 |
+| `cz-rs pre-commit` | 37.41 (36.98 to 38.87) | 17 |
+| `git commit`, hooks | 55.91 (52.74 to 57.18) | 26 |
+| `cz-rs commit`, hooks | 104.51 (101.08 to 106.18) | 52 |
+| **Large diff**: 100 files staged, 100,000 added lines | | |
+| `git commit`, no hooks | 16.80 (16.33 to 18.42) | 1 |
+| `cz-rs check` | 98.23 (97.19 to 100.44) | 18 |
+| `cz-rs pre-commit` | 99.74 (97.86 to 101.45) | 17 |
+| `git commit`, hooks | 107.15 (106.39 to 108.23) | 26 |
+| `cz-rs commit`, hooks | 221.90 (211.18 to 251.54) | 52 |
 
-cz-rs is not free. In a small repo the git hooks add about 14 ms to a `git commit`. `cz-rs commit`
-with those hooks takes about 26 ms more than a `git commit` without them.
+cz-rs is not free. In a small repo the git hooks add about 22 ms to a `git commit`. `cz-rs commit`
+with those hooks takes about 45 ms more than a `git commit` without them.
 
-Peak memory of any process in a run is 3.7 MiB for the agent hook when it starts no git, and 4.4 to
-6.9 MiB for the rest. It did not change. The binary went from 2.44 MB to 2.46 MB.
+It was faster on 2026-12-28 at `1657e6c`, before later features: `cz-rs commit` with hooks took
+27.5 ms and 32 git processes in the small repo.
+
+Peak memory of any process in a run is 5.1 MiB for the agent hook when it starts no git, and up to
+7.2 MiB for the rest. The binary has 4.41 MB.
 
 ### npm tools, small repo, 20 runs
 
@@ -72,10 +71,10 @@ Node 22.24.0, git-cz 4.9.0, commitlint 21.3.0 with `config-conventional`.
 
 | Job | Median | Peak MiB |
 | --- | ---: | ---: |
-| Check one message: `cz-rs commit-msg` | 5.19 (4.48 to 5.61) | 4.4 |
-| Check one message: `commitlint --edit` | 239.90 (234.11 to 247.26) | 90.4 |
-| Commit without git hooks: `cz-rs commit` | 14.06 (13.56 to 14.96) | 4.6 |
-| Commit without git hooks: `git-cz --non-interactive` | 79.04 (72.73 to 83.98) | 56.4 |
+| Check one message: `cz-rs commit-msg` | 7.32 (6.63 to 7.87) | 5.6 |
+| Check one message: `commitlint --edit` | 240.11 (225.36 to 261.96) | 91.6 |
+| Commit without git hooks: `cz-rs commit` | 30.46 (27.91 to 32.75) | 5.6 |
+| Commit without git hooks: `git-cz --non-interactive` | 65.77 (64.20 to 68.05) | 56.4 |
 
 The jobs are close, not equal. commitlint has more message rules and loads its config as
 JavaScript. git-cz only builds the message, while `cz-rs commit` also scans the change. Both npm
@@ -93,8 +92,8 @@ than shown.
 | Good message, `git commit` + commitlint | 1 | 41 | 107 | 37 |
 | Good message, `cz-rs commit` | 1 | 56 | 36 | 23 |
 | Bad message, then corrected, `git commit` + commitlint | 2 | 68 | 341 | 102 |
-| Bad message, then corrected, `cz-rs commit` | 2 | 103 | 90 | 48 |
-| `git commit` refused by the guard, then `cz-rs commit` | 2 | 83 | 151 | 59 |
+| Bad message, then corrected, `cz-rs commit` | 2 | 103 | 164 | 67 |
+| `git commit` refused by the guard, then `cz-rs commit` | 2 | 83 | 116 | 50 |
 | Message with a body, a project hook fails once, `git commit` | 2 | 262 | 126 | 97 |
 | Message with a body, a project hook fails once, `cz-rs commit --retry` | 2 | 170 | 125 | 74 |
 
@@ -103,6 +102,7 @@ than `cz-rs` prints. The project hook prints one line; longer hook output costs 
 
 ## What made it slow
 
+At `9a329d0`, `cz-rs commit` with hooks took 1.7 s for 1,000 staged files and started git 2,049 times.
 Starting git was most of the time, and scanning was most of it on large diffs.
 
 - Each staged file started its own `git cat-file`.
@@ -133,8 +133,9 @@ with the npm tools first; only that step uses the network.
 
 - One machine, one git version, inside Docker on WSL2. Starting a process costs more on macOS and
   Windows, which were not measured. Expect other times there, but the same process counts.
-- Other work ran on the machine: load average 3 to 7 on 24 CPUs. Runs of both builds alternate, so
-  both see the same noise. Compare within a table, not between tables.
+- Other work ran on the machine: load average 3 to 8 on 24 CPUs. The first of three runs of `just bench`
+  took up to twice as long, also for programs that are not ours, so the last one is shown. Compare
+  within a table, not between tables.
 - Files are in the disk cache. The first run is not counted.
 - The repos are generated, with short source lines, and one commit of history.
 - `git commit` with no hooks was measured with automatic maintenance off.
