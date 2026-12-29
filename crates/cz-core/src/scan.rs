@@ -1004,7 +1004,7 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-fn risky_file(path: &str) -> Option<&'static str> {
+pub(crate) fn risky_file(path: &str) -> Option<&'static str> {
     let name = file_name(path).to_lowercase();
     let sample = ["example", "sample", "template", "dist", "defaults"];
     if name == ".env" || name.starts_with(".env.") || name.ends_with(".env") {

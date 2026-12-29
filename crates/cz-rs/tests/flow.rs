@@ -624,6 +624,66 @@ fn f11_f12_f14_finish_keeps_what_cannot_be_restored() {
 }
 
 #[test]
+fn f12b_work_inside_build_folders_is_not_lost() {
+    let w = World::new();
+    w.ok(&["start", "feat/a", "-w"]);
+    let dir = w.tree("feat-a");
+    w.save(&dir, "a", "a\n", "feat: add a");
+    w.save(
+        &dir,
+        ".gitignore",
+        "target/\nnode_modules/\nbuild/*\n",
+        "chore: ignore",
+    );
+    w.squash("feat/a");
+    let origin = w.0.path().join("origin.git");
+    // What a build or an install leaves: a clone with nothing of its own, and keys of a package.
+    fs::create_dir_all(dir.join("target/deps")).unwrap();
+    w.git_in(
+        &dir,
+        &["clone", "-q", origin.to_str().unwrap(), "target/deps/lib"],
+    );
+    write(dir.join("target/debug/app"), "x");
+    write(dir.join("node_modules/tls/test/key.pem"), "x");
+    let finish = ["finish", "feat/a"];
+    assert!(w.ok(&["finish", "feat/a", "-n"]).contains("would remove"));
+
+    let names = |says: &str| {
+        let text = w.no(&finish);
+        assert!(
+            text.contains(&format!("restore: {says}. Save")),
+            "{says}: {text}"
+        );
+    };
+    for file in ["target/debug/.env", "node_modules/.env", "build/.env"] {
+        write(dir.join(file), "s3cret");
+        names(file);
+        fs::remove_file(dir.join(file)).unwrap();
+    }
+    let lib = dir.join("target/deps/lib");
+    write(lib.join("base"), "changed\n");
+    names("target/deps/lib/");
+    w.git_in(&lib, &["checkout", "-q", "base"]);
+    w.git_in(&lib, &["config", "user.name", "T"]);
+    w.git_in(&lib, &["config", "user.email", "t@example.com"]);
+    w.save(&lib, "only-here", "x", "feat: only here");
+    names("target/deps/lib/");
+    fs::remove_dir_all(&lib).unwrap();
+    // Someone may work in a worktree, also when nothing is changed there.
+    w.git_in(
+        &dir,
+        &["worktree", "add", "-q", "-b", "feat/in", "target/in"],
+    );
+    names("target/in/");
+    w.git(&[
+        "worktree",
+        "remove",
+        dir.join("target/in").to_str().unwrap(),
+    ]);
+    w.ok(&finish);
+}
+
+#[test]
 fn f12a_only_a_person_can_discard_ignored_files() {
     let w = World::new();
     for name in ["a", "b"] {

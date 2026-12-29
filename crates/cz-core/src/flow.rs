@@ -461,10 +461,75 @@ fn lost(repo: &Repo, path: &Path, config: &Config) -> Result<Vec<String>, String
     let list = [&list[..], &["--ignored=matching"]].concat();
     let list = repo.output(&list)?;
     let entries = list.split('\0').filter_map(|e| e.strip_prefix("!! "));
-    let entries = entries.filter(|f| !is_rebuildable(f));
     let main = main_worktree(repo)?;
-    let entries = entries.filter(|f| !trees::is_brought(&main, path, config, f));
-    Ok(entries.map(String::from).collect())
+    let mut found = Vec::new();
+    for entry in entries.filter(|f| !trees::is_brought(&main, path, config, f)) {
+        match is_rebuildable(entry) {
+            false => found.push(entry.into()),
+            true => work_in(repo, path, entry, &mut found)?,
+        }
+    }
+    Ok(found)
+}
+
+/// Finds what no build or install makes again inside a folder of theirs: secrets, and other
+/// repositories and worktrees with work in them.
+fn work_in(repo: &Repo, path: &Path, entry: &str, found: &mut Vec<String>) -> Result<(), String> {
+    // Packages bring keys and data for their own tests, and many files, so only the top counts.
+    let is_package = scan::junk_file(entry).is_some();
+    let mut open = vec![(entry.to_string(), 0)];
+    while let Some((name, depth)) = open.pop() {
+        let Some(folder) = name.strip_suffix('/') else {
+            if (!is_package || depth < 2) && scan::risky_file(&name).is_some() {
+                found.push(name);
+            }
+            continue;
+        };
+        let place = path.join(folder);
+        if depth > 0 && place.join(".git").exists() && holds_work(repo, &place) {
+            found.push(name);
+            continue;
+        }
+        if is_package && depth > 2 {
+            continue;
+        }
+        for (own, is_folder) in entries_of(&place)? {
+            let end = if is_folder { "/" } else { "" };
+            if own != ".git" {
+                open.push((format!("{folder}/{own}{end}"), depth + 1));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether a repository inside a build folder has something that its remote does not have.
+fn holds_work(outer: &Repo, place: &Path) -> bool {
+    let repo = Repo::at(place);
+    let common = |repo: &Repo| setup::common_dir(repo).ok();
+    // A worktree of the outer repo: someone may work there.
+    if common(&repo).is_none() || common(&repo) == common(outer) {
+        return true;
+    }
+    let own = ["rev-list", "-n1", "HEAD", "--branches", "--not"];
+    let own = repo.output(&[&own[..], &["--remotes", "--tags"]].concat());
+    let changed = repo.output(&["--no-optional-locks", "status", "--porcelain"]);
+    let nothing = |answer: Result<String, String>| answer.is_ok_and(|a| a.is_empty());
+    !nothing(own) || !nothing(changed) || repo.has_ref("refs/stash")
+}
+
+/// The names in a folder, and which of them are folders. Links are not followed.
+fn entries_of(place: &Path) -> Result<Vec<(String, bool)>, String> {
+    let read = || -> std::io::Result<Vec<_>> {
+        let mut all = Vec::new();
+        for entry in fs::read_dir(place)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into();
+            all.push((name, entry.file_type()?.is_dir()));
+        }
+        Ok(all)
+    };
+    read().map_err(|e| at(place, e))
 }
 
 /// `lost`, with every file inside the folders.
@@ -475,13 +540,9 @@ fn lost_files(repo: &Repo, path: &Path, config: &Config) -> Result<BTreeSet<Stri
             files.insert(name);
             continue;
         };
-        let place = path.join(folder);
-        for entry in fs::read_dir(&place).map_err(|e| at(&place, e))? {
-            let entry = entry.map_err(|e| at(&place, e))?;
-            let is_folder = entry.file_type().map_err(|e| at(&place, e))?.is_dir();
+        for (own, is_folder) in entries_of(&path.join(folder))? {
             let end = if is_folder { "/" } else { "" };
-            let own = entry.file_name();
-            open.push(format!("{folder}/{}{end}", own.to_string_lossy()));
+            open.push(format!("{folder}/{own}{end}"));
         }
     }
     Ok(files)
