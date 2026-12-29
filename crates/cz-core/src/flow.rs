@@ -7,7 +7,7 @@ use crate::{
     scan, setup,
     stack::{self, Stacks},
     trees,
-    undo::{self, Action, Removed},
+    undo::{self, Action, Removals, Removed},
     Config, Error, Level, Repo,
 };
 use std::{
@@ -858,6 +858,8 @@ pub struct Outcome {
 
 pub struct Finished {
     pub tip: String,
+    /// It is checked out in the main worktree, which stays.
+    pub main: bool,
     pub worktree: Option<PathBuf>,
     /// The commit in the base that has all of its changes. `None` when it has no commits.
     pub merged_in: Option<String>,
@@ -1089,8 +1091,8 @@ fn finish_now(
     let main = Repo::at(main_worktree(repo)?);
     let _lock = stack::lock_if_used(&main)?;
     let stacks = Stacks::load(&main)?;
-    let (mut outcomes, mut removed) = (Vec::new(), Vec::new());
-    let (mut left, mut go_to) = (None, None);
+    let (mut outcomes, mut go_to) = (Vec::new(), None);
+    let mut record = Removals::new(repo)?;
     for branch in names {
         if options.all && is_trunk(Some(&base), &branch) {
             continue;
@@ -1113,20 +1115,17 @@ fn finish_now(
                 if options.dry_run {
                     return Ok(found);
                 }
-                let kept = remove(&main, &base, config, &branch, tree, &found, options)?;
-                removed.push(kept);
-                if tree.is_some_and(|w| w.main) {
-                    left = Some(branch.clone());
-                } else if own {
+                let own = own && !found.main;
+                if own {
+                    record.move_to(&main)?;
+                }
+                remove(&main, &base, config, &branch, &found, options, &mut record)?;
+                if own {
                     go_to = Some(all[0].path.clone());
                 }
                 Ok(found)
             });
         outcomes.push(Outcome { branch, result });
-    }
-    if !removed.is_empty() {
-        let home = if go_to.is_some() { &main } else { repo };
-        undo::remember(home, &Action::Finish { removed, left })?;
     }
     Ok(FinishReport {
         base: base.name(),
@@ -1184,6 +1183,7 @@ pub(crate) fn judge(
     let worktree = tree.filter(|t| !t.main).map(|t| t.path.clone());
     Ok(Finished {
         tip,
+        main: tree.is_some_and(|t| t.main),
         worktree,
         merged_in,
     })
@@ -1194,15 +1194,15 @@ pub(crate) fn remove(
     base: &Base,
     config: &Config,
     branch: &str,
-    tree: Option<&Worktree>,
     found: &Finished,
     options: &FinishOptions,
-) -> Result<Removed, String> {
+    record: &mut Removals,
+) -> Result<(), String> {
     let setting = |key| {
         main.output(&["config", &format!("branch.{branch}.{key}")])
             .ok()
     };
-    let kept = Removed {
+    let gone = Removed {
         branch: branch.into(),
         tip: found.tip.clone(),
         worktree: found.worktree.clone(),
@@ -1210,21 +1210,40 @@ pub(crate) fn remove(
         merge: setting("merge"),
         stack: setting(stack::KEY),
     };
-    if tree.is_some_and(|t| t.main) {
-        main.output(&["switch", "--quiet", &base.branch])?;
-    }
-    if let Some(path) = &found.worktree {
-        // Looks again right before deleting. Git itself also refuses changed or untracked files.
-        let discard = match &options.discard {
-            // Nobody agreed yet.
-            Discard::Ask => &Discard::Nothing,
-            discard => discard,
-        };
-        unsafe_to_remove(path, config, discard)?;
-        remove_worktree(main, path)?;
-    }
-    delete_branch(main, branch, &found.tip)?;
-    Ok(kept)
+    record.add(gone, found.main.then(|| branch.into()))?;
+    let remove = || {
+        if found.main {
+            main.output(&["switch", "--quiet", &base.branch])?;
+        }
+        if let Some(path) = &found.worktree {
+            remove_if_safe(main, path, config, options)?;
+        }
+        delete_branch(main, branch, &found.tip)
+    };
+    remove().or_else(|e| {
+        let is_whole = found.worktree.as_ref().is_none_or(|p| p.exists());
+        let is_there = current_branch(main).is_ok_and(|b| b == branch) || !found.main;
+        if is_whole && is_there {
+            record.take_back()?;
+        }
+        Err(e)
+    })
+}
+
+/// Looks again right before deleting. Git itself also refuses changed or untracked files.
+fn remove_if_safe(
+    main: &Repo,
+    path: &Path,
+    config: &Config,
+    options: &FinishOptions,
+) -> Result<(), String> {
+    let discard = match &options.discard {
+        // Nobody agreed yet.
+        Discard::Ask => &Discard::Nothing,
+        discard => discard,
+    };
+    unsafe_to_remove(path, config, discard)?;
+    remove_worktree(main, path)
 }
 
 pub(crate) fn remove_worktree(main: &Repo, path: &Path) -> Result<(), String> {

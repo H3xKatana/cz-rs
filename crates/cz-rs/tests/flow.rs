@@ -1944,3 +1944,45 @@ fn f28a_a_worktree_that_vanishes_meanwhile_stops_no_command() {
         assert!(met.lines().any(|l| l == command), "{command}: {met}");
     }
 }
+
+#[test]
+fn f13a_a_killed_finish_can_be_undone() {
+    let w = World::new();
+    for name in ["a", "b"] {
+        w.ok(&["start", &format!("feat/{name}"), "-w"]);
+        let dir = w.tree(&format!("feat-{name}"));
+        w.save(&dir, name, "x\n", "feat: add it");
+        w.squash(&format!("feat/{name}"));
+    }
+    // Kills `cz-rs` once the second branch is gone.
+    let kill = "#!/bin/sh\n[ \"$1\" = prepared ] || [ \"$1\" = committed ] || exit 0\n\
+        case \"$(cat)\" in *refs/heads/feat/b*) ;; *) exit 0 ;; esac\n\
+        [ \"$1\" = committed ] && kill -9 \"$(cut -d' ' -f4 /proc/$PPID/stat)\"\nexit 0\n";
+    let hook = w.app().join(".git/hooks/reference-transaction");
+    w.hook(hook.clone(), kill);
+    let o = w.cz(&["finish", "feat/a", "feat/b"]);
+    assert!(o.status.code().is_none(), "{} {}", out(&o), err(&o));
+    fs::remove_file(hook).unwrap();
+    assert_eq!(w.branches(), "main");
+    assert_eq!(w.ok(&["undo"]), "ok restored feat/a feat/b");
+    assert!(w.tree("feat-a").join("a").exists() && w.tree("feat-b").join("b").exists());
+}
+
+#[test]
+fn f13a_a_failed_removal_leaves_the_last_record() {
+    let w = World::new();
+    w.ok(&["start", "feat/a", "-w"]);
+    let dir = w.tree("feat-a");
+    w.save(&dir, "a", "x\n", "feat: add a");
+    // Git never removes a worktree with a submodule.
+    write(w.app().join(".git/worktrees/feat-a/modules/m/HEAD"), "x");
+    w.squash("feat/a");
+    let record = w.app().join(".git/CZ_LAST_ACTION");
+    for before in [None, Some("the last action")] {
+        if let Some(text) = before {
+            fs::write(&record, text).unwrap();
+        }
+        assert!(w.no(&["finish", "feat/a"]).contains("submodule"));
+        assert_eq!(fs::read_to_string(&record).ok().as_deref(), before);
+    }
+}

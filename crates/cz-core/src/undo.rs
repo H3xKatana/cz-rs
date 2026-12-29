@@ -7,6 +7,7 @@ use crate::{
         Discard,
     },
     git::at,
+    setup,
     stack::{self, Stacks},
     Config, Error, Repo,
 };
@@ -40,7 +41,7 @@ pub enum Action {
 }
 
 /// A removed branch, with all it takes to bring it back.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Removed {
     pub branch: String,
     pub tip: String,
@@ -59,7 +60,66 @@ fn path(repo: &Repo) -> Result<PathBuf, String> {
 pub(crate) fn remember(repo: &Repo, action: &Action) -> Result<(), String> {
     let path = path(repo)?;
     let json = serde_json::to_string(action).map_err(|e| e.to_string())?;
-    fs::write(&path, json).map_err(|e| at(&path, e))
+    setup::write(&path, Some(&json)).map_err(|e| at(&path, e))
+}
+
+/// The branches that one command removes. Each is written down before it goes, so that `undo`
+/// also works after the command was killed.
+pub(crate) struct Removals {
+    home: Repo,
+    /// The record that this one replaces.
+    before: Option<String>,
+    removed: Vec<Removed>,
+    left: Option<String>,
+}
+
+impl Removals {
+    pub(crate) fn new(home: &Repo) -> Result<Self, String> {
+        Ok(Self {
+            home: home.clone(),
+            before: fs::read_to_string(path(home)?).ok(),
+            removed: Vec::new(),
+            left: None,
+        })
+    }
+
+    /// Continues in another worktree, because this one goes too.
+    pub(crate) fn move_to(&mut self, home: &Repo) -> Result<(), String> {
+        let removed = std::mem::take(&mut self.removed);
+        let left = self.left.take();
+        *self = Self {
+            removed,
+            left,
+            ..Self::new(home)?
+        };
+        Ok(())
+    }
+
+    /// `left` is the branch that the main worktree leaves for this.
+    pub(crate) fn add(&mut self, gone: Removed, left: Option<String>) -> Result<(), String> {
+        self.removed.push(gone);
+        self.left = left.or(self.left.take());
+        self.save()
+    }
+
+    /// The last one stays after all.
+    pub(crate) fn take_back(&mut self) -> Result<(), String> {
+        let stays = self.removed.pop().map(|r| r.branch);
+        self.left = self.left.take().filter(|l| Some(l) != stays.as_ref());
+        if !self.removed.is_empty() {
+            return self.save();
+        }
+        let path = path(&self.home)?;
+        match (&self.before, path.exists()) {
+            (None, false) => Ok(()),
+            (before, _) => setup::write(&path, before.as_deref()).map_err(|e| at(&path, e)),
+        }
+    }
+
+    fn save(&self) -> Result<(), String> {
+        let (removed, left) = (self.removed.clone(), self.left.clone());
+        remember(&self.home, &Action::Finish { removed, left })
+    }
 }
 
 pub(crate) fn remember_commit(repo: &Repo, before: &str) -> Result<(), String> {

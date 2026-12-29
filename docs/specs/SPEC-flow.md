@@ -43,6 +43,7 @@ These names hide git aliases of the same name. `git <alias>` still runs them.
 - **F12** Ignored files are lost with a worktree, so they keep it, and their names are listed, never their content. Dependency and build folders and caches do not count. A log does. `--discard-ignored` removes them too.
 - **F12a** `--discard-ignored` needs a person when files would be lost: a question at the terminal, else an approval request and exit 5, in `finish` and in `trees clean --apply`. It lists the worktrees and the files, also those inside ignored folders, never their content. The yes is for exactly that list, and a file that appears later keeps its worktree. Nothing is locked or removed before the answer. With nothing to lose, or without removing anything, it asks nothing. `approval = "off"` turns the question off.
 - **F13** Each removal prints the commit and the commands that restore it. Nothing on a remote is deleted. A branch is deleted only while it is at the commit that was checked. `--force` is never given to `git worktree remove`.
+- **F13a** What it takes to restore a branch is written down before the branch goes, so `undo` works after a killed `finish` or `trees clean`.
 - **F14** A named branch that is kept makes the command exit 1.
 
 ## Trees

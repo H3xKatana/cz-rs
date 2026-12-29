@@ -5,7 +5,7 @@ use crate::{
     flow::{self, Base, Discard, FinishOptions, Merge, Worktree},
     git::at,
     stack::{self, Stacks},
-    undo::{self, Action},
+    undo::Removals,
     Config, Error, Repo,
 };
 use serde::Serialize;
@@ -460,11 +460,12 @@ fn clean_now(repo: &Repo, config: &Config, options: &CleanOptions) -> Result<Vec
     let main = Repo::at(&all[0].path);
     let _lock = stack::lock_if_used(&main)?;
     let stacks = Stacks::load(&main)?;
-    let (mut report, mut removed) = (Vec::new(), Vec::new());
+    let mut report = Vec::new();
+    let mut record = Removals::new(repo)?;
     for tree in all.iter().filter(|t| !t.main) {
         let result = match here.as_ref() == Some(&tree.path) {
             true => Err("in use here".into()),
-            false => clean_one(&main, &base, &stacks, config, tree, options, &mut removed),
+            false => clean_one(&main, &base, &stacks, config, tree, options, &mut record),
         };
         let name = tree.branch.as_deref().unwrap_or(flow::short(&tree.head));
         report.push(Cleaned {
@@ -472,10 +473,6 @@ fn clean_now(repo: &Repo, config: &Config, options: &CleanOptions) -> Result<Vec
             path: tree.path.clone(),
             result,
         });
-    }
-    if !removed.is_empty() {
-        let left = None;
-        undo::remember(repo, &Action::Finish { removed, left })?;
     }
     Ok(report)
 }
@@ -487,7 +484,7 @@ fn clean_one(
     config: &Config,
     tree: &Worktree,
     options: &CleanOptions,
-    removed: &mut Vec<undo::Removed>,
+    record: &mut Removals,
 ) -> Result<(String, String), String> {
     if let Some(id) = process_in(&tree.path) {
         return Err(format!("process {id} is running there"));
@@ -533,8 +530,7 @@ fn clean_one(
     }
     let restore = found.restore(branch);
     if options.apply {
-        let gone = flow::remove(main, base, config, branch, Some(tree), &found, &finish)?;
-        removed.push(gone);
+        flow::remove(main, base, config, branch, &found, &finish, record)?;
     }
     Ok((why, restore))
 }
