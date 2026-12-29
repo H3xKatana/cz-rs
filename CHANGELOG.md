@@ -4,6 +4,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and vers
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-29
+
 The first public release. "Changed" and "Fixed" compare it with 0.1.0, which was never released and could only be built from source.
 
 ### Added
