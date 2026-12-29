@@ -4,11 +4,12 @@
 mod gitleaks;
 mod secret;
 
-use crate::{git::at, guard::has_short, message::is_agent_email, Config, Finding, Level, Repo};
+use crate::{guard::has_short, message::is_agent_email, Config, Finding, Level, Repo};
 use gitleaks::Gitleaks;
-use secret::{custom, is_token_char, secret, Secret};
+use secret::{custom, is_token_char, known_format, secret, Secret};
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashSet},
     fs::{self, File},
     io::{BufRead, BufReader, Read},
@@ -119,7 +120,7 @@ pub fn leaks(repo: &Repo, config: &Config, source: &Source) -> Result<Leaks, Str
 }
 
 /// Added lines of commits, each commit after a line with its name.
-const LOG: [&str; 13] = [
+const LOG: [&str; 14] = [
     "-c",
     "core.quotePath=false",
     "-c",
@@ -131,6 +132,7 @@ const LOG: [&str; 13] = [
     "--no-color",
     "--no-ext-diff",
     "--no-textconv",
+    "--text",
     "-U0",
     "--no-prefix",
 ];
@@ -244,6 +246,7 @@ fn added<'a>(
             "--no-color",
             "--no-ext-diff",
             "--no-textconv",
+            "--text",
         ][..],
         &["-U0", "--no-prefix", "--no-relative", "--full-index"],
         &["--diff-filter=ACMRT"],
@@ -534,7 +537,7 @@ impl<'a> Report<'a> {
         let mut added = 0usize;
         let mut buffer = Vec::new();
         while let Some(whole) = read_part(&mut input, &mut buffer)? {
-            let line = String::from_utf8_lossy(&buffer);
+            let line = decode(&buffer);
             let line = line.trim_end_matches(['\n', '\r']);
             let is_added = added > 0 && line.starts_with('+');
             if added > 0 {
@@ -604,15 +607,10 @@ impl<'a> Report<'a> {
 
     fn whole_file(&mut self, path: &str, file: File, buffer: &mut Vec<u8>) -> Result<(), String> {
         let mut input = BufReader::with_capacity(MAX_LINE as usize, file);
-        let start = input.fill_buf().map_err(|e| at(Path::new(path), e))?;
-        // The test that git uses for a binary file.
-        if start[..start.len().min(8000)].contains(&0) {
-            return Ok(());
-        }
         let mut number = 0;
         while let Some(whole) = read_part(&mut input, buffer)? {
             number += 1;
-            let line = String::from_utf8_lossy(buffer);
+            let line = decode(buffer);
             self.line(path, number, line.trim_end_matches(['\n', '\r']));
             if !whole {
                 self.rest_of_line(&mut input, buffer, Some((path, number)))?;
@@ -634,7 +632,7 @@ impl<'a> Report<'a> {
                 return Ok(());
             };
             if let Some((path, number)) = place {
-                self.secret(path, number, &String::from_utf8_lossy(buffer));
+                self.secret(path, number, &decode(buffer));
             }
             if whole {
                 return Ok(());
@@ -643,7 +641,8 @@ impl<'a> Report<'a> {
     }
 
     fn line(&mut self, path: &str, number: usize, text: &str) {
-        if self.secret(path, number, text) || self.leaks.is_some() {
+        let binary = text.contains('\0');
+        if self.secret(path, number, text) || self.leaks.is_some() || binary {
             return;
         }
         if self.marks_count && self.gitleaks.is_some() && text.contains(MARKS[1]) {
@@ -667,7 +666,11 @@ impl<'a> Report<'a> {
     fn secret(&mut self, path: &str, number: usize, text: &str) -> bool {
         let config = self.config;
         let own = || custom(&config.scan.tokens, text);
-        let Some(secret) = secret(path, text).or_else(own) else {
+        let found = match text.contains('\0') {
+            true => known_format(text),
+            false => secret(path, text),
+        };
+        let Some(secret) = found.or_else(own) else {
             return false;
         };
         let marked = MARKS.iter().any(|m| text.contains(m));
@@ -769,6 +772,22 @@ fn read_more(input: &mut impl BufRead, buffer: &mut Vec<u8>) -> Result<Option<bo
     let read = read.map_err(|e| e.to_string())?;
     let whole = buffer.last() == Some(&b'\n') || (read as u64) < MAX_LINE;
     Ok((read > 0).then_some(whole))
+}
+
+/// The text of a line. UTF-16 loses its zero bytes. Other zero bytes stay: they are the sign of
+/// binary data, where only formats with a clear shape count.
+fn decode(line: &[u8]) -> Cow<'_, str> {
+    if !line.contains(&0) {
+        return String::from_utf8_lossy(line);
+    }
+    let zero = |at: Option<usize>| at.and_then(|at| line.get(at)) == Some(&0);
+    let is_half = |at: usize| {
+        let beside = zero(at.checked_sub(1)) || zero(Some(at + 1));
+        line[at] == 0 && !beside && (zero(at.checked_sub(2)) || zero(Some(at + 2)))
+    };
+    let kept = (0..line.len()).filter(|&at| !is_half(at));
+    let kept: Vec<u8> = kept.map(|at| line[at]).collect();
+    String::from_utf8_lossy(&kept).into_owned().into()
 }
 
 /// Start line and count of the added side of `@@ -a,b +c,d @@`.

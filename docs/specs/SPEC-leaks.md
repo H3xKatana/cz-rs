@@ -61,6 +61,6 @@ The files of Kubernetes take 6 s. The history of Redis (12,605 commits) takes 6.
 - **Regular expressions.** See ADR 0033 for the cost.
 
 ## Limits
-- Binary files, and files that `.gitattributes` marks as binary or `-diff`, are not read in commits.
+- In a line with a zero byte, which is how binary data looks, only token formats and webhook addresses are found. UTF-16 text is read like any other. `.gitattributes` has no influence.
 - What a merge commit changes by itself is not shown by `git log -p`, so a scan of past commits does not see it. The commit hook does.
 - Encoded and compressed secrets are not found.

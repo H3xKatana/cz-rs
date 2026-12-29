@@ -122,11 +122,12 @@ fn l1_reads_files_ranges_and_the_whole_history() {
     r.fails(&["scan", "--history"], 1, &place);
     r.fails(&["scan", &format!("{start}..HEAD")], 1, &place);
     r.passes(&["scan", &format!("{bad}..HEAD")]);
-    // New files count, ignored ones and binary ones do not.
+    // New files count, ignored ones do not.
     r.write(".gitignore", "skip\n");
     r.write("skip", &token());
-    r.write("image", &format!("\0{}", token()));
     r.passes(&["scan"]);
+    r.write("image", &format!("\0{}", token()));
+    r.fails(&["scan"], 1, "image:1: GitHub token");
     r.write("new.txt", &token());
     r.fails(&["scan"], 1, "new.txt:1: GitHub token");
 }
@@ -182,6 +183,44 @@ fn l3_json_names_the_place_and_never_the_value() {
     assert_eq!(leak["commit"], bad.as_str());
     assert_eq!(leak["pushed"], false);
     assert_eq!(leak.get("accepted"), None);
+}
+
+#[test]
+fn l4_reads_what_git_calls_binary() {
+    let (line, name) = (format!("k = \"{}\"\n", token()), "é = 1\n");
+    let utf16 = |to: fn(u16) -> [u8; 2]| -> Vec<u8> {
+        let text = format!("\u{feff}{name}{line}");
+        text.encode_utf16().flat_map(to).collect()
+    };
+    let nul = [b"\0\x01\0\0\n", line.as_bytes()].concat();
+    let inside = [b"\0\x01\0", line.trim().as_bytes(), b"\0\n"].concat();
+    for (attributes, bytes, at) in [
+        ("*.json -diff\n", line.clone().into_bytes(), 1),
+        ("*.json binary\n", line.clone().into_bytes(), 1),
+        ("", utf16(u16::to_le_bytes), 2),
+        ("", utf16(u16::to_be_bytes), 2),
+        ("", nul, 2),
+        ("", inside, 1),
+    ] {
+        let r = Repo::new();
+        r.commit(".gitattributes", attributes);
+        fs::write(r.0.path().join("c.json"), &bytes).unwrap();
+        r.git(&["add", "c.json"]);
+        let why = format!("c.json:{at}: GitHub token");
+        r.fails(&["check"], 1, &why);
+        r.fails(&["scan"], 1, &why);
+        r.git(&["commit", "-qnm", "chore: add"]);
+        r.fails(&["scan", "--history"], 1, &why);
+    }
+}
+
+#[test]
+fn l4_binary_data_is_no_password() {
+    let r = Repo::new();
+    let text = format!("\0password = \"{BODY}\" jane@acme.io\0\n");
+    r.add("lib.so", &text);
+    let shown = r.passes(&["check"]);
+    assert!(!shown.contains("lib.so:"), "{shown}");
 }
 
 #[test]

@@ -321,6 +321,16 @@ fn secret_address(text: &str) -> Option<(&'static str, &'static str)> {
     azure.then_some(("Azure storage key", ""))
 }
 
+/// A format that is clear without the words around it.
+pub(super) fn known_format(text: &str) -> Option<Secret<'_>> {
+    let address = |(kind, rule)| Secret {
+        kind,
+        rule,
+        value: text,
+    };
+    known_token(text).or_else(|| secret_address(text).map(address))
+}
+
 pub(super) fn secret<'a>(path: &str, text: &'a str) -> Option<Secret<'a>> {
     // One unbroken header, so code that only looks for the header is not a key.
     let header = text
@@ -335,12 +345,8 @@ pub(super) fn secret<'a>(path: &str, text: &'a str) -> Option<Secret<'a>> {
         let value = text;
         return Some(Secret { kind, rule, value });
     }
-    if let Some(token) = known_token(text) {
-        return Some(token);
-    }
-    if let Some((kind, rule)) = secret_address(text) {
-        let value = text;
-        return Some(Secret { kind, rule, value });
+    if let Some(found) = known_format(text) {
+        return Some(found);
     }
     if let Some(value) = password_in_url(text) {
         let (kind, rule) = ("password in a URL", "");
