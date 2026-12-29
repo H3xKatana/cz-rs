@@ -691,11 +691,45 @@ fn j15_a_job_that_could_never_work_is_refused() {
         ),
         ("[jobs.a]\nrun = 'x {message}'", "only a commit-msg"),
         ("[jobs.a]\nrun = 'x'\nstage_fixed = true", "stage_fixed"),
+        (r#"jobs.a.run = "bash -c '! grep BAD {files}'""#, "$@"),
+        (r#"jobs.a.run = 'sh -c "cat {files}"'"#, "$@"),
+        (r#"jobs.a.run = "sh -c 'cat \"{files}\"'""#, "$@"),
+        (r#"jobs.a.run = 'x "--in={files}"'"#, "$@"),
+        (
+            "jobs.a.run = \"\"\"# don't stop\nsh -c 'cat {files}'\"\"\"",
+            "$@",
+        ),
+        (
+            "[jobs.a]\nrun = \"sh -c 'cat {message}'\"\non = 'commit-msg'",
+            "$@",
+        ),
     ] {
         let w = World::new("");
         w.write("../home/.config/cz/config.toml", job);
         let text = w.no(&["run"]);
         assert!(text.contains(why) && text.contains("config.toml"), "{text}");
+    }
+}
+
+#[test]
+fn j6_files_can_stand_wherever_the_shell_hands_them_on() {
+    for run in [
+        "cat {files} >> $OUT",
+        r#"cat "{files}" >> $OUT"#,
+        "cat '{files}' >> $OUT",
+        r#"test -n "$(tee $OUT < {files})""#,
+        r#"test -n "$(printf ')'; tee $OUT < "{files}")""#,
+        r#"test -n "`tee $OUT < {files}`""#,
+        r#"sh -c 'cat "$@" >> $OUT' sh {files}"#,
+        "# don't stop\ncat {files} >> $OUT",
+        r"echo it\'s; cat {files} >> $OUT",
+    ] {
+        let w = World::new("");
+        let job = format!("[jobs.a]\nrun = '''\nexport OUT=../seen\n{run}'''\n");
+        w.write("../home/.config/cz/config.toml", &job);
+        w.stage("a b.txt", "text\n");
+        w.ok(&["run"]);
+        assert_eq!(w.read("../seen"), "text\n", "{run}");
     }
 }
 
@@ -881,6 +915,7 @@ fn j17_import_translates_and_names_what_it_cannot() {
         "commands": {
           "lint:js": {"run": "cat {staged_files}", "glob": ["*.{js,ts}"], "stage_fixed": true,
             "timeout": 90000000000, "skip": ["merge", {"ref": "main"}], "priority": 2, "tags": ["x"]},
+          "script": {"run": "bash -c '! grep BAD {staged_files}'"},
           "all": {"run": "x {all_files}"}},
         "jobs": [
           {"name": "web", "root": "web/", "env": {"A": "b c"}, "group": {"piped": true, "jobs": [
@@ -888,6 +923,7 @@ fn j17_import_translates_and_names_what_it_cannot() {
       "commit-msg": {"scripts": {"check.sh": {"runner": "bash"}}},
       "post-merge": {"commands": {"install": {"run": "npm ci"}}}}"#;
     fs::write(w.temp().join("dump"), dump).unwrap();
+    w.accept("y");
     let o = w.cz(&["import"]);
     let (jobs, left) = (out(&o), String::from_utf8_lossy(&o.stderr).into_owned());
     let expected = r#"[jobs.check-sh]
@@ -912,6 +948,7 @@ cd 'web' && pwd > "$TMPDIR/$A"""""#;
         "min_version",
         "pre-commit: follow",
         "pre-commit all: whole job, it uses {all_files}",
+        "pre-commit script: whole job, jobs.script: {files} is inside quotes, so the names do not arrive. Hand them on: sh -c '... \"$@\"' sh {files}",
         "pre-commit lint:js: priority",
         "pre-commit lint:js: skip {\"ref\":\"main\"}",
         "pre-commit lint:js: tags",
@@ -923,9 +960,8 @@ cd 'web' && pwd > "$TMPDIR/$A"""""#;
             left.contains(&format!("not translated: {what}\n")),
             "{what}:\n{left}"
         );
-    w.accept("y");
     }
-    assert_eq!(left.matches("not translated").count(), 10, "{left}");
+    assert_eq!(left.matches("not translated").count(), 11, "{left}");
     // What it prints is a working configuration.
     w.write(".lefthook/commit-msg/check.sh", "true\n");
     w.stage("cz.toml", &jobs);
@@ -941,26 +977,6 @@ cd 'web' && pwd > "$TMPDIR/$A"""""#;
     assert!(seen.ends_with("/web\n"), "{seen}");
 }
 
-#[test]
-fn j17_import_reads_toml_and_json_itself_and_says_how_to_get_the_rest() {
-    let w = with_lefthook("");
-    fs::remove_dir_all(w.app().join("node_modules")).unwrap();
-    assert!(w.no(&["import"]).contains("lefthook dump --format json"));
-    assert!(w.no(&["import", "lefthook.yml"]).contains("For YAML"));
-    fs::remove_file(w.app().join("lefthook.yml")).unwrap();
-    assert!(w.no(&["import"]).contains("no lefthook configuration"));
-    w.write(
-        "lefthook.toml",
-        "extends = ['a.toml']\n[pre-push.commands.test]\nrun = 'make test'\ntimeout = '1m30s'\n",
-    );
-    let text = w.ok(&["import"]);
-    assert!(
-        text.contains("[jobs.test]\non = \"pre-push\"\nrun = \"make test\"\ntimeout = 90"),
-        "{text}"
-    );
-    // Only a dump holds what they bring in.
-    assert!(text.contains("not translated: extends"), "{text}");
-}
 #[test]
 fn j17_import_does_not_run_a_program_of_the_repo_before_it_is_accepted() {
     let w = with_lefthook("");
@@ -990,3 +1006,23 @@ fn j17_import_does_not_run_a_program_of_the_repo_before_it_is_accepted() {
     assert!(ran.exists());
 }
 
+#[test]
+fn j17_import_reads_toml_and_json_itself_and_says_how_to_get_the_rest() {
+    let w = with_lefthook("");
+    fs::remove_dir_all(w.app().join("node_modules")).unwrap();
+    assert!(w.no(&["import"]).contains("lefthook dump --format json"));
+    assert!(w.no(&["import", "lefthook.yml"]).contains("For YAML"));
+    fs::remove_file(w.app().join("lefthook.yml")).unwrap();
+    assert!(w.no(&["import"]).contains("no lefthook configuration"));
+    w.write(
+        "lefthook.toml",
+        "extends = ['a.toml']\n[pre-push.commands.test]\nrun = 'make test'\ntimeout = '1m30s'\n",
+    );
+    let text = w.ok(&["import"]);
+    assert!(
+        text.contains("[jobs.test]\non = \"pre-push\"\nrun = \"make test\"\ntimeout = 90"),
+        "{text}"
+    );
+    // Only a dump holds what they bring in.
+    assert!(text.contains("not translated: extends"), "{text}");
+}

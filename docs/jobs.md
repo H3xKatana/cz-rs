@@ -30,7 +30,7 @@ Commit `cz.toml`, then run `cz-rs setup` and `cz-rs approve` once in each clone.
 | `skip` | never | A list of `"merge"`, `"rebase"` and `"always"` |
 | `timeout` | `300` | Seconds until the job is stopped |
 
-`{files}` in `run` becomes the matching files, with paths from the top of the repo. Write it without quotes, and not inside a quoted script such as `bash -c '...'`. Without `{files}` the job checks the whole project, and runs when any file matches. In a `commit-msg` job, `{message}` is the file with the message.
+`{files}` in `run` becomes the matching files, with paths from the top of the repo. Write it without quotes. Inside a quoted script the names would not arrive, so that is refused: write `sh -c 'grep x "$@"' sh {files}`. Without `{files}` the job checks the whole project, and runs when any file matches. In a `commit-msg` job, `{message}` is the file with the message.
 
 ## What a job sees
 
@@ -100,6 +100,7 @@ lefthook itself reads the configuration, with `lefthook dump`. It comes from you
 | `run` | `run`. Here a line stops at the first command that fails |
 | `{staged_files}`, `{push_files}` | `{files}` |
 | `{1}` in `commit-msg` | `{message}` |
+| `{staged_files}` inside a quoted script | not supported, the job is left out |
 | `{files}`, `{all_files}`, `{0}`, `{lefthook_job_name}` | not supported, the job is left out |
 | `glob` | `files`. Capital letters matter here. Not supported for `commit-msg` |
 | `exclude` | a pattern in `files` that starts with `:!` |

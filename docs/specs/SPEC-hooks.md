@@ -43,7 +43,7 @@ Public `lefthook.yml` files on GitHub that contain a word, from code search on 2
 - **J3** A `pre-commit` job sees what is being committed. When the files on disk differ, jobs run in a copy of the staged tree in a private temporary folder. For a job with `{files}`, only its own files count. For any other job every tracked and untracked file counts. Ignored files and submodules are linked into the copy, because jobs need installed packages. The copy has its own index and a detached `HEAD`: git commands of a job cannot reach the user's.
 - **J4** Unstaged work is never moved or written, so an interrupted or killed run cannot lose it. When `cz-rs` dies, its jobs are stopped and the copy is deleted.
 - **J5** With `fix = true`, changes to files being committed are staged. A file on disk is updated too, unless it has unstaged edits: then its text stays. Without `fix`, a job that changes such a file fails. Fixes that undo the whole commit stop it.
-- **J6** File names are passed as arguments and never as shell text, with a `./` before a leading dash. Long lists are split into several calls.
+- **J6** File names are passed as arguments and never as shell text, with a `./` before a leading dash. Long lists are split into several calls. `{files}` inside a quoted script is refused, because the names would not arrive there.
 - **J7** Nothing runs until a person accepted the exact jobs with `cz-rs approve`. Until then the hook refuses, also after any job was added or changed. Jobs from the user's own file need no question. The guard refuses `approve` and `run --trust` from an agent. Acceptance holds in every worktree of a clone.
 - **J8** `.git/cz.toml` changes jobs for one clone and holds nothing else. Such a change needs acceptance too, because an agent can write that file.
 - **J9** `skip` takes `merge`, `rebase` and `always`.
@@ -68,4 +68,4 @@ Public `lefthook.yml` files on GitHub that contain a word, from code search on 2
 - On Windows, a stopped job may leave programs it started, a killed run may leave its copy, and ignored files are linked only where the user may create links.
 
 ## Tests
-`crates/cz-rs/tests/jobs.rs`, through real git hooks. Test names start with the requirement. `dev/test-lefthook.sh` compares five configurations with the real lefthook: alone, behind our hooks, and imported. All three have to run the same commands.
+`crates/cz-rs/tests/jobs.rs`, through real git hooks. Test names start with the requirement. `dev/test-lefthook.sh` compares six configurations with the real lefthook: alone, behind our hooks, and imported. All three have to run the same commands, except for jobs that `import` names as not translated.

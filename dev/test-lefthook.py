@@ -74,6 +74,15 @@ pre-commit:
     - {name: deep, run: 'rec deep {staged_files}', glob: 'src/**/*.js'}
     - {name: braces, run: 'rec braces {staged_files}', glob: '{src,website}/*.{js,ts}'}
 """,
+    # `import` leaves out the jobs that start with only-lefthook, and says so.
+    "quoted": """
+pre-commit:
+  jobs:
+    - {name: script, run: "bash -c 'rec only-lefthook {staged_files}'", glob: '*.js'}
+    - {name: double, run: 'rec double "{staged_files}"', glob: '*.js'}
+    - {name: single, run: "rec single '{staged_files}'", glob: '*.js'}
+    - {name: inner, run: 'test -n "$(rec inner {staged_files}; echo x)"', glob: '*.js'}
+""",
     "toml": """
 [pre-commit.commands.lint]
 run = "rec lint {staged_files}"
@@ -176,7 +185,9 @@ for name, config in CONFIGS.items():
     moved.approve()
     imported = moved.use()
 
-    good = expected and expected == chained == imported and front and not stale
+    portable = [call for call in expected if "only-lefthook" not in call]
+    told = portable == expected or "script: whole job" in (moved.dir / "left").read_text()
+    good = expected and expected == chained and portable == imported and told and front and not stale
     failed |= not good
     print("ok" if good else "FAILED", name, f"{len(expected)} calls")
     if not good or "-v" in sys.argv:

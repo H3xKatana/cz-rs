@@ -85,6 +85,7 @@ pub(crate) fn validate(jobs: &Jobs) -> Result<(), String> {
     for (name, job) in jobs {
         let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
         let has = |mark| job.run.contains(mark);
+        let quoted;
         let why = if name.is_empty() || !name.chars().all(plain) {
             "a job name has only letters, digits, - and _"
         } else if Hook::ALL.iter().any(|h| h.name() == name) {
@@ -99,12 +100,66 @@ pub(crate) fn validate(jobs: &Jobs) -> Result<(), String> {
             "`fix` works only on pre-commit"
         } else if job.files.iter().any(|p| p.contains('{')) {
             "git patterns have no braces, list them: files = [\"*.js\", \"*.ts\"]"
+        } else if let Some(mark) = MARKS.into_iter().find(|mark| is_quoted(&job.run, mark)) {
+            quoted = format!("{mark} is inside quotes, so the names do not arrive. Hand them on: sh -c '... \"$@\"' sh {mark}");
+            &quoted
         } else {
             continue;
         };
         return Err(format!("jobs.{name}: {why}"));
     }
     Ok(())
+}
+
+const MARKS: [&str; 2] = ["{files}", "{message}"];
+
+/// Whether `mark` stands inside a quoted text. It becomes `"$@"`, which there is lost, empty or
+/// split into words. In quotes of its own, and in `"$(...)"`, it is fine.
+fn is_quoted(run: &str, mark: &str) -> bool {
+    // What is open: a quote, a bracket or a backtick, and where it starts.
+    let mut open: Vec<(u8, usize)> = Vec::new();
+    let text = run.as_bytes();
+    let mut at = 0;
+    while at < text.len() {
+        let (top, start) = open.last().copied().unwrap_or((b'(', 0));
+        let in_quotes = matches!(top, b'\'' | b'"');
+        if run[at..].starts_with(mark) {
+            let (before, after) = (
+                at.checked_sub(1).map(|i| text[i]),
+                text.get(at + mark.len()),
+            );
+            let has_own = matches!(before, Some(b'\'' | b'"')) && before.as_ref() == after;
+            if in_quotes != has_own || (in_quotes && start + 1 != at) {
+                return true;
+            }
+            at += mark.len();
+            continue;
+        }
+        let word_starts = at == 0 || b" \t\n;&|(".contains(&text[at - 1]);
+        match text[at] {
+            c if c == top && c != b'(' => drop(open.pop()),
+            _ if top == b'\'' => {}
+            b'\\' => at += 1,
+            b'(' if in_quotes && text[at - 1] != b'$' => {}
+            c @ (b'`' | b'(') => open.push((c, at)),
+            _ if in_quotes => {}
+            c @ (b'\'' | b'"') => open.push((c, at)),
+            b')' => drop(open.pop()),
+            b'#' if word_starts => {
+                at += text[at..]
+                    .iter()
+                    .position(|c| *c == b'\n')
+                    .unwrap_or(text.len());
+            }
+            _ => {}
+        }
+        at += 1;
+        // Stay on whole characters.
+        while !run.is_char_boundary(at.min(text.len())) {
+            at += 1;
+        }
+    }
+    false
 }
 
 // Trust
@@ -479,7 +534,7 @@ impl Job {
     /// The line for `sh`. Names arrive as arguments, so no character in them can be read as code.
     fn script(&self) -> String {
         let mut script = self.run.clone();
-        for mark in ["{files}", "{message}"] {
+        for mark in MARKS {
             for quoted in [format!("\"{mark}\""), format!("'{mark}'"), mark.into()] {
                 script = script.replace(&quoted, "\"$@\"");
             }
