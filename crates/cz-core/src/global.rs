@@ -134,10 +134,9 @@ pub(crate) fn chose_us(repo: &Repo) -> bool {
     root.join("cz-rs.toml").exists()
         || repo.has_ref("HEAD:cz-rs.toml")
         || Agent::ALL.iter().any(|a| setup::is_ours(&a.file(&root)))
-        || setup::GIT_HOOKS.iter().any(|(name, call)| {
-            let hook = setup::plan_git_hook(repo, name, call, false);
-            matches!(hook, Ok((None, None)))
-        })
+        || setup::GIT_HOOKS
+            .iter()
+            .any(|(name, _)| setup::calls_us(repo, name))
 }
 
 /// Whether Codex also runs our hook from the user's settings for this command. It runs only once

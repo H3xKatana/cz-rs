@@ -640,8 +640,11 @@ fn setup(repo: &Repo, mut agents: Vec<Agent>, undo: bool) -> Result<i32, Error> 
     }
     if !report.by_hand.is_empty() {
         let lines = report.by_hand.iter();
-        let lines = lines.map(|(path, line)| by_hand(&short(path), line, undo));
+        let lines = lines.map(|(path, more)| by_hand(&short(path), more));
         return Err(Error::Other(lines.collect::<Vec<_>>().join("\nerror: ")));
+    }
+    if !report.problems.is_empty() {
+        return Err(Error::Other(report.problems.join("\nerror: ")));
     }
     if undo {
         println!("ok hooks removed");
@@ -674,13 +677,9 @@ fn setup(repo: &Repo, mut agents: Vec<Agent>, undo: bool) -> Result<i32, Error> 
     Ok(0)
 }
 
-/// `more` is the line to add, or what else to say after undo.
-fn by_hand(path: &str, more: &str, undo: bool) -> String {
-    let todo = match undo {
-        true => "Remove its cz-rs line by hand.",
-        false => "Add this line to it, then run setup again:",
-    };
-    let text = format!("{path} is not ours to edit. {todo} {more}");
+/// What undo leaves to the user.
+fn by_hand(path: &str, more: &str) -> String {
+    let text = format!("{path} is not ours to edit. Remove its cz-rs line by hand. {more}");
     text.trim_end_matches([' ', '.']).to_string()
 }
 
@@ -709,7 +708,7 @@ fn setup_global(mut agents: Vec<Agent>, undo: bool) -> Result<i32, Error> {
         println!("kept {}: it was edited", path.display());
     }
     let left = plan.by_hand.iter();
-    let left = left.map(|(path, copy)| by_hand(&path.display().to_string(), copy, undo));
+    let left = left.map(|(path, copy)| by_hand(&path.display().to_string(), copy));
     let problems: Vec<_> = left
         .chain(plan.bad.iter().map(|(_, why)| why.clone()))
         .collect();

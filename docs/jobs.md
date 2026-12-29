@@ -121,6 +121,22 @@ lefthook itself reads the configuration, with `lefthook dump`. It comes from you
 | every other hook | not supported |
 | every other option | not supported, `import` names it |
 
-## Keep husky or pre-commit
+## Keep pre-commit
 
-Setup leaves their hooks alone and prints the line to add. pre-commit writes its hook files again, so put `cz-rs pre-commit`, `cz-rs commit-msg` and `cz-rs pre-push` in `.pre-commit-config.yaml` instead.
+`cz-rs setup` keeps the hooks of the [pre-commit](https://pre-commit.com) framework as they are. It adds its own beside them, as `.git/hooks/pre-commit.legacy`. The framework runs that file first and stops the commit when it fails. `pre-commit install` keeps it. `pre-commit install -f` deletes it, then run `cz-rs setup` again. `cz-rs setup --undo` removes only our file.
+
+To give `cz-rs` to everyone who uses the framework, without `cz-rs setup`, add this to `.pre-commit-config.yaml` and run `pre-commit install -t pre-commit -t commit-msg -t pre-push`:
+
+```yaml
+repos:
+- repo: local
+  hooks:
+  - {id: cz-rs-pre-commit, name: cz-rs, language: system, entry: cz-rs pre-commit, stages: [pre-commit], pass_filenames: false, always_run: true}
+  - {id: cz-rs-commit-msg, name: cz-rs message, language: system, entry: cz-rs commit-msg, stages: [commit-msg]}
+```
+
+`pass_filenames: false` is needed, because `cz-rs pre-commit` finds the staged files itself. Checks before a push need `cz-rs setup`: the framework does not hand on what git says about the push. `cz-rs doctor` and the agent guard do not count these entries, because they cannot see whether the framework runs them. With `cz-rs setup` as well, the checks run twice.
+
+## Keep husky
+
+Setup does not edit your files in `.husky`. It prints one line for each and where it goes: before all other commands, because a line further down may never run. After that, run `cz-rs setup` again. It says `ok` only when the line is in place and git runs the file.

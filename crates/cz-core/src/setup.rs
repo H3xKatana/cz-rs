@@ -1,4 +1,4 @@
-use crate::{config, git::at, jobs, lefthook, protect, Config, Error, Repo};
+use crate::{config, doctor, git::at, jobs, lefthook, protect, Config, Error, Repo};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
@@ -65,8 +65,10 @@ pub struct Report {
     pub removed: Vec<PathBuf>,
     /// Files `undo` left in place, and why.
     pub kept: Vec<(PathBuf, &'static str)>,
-    /// Hooks that aren't ours, and the line the user has to add or remove.
+    /// What is not ours and still calls us after undo, and what to say about it.
     pub by_hand: Vec<(PathBuf, String)>,
+    /// Why git would not run our checks after setup, each with its fix.
+    pub problems: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,7 +225,7 @@ impl std::str::FromStr for Agent {
 }
 
 /// Installs the git hook and the hooks of these agents, or removes them.
-/// Hooks in `by_hand` still need their line added or removed.
+/// `problems` says which git hooks would not run our checks.
 pub fn run(repo: &Repo, agents: &[Agent], undo: bool) -> Result<Report, Error> {
     if !undo && !on_path("cz-rs") {
         return Err(Error::Other(not_on_path()));
@@ -253,11 +255,13 @@ pub fn run(repo: &Repo, agents: &[Agent], undo: bool) -> Result<Report, Error> {
             plans.extend(plan_lefthook(repo, name, call, undo)?);
         }
         plans.extend(hook);
-        let line = match undo {
-            true => String::new(),
-            false => by_hand_line(name, call),
-        };
-        report.by_hand.extend(by_hand.map(|path| (path, line)));
+        if undo {
+            report
+                .by_hand
+                .extend(by_hand.map(|path| (path, String::new())));
+        } else if let Some(text) = ours_but_ignored(repo, name, call)? {
+            plans.push(text);
+        }
     }
     for (path, saved) in settings.iter().filter(|_| !undo) {
         let _ = fs::remove_file(saved);
@@ -286,12 +290,17 @@ pub fn run(repo: &Repo, agents: &[Agent], undo: bool) -> Result<Report, Error> {
             report.by_hand.extend(stays);
         }
         for (name, call) in hooks.iter().filter(|_| is_linked(repo).unwrap_or(false)) {
-            let shared = common_dir(repo)?.join("hooks").join(name);
+            let shared = own_hook(repo, name)?;
             if read(&shared)?.is_some_and(|text| text == hook_text(call)) {
                 let why = "all worktrees share it, undo in the main one removes it";
                 report.kept.push((shared, why));
             }
         }
+    } else {
+        let hooks = hooks.iter();
+        report.problems = hooks
+            .filter_map(|(name, call)| doctor::git_hook(repo, name, call))
+            .collect();
     }
     Ok(report)
 }
@@ -315,12 +324,51 @@ pub(crate) fn keep_copy(path: &Path, saved: &Path) -> Result<(), String> {
     })
 }
 
-/// What to add to a hook that is not ours, before its other lines.
-pub(crate) fn by_hand_line(name: &str, call: &str) -> String {
+/// Our own hook file, when somebody took its permission to run.
+fn ours_but_ignored(
+    repo: &Repo,
+    name: &str,
+    call: &str,
+) -> Result<Option<(PathBuf, Option<String>)>, String> {
+    let own = own_hook(repo, name)?;
+    let text = read(&own)?.filter(|text| *text == hook_text(call) && !doctor::is_executable(&own));
+    Ok(text.map(|text| (own, Some(text))))
+}
+
+/// The line that a hook of somebody else has to start with.
+fn by_hand_line(name: &str, call: &str) -> String {
     match name == PRE_PUSH.0 {
         true => PRE_PUSH_BY_HAND.into(),
         false => format!("{call} || exit 1"),
     }
+}
+
+/// How to get our call into a hook that setup does not edit.
+pub(crate) fn by_hand_step(path: &Path, name: &str, call: &str) -> String {
+    let line = by_hand_line(name, call);
+    let shown = path.display();
+    let quoted = |path: &Path| lefthook::quote(&path.display().to_string());
+    let file = quoted(path);
+    let create = |more: &str| {
+        let dir = quoted(path.parent().unwrap_or(path));
+        format!("mkdir -p {dir} && printf '%s\\n' '#!/bin/sh' '{line}'{more} > {file} && chmod +x {file}")
+    };
+    let Ok(Some(text)) = read(path) else {
+        return format!(
+            "{shown} does not exist, and setup writes only to .git/hooks. Run: {}",
+            create("")
+        );
+    };
+    let not_first = "is not ours to edit, and does not call cz-rs first";
+    if !is_shell(&text) {
+        let next = format!(" 'exec \"$(dirname \"$0\")/{name}.own\" \"$@\"'");
+        return format!("{shown} {not_first}. It is not a shell script, so put one in front of it. Run: mv {file} {file}.own && {}", create(&next));
+    }
+    let place = match text.starts_with("#!") {
+        true => "directly below its first line",
+        false => "as its first line",
+    };
+    format!("{shown} {not_first}. Add this line {place}, then run setup again: {line}")
 }
 
 fn has_hook(agent: Agent, root: &Path) -> bool {
@@ -503,10 +551,25 @@ pub(crate) fn on_path(program: &str) -> bool {
     find(program).is_some()
 }
 
+/// Where our hook file goes. The hook of the pre-commit framework runs the file with `.legacy`
+/// before its own checks, and stops the commit when that fails.
+pub(crate) fn own_hook(repo: &Repo, name: &str) -> Result<PathBuf, String> {
+    let main = common_dir(repo)?.join("hooks").join(name);
+    let theirs = |text: String| {
+        text.contains("File generated by pre-commit: https://pre-commit.com")
+            && text.contains("hook-impl")
+            && !has_first(&text, name)
+    };
+    Ok(match read(&main)?.is_some_and(theirs) {
+        true => main.with_extension("legacy"),
+        false => main,
+    })
+}
+
 /// The file people edit for this hook.
 fn active_hook(repo: &Repo, name: &str) -> Result<PathBuf, String> {
     if repo.output(&["config", "core.hooksPath"]).is_err() {
-        return Ok(common_dir(repo)?.join("hooks").join(name));
+        return own_hook(repo, name);
     }
     let dir = repo.git_path("hooks")?;
     // Husky 9 generates `.husky/_`; the hooks people edit are one level up.
@@ -517,16 +580,38 @@ fn active_hook(repo: &Repo, name: &str) -> Result<PathBuf, String> {
     Ok(dir.join(name))
 }
 
+/// Whether the shell runs this file. Without a first line that names a program, it does.
+fn is_shell(text: &str) -> bool {
+    let Some(program) = text.lines().next().and_then(|l| l.strip_prefix("#!")) else {
+        return true;
+    };
+    let mut words = program
+        .split_whitespace()
+        .filter_map(|w| w.rsplit('/').next());
+    words.any(|word| ["sh", "bash", "dash", "ksh", "zsh"].contains(&word))
+}
+
+/// Whether the hook calls us before anything else. A line further down may never run.
+fn has_first(text: &str, name: &str) -> bool {
+    let mut lines = text.lines().map(str::trim);
+    let first = lines.find(|l| !l.is_empty() && !l.starts_with('#'));
+    let call = ALL_HOOKS.iter().find(|(hook, _)| *hook == name);
+    let ours = |(_, call): &(&str, &str)| {
+        first == Some(&by_hand_line(name, call)) || first == Some(&format!("exec {call}"))
+    };
+    is_shell(text) && call.is_some_and(ours)
+}
+
+/// Whether the hook file mentions a call of ours, wherever it is.
+pub(crate) fn calls_us(repo: &Repo, name: &str) -> bool {
+    let text = active_hook(repo, name).and_then(|path| read(&path));
+    matches!(text, Ok(Some(text)) if has_call(&text, name))
+}
+
 fn has_call(text: &str, name: &str) -> bool {
     let call = format!("cz-rs {name}");
     let mut lines = text.lines();
     lines.any(|l| !l.trim_start().starts_with('#') && l.contains(&call))
-}
-
-/// Whether the hook file itself calls us.
-pub(crate) fn calls_us(repo: &Repo, name: &str) -> bool {
-    let text = active_hook(repo, name).and_then(|path| read(&path));
-    matches!(text, Ok(Some(text)) if has_call(&text, name))
 }
 
 /// Returns the change to make, and a hook the user has to edit instead, if any.
@@ -537,24 +622,13 @@ pub(crate) fn plan_git_hook(
     undo: bool,
 ) -> Result<(Change, Option<PathBuf>), String> {
     let common = common_dir(repo)?;
-    let own = common.join("hooks").join(name);
+    let own = own_hook(repo, name)?;
     let redirected = repo.output(&["config", "core.hooksPath"]).is_ok();
     let active = active_hook(repo, name)?;
     let current = read(&active)?;
-    let calls = |text: &String| has_call(text, name);
-    // These write the hook file again from their own settings, so our line belongs there.
-    let managers = ["lefthook.yml", ".lefthook.yml", ".pre-commit-config.yaml"];
-    let calls_us = match &current {
-        Some(text) if calls(text) => true,
-        Some(text) if text.contains("lefthook") || text.contains("pre-commit.com") => {
-            let root = repo.root().unwrap_or_default();
-            let settings = managers.map(|file| fs::read_to_string(root.join(file)));
-            settings.iter().flatten().any(calls)
-        }
-        _ => false,
-    };
     if undo {
         let ours = read(&own)?.as_ref() == Some(&hook_text(call));
+        let calls_us = current.is_some_and(|text| has_call(&text, name));
         let by_hand = calls_us && !(ours && active == own);
         let bare = repo
             .output(&["config", "core.bare"])
@@ -567,7 +641,7 @@ pub(crate) fn plan_git_hook(
         };
         return Ok((remove.then_some((own, before)), by_hand.then_some(active)));
     }
-    if calls_us {
+    if current.as_ref().is_some_and(|text| has_first(text, name)) {
         return Ok((None, None));
     }
     let hooks = common.join("hooks");

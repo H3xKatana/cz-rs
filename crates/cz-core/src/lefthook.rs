@@ -546,7 +546,7 @@ fn braces(pattern: &str) -> Vec<String> {
     all
 }
 
-fn quote(word: &str) -> String {
+pub(crate) fn quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 

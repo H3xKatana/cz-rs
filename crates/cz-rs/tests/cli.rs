@@ -453,6 +453,19 @@ fn r9_husky_repos_get_the_agent_hook_and_a_working_line() {
     assert!(r.read(".claude/settings.json").contains("cz-rs agent-hook"));
     r.write(".husky/pre-commit", "cz-rs pre-commit || exit 1\n");
     r.write(".husky/commit-msg", "cz-rs commit-msg \"$1\" || exit 1\n");
+    // Until husky's install step has run, git starts none of them.
+    let e = err(&r.cz(&["setup", "--agent", "claude"]));
+    assert!(e.contains("npx husky"), "{e}");
+    for name in ["pre-commit", "commit-msg"] {
+        let hook = format!(".husky/_/{name}");
+        r.write(&hook, "#!/usr/bin/env sh\n. \"$(dirname \"$0\")/h\"\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let runs = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(r.path().join(&hook), runs).unwrap();
+        }
+    }
     assert!(r.cz(&["setup", "--agent", "claude"]).status.success());
 }
 

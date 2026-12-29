@@ -52,7 +52,7 @@ cz-rs setup --agent <name>
 Success exits with 0 and prints each file it wrote, then `ok hooks active in this repo`. Running it again is safe.
 
 - You are another agent: run `cz-rs setup` for the git hooks, then read [other-agents.md](other-agents.md).
-- It says `is not ours to edit`: the repo already has that git hook. Show your user the file and the line to add. Add it when they agree, then run setup again.
+- It says `is not ours to edit`: the repo already has that git hook. Show your user the file, the line and the place that the message names. Add it there when they agree, then run setup again.
 - It says `left unchanged` or `differs from the cz-rs version`: **stop** and show the message. The file has content that setup will not overwrite.
 
 ## 4. Check

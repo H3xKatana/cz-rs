@@ -122,14 +122,14 @@ fn program() -> Option<String> {
     })
 }
 
-/// Whether git runs both of our hooks here.
+/// Whether git runs both of our hooks here. The guard relies on it.
 pub(crate) fn has_git_hooks(repo: &Repo) -> bool {
     let mut hooks = setup::GIT_HOOKS.into_iter();
-    // A mention in the settings of another manager does not show that it runs us.
-    hooks.all(|(name, call)| setup::calls_us(repo, name) && git_hook(repo, name, call).is_none())
+    hooks.all(|(name, call)| git_hook(repo, name, call).is_none())
 }
 
-fn git_hook(repo: &Repo, name: &str, call: &str) -> Option<String> {
+/// Why git would not run this check, and the fix. Setup, doctor and the guard all ask here.
+pub(crate) fn git_hook(repo: &Repo, name: &str, call: &str) -> Option<String> {
     match setup::plan_git_hook(repo, name, call, false) {
         Err(e) => return Some(e),
         Ok((Some(_), _)) => {
@@ -138,11 +138,7 @@ fn git_hook(repo: &Repo, name: &str, call: &str) -> Option<String> {
             ))
         }
         Ok((None, Some(path))) => {
-            let path = path.display();
-            return Some(format!(
-                "{path} does not call cz-rs. Add this line to it: {}",
-                setup::by_hand_line(name, call)
-            ));
+            return Some(setup::by_hand_step(&path, name, call));
         }
         Ok((None, None)) => {}
     }
@@ -151,25 +147,31 @@ fn git_hook(repo: &Repo, name: &str, call: &str) -> Option<String> {
         Ok(dir) => dir.join(name),
         Err(e) => return Some(e),
     };
-    let shown = run_by_git.display();
     if !run_by_git.is_file() {
+        let shown = run_by_git.display();
         return Some(format!(
             "git runs {shown}, which does not exist. Run the install step of your hook manager, for husky: npx husky"
         ));
     }
-    (!is_executable(&run_by_git))
-        .then(|| format!("git ignores {shown}, it is not executable. Run: chmod +x \"{shown}\""))
+    let own = setup::own_hook(repo, name).unwrap_or_default();
+    let behind = own.extension().is_some().then_some(own);
+    let ignored = [Some(run_by_git), behind].into_iter().flatten();
+    let shown = ignored.into_iter().find(|path| !is_executable(path))?;
+    let shown = shown.display();
+    Some(format!(
+        "{shown} never runs, it is not executable. Run: chmod +x \"{shown}\""
+    ))
 }
 
 #[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     path.metadata()
         .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(not(unix))]
-fn is_executable(_: &Path) -> bool {
+pub(crate) fn is_executable(_: &Path) -> bool {
     true
 }
 

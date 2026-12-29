@@ -148,7 +148,7 @@ Writes the git hooks `commit-msg` and `pre-commit`, `pre-push` when [something n
 | `--undo` | Remove what setup installed. Without `--agent` it covers all four |
 | `--global` | Change your own agent settings instead, for all your repos. Prints each file first. With `--undo` it removes only those |
 
-You can run it again at any time. It keeps other settings and hooks, and never edits a hook it did not write. If one is in the way, it prints the line to add and exits 1. Setup for each agent is described under [Integrations](integrations/).
+You can run it again at any time. It keeps other settings and hooks, and never edits a hook it did not write. If one is in the way, it prints what to do and exits 1. It says `ok` only when git runs our checks before anything else in each hook. The [pre-commit framework](jobs.md#keep-pre-commit) and [lefthook](jobs.md#keep-lefthook) keep working without a step from you. Setup for each agent is described under [Integrations](integrations/).
 
 A settings file is replaced in one step, so a full disk leaves the old one whole. `--undo` leaves a settings file alone when taking out our entry would drop a repeated key, or when the file is not valid JSON. It still does the rest, then names the file and exits 1.
 
