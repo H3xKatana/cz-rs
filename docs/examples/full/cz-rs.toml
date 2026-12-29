@@ -1,0 +1,185 @@
+# Every setting of cz-rs. Copy the parts you need: a setting that you leave out keeps its default.
+#
+# The plain values below are the defaults. The tables [hosts], [scan.tokens], [protect.*],
+# [identity.*] and [jobs.*] are empty by default, so they hold examples here.
+#
+# This file works in two places:
+#   cz-rs.toml at the top of the repo   for everyone who works there. Commit it, or it does nothing
+#   ~/.config/cz-rs/config.toml         for you, in all your repos
+# Settings marked "own file" belong in the second one.
+#
+# `cz-rs check` reports a misspelled key. docs/configuration.md explains each setting.
+
+# --- Commit messages ---
+
+# The scopes that a commit may have. Empty accepts any. Example: ["api", "web"]
+scopes = []
+
+# The longest first line, in characters, with type and scope.
+max_header = 72
+
+# Removes AI co-author and "Generated with" lines. Human co-authors stay.
+# Set it to false where a project wants to know about AI help.
+strip_ai_trailers = true
+
+# --- How careful ---
+
+# "normal"
+# "strict"  warnings block, and a person agrees to each commit by an agent.
+#           Always on in a clone that has a remote named `upstream`.
+mode = "normal"
+
+# --- Updates of cz-rs, own file ---
+
+# "notice"  one line when there is a new release
+# "auto"    installs it, within the same major version, and before 1.0 the same minor version
+# "off"     does not look
+upgrade = "notice"
+
+# --- Commit types ---
+
+# The text is shown in the prompt. This table replaces all default types, so list each one you want.
+[types]
+feat = "A new feature"
+fix = "A bug fix"
+docs = "Documentation only"
+refactor = "Neither fixes a bug nor adds a feature"
+perf = "Improves performance"
+test = "Adds or corrects tests"
+build = "Build system or dependencies"
+ci = "CI configuration"
+style = "Formatting only"
+chore = "Other maintenance"
+revert = "Reverts an earlier commit"
+
+# --- Rules ---
+
+# Each one is "block", "warn" or "off". docs/rules.md says what they find and how to fix it.
+[rules]
+# The message
+header-length = "block"     # longer than max_header
+unknown-type = "block"      # not in [types]
+unknown-scope = "block"     # not in scopes, when that list has entries
+vague-subject = "block"     # "wip", "fixed stuff"
+trailing-period = "warn"
+# The content
+secret = "block"            # keys, tokens, passwords
+personal-data = "warn"      # email addresses, phone, card and account numbers, home folders
+risky-file = "block"        # .env, private keys, databases
+junk-file = "block"         # node_modules, caches, logs
+large-file = "block"        # more than 5 MB
+ignored-file = "warn"       # staged although .gitignore excludes it
+# The people and the branch
+wrong-author = "block"      # an agent, or not the person in [identity]
+code-owner = "off"          # a direct push that changes files someone else owns
+branch-name = "warn"        # not like feat/login-page
+# Agents
+approval = "block"          # asks a person before a push, merge or release. "off" only in your own file
+subagent-publish = "block"  # subagents leave publishing to the main agent. "off" only in your own file
+
+# --- Secret and content scanner ---
+
+[scan]
+# Files and folders that are not checked. No patterns. Example: ["tests/fixtures/", "docs/sample.pem"]
+allow_paths = []
+
+# Accepted findings in past commits. `cz-rs scan --history` prints the text to copy.
+# Example: ["418808f1eabb:src/client.py:2"]
+accept = []
+
+# A secret that contains one of these words is accepted. Example: ["dummy"]
+allow_words = []
+
+# Kinds of secret that are accepted, by the name in the finding. Example: ["Stripe key"]
+allow_kinds = []
+
+# Runs the installed gitleaks too.
+gitleaks = false
+
+# Your own token formats: how one starts, its name, and how many characters follow at least.
+[scan.tokens]
+"acme_live_" = { name = "Acme key", length = 32 }
+
+# --- Branches ---
+
+[branch]
+# Where work starts and returns to. Empty takes the default branch of the remote. Example: "develop"
+base = ""
+
+# What a branch name may start with, besides the commit types.
+types = ["feature", "bugfix", "hotfix", "release", "ai", "claude", "codex", "copilot", "cursor"]
+
+# --- Protected branches ---
+
+# Off until you add a table. Then nobody can force-push or delete that branch, and each line adds
+# more. `cz-rs protect` compares this with GitHub, and `cz-rs protect --apply` changes GitHub.
+[protect.main]
+pull_request = true         # no direct push
+reviews = 1                 # 0 to 10. With one maintainer use 0: authors cannot approve their own
+code_owners = true          # an owner from CODEOWNERS has to approve
+checks = ["test"]           # names of the CI jobs that must pass
+linear = true               # no merge commits
+merge = ["squash"]          # any of "merge", "rebase", "squash". With `linear`, not "merge"
+
+# A pattern, with the two basic rules only. `*` stops at a slash.
+[protect."release/*"]
+
+# --- Pull requests ---
+
+[pr]
+# Changed lines above which `cz-rs pr` wants a --size-reason. Generated files do not count.
+max_lines = 1000
+
+# --- Worktrees ---
+
+# What a new worktree gets from your main folder. Git must ignore these paths.
+[trees]
+# Single files. Example: [".env"]
+copy = []
+
+# Files or folders that all worktrees share. Example: ["node_modules"]
+# .gitignore needs `node_modules` without a slash at the end, because the link is not a folder.
+link = []
+
+# --- Releases ---
+
+[release]
+# More files that hold the version, each exactly once. Example: ["README.md"]
+files = []
+
+# --- Your own git server ---
+
+# Rarely needed. "github" is the only value today.
+[hosts]
+"git.example.com" = "github"
+
+# --- Who commits where, own file ---
+
+# The key is "owner/repo", "owner" or "*" for everything else. The most exact one wins.
+[identity."acme"]
+name = "Ann Lee"
+email = "ann.lee@example.org"
+
+# --- Jobs ---
+
+# Your linters, formatters and tests. Run `cz-rs setup` and `cz-rs approve` after a change.
+# This one uses every setting.
+[jobs.format]
+run = "npx prettier --write {files}"   # a line for `sh`. {files} becomes the matching files
+on = "pre-commit"                      # or "commit-msg", "pre-push"
+files = ["*.js", "*.ts", ":!vendor/"]  # git patterns. Without it: every file
+fix = true                             # commit what the job changes. Only on pre-commit
+skip = ["merge", "rebase"]             # or ["always"]
+timeout = 60                           # seconds. Without it: 300
+
+# Without {files} it checks the whole project.
+[jobs.test]
+run = "npm test"
+on = "pre-push"
+
+# Gets the file with the message, and no files.
+[jobs.ticket]
+run = "grep -q 'ACME-[0-9]' {message}"
+on = "commit-msg"
+
+# Usage counts have a file of their own, ~/.config/cz-rs/metrics.toml. See docs/telemetry.md.
