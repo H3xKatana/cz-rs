@@ -9,6 +9,7 @@ pub struct Answers {
     pub body: Option<String>,
     pub breaking: Option<String>,
     pub closes: Vec<String>,
+    pub refs: Vec<String>,
 }
 
 impl Answers {
@@ -19,9 +20,11 @@ impl Answers {
         if let Some(what) = &self.breaking {
             footers.push(format!("BREAKING CHANGE: {what}"));
         }
-        for issue in &self.closes {
+        let closes = self.closes.iter().map(|issue| ("Closes", issue));
+        let refs = self.refs.iter().map(|issue| ("Refs", issue));
+        for (word, issue) in closes.chain(refs) {
             let local = !issue.is_empty() && issue.chars().all(|c| c.is_ascii_digit());
-            footers.push(format!("Closes {}{issue}", if local { "#" } else { "" }));
+            footers.push(format!("{word} {}{issue}", if local { "#" } else { "" }));
         }
         if !footers.is_empty() {
             parts.push(footers.join("\n"));
@@ -32,6 +35,7 @@ impl Answers {
             breaking: self.breaking.is_some(),
             subject: self.subject.trim().into(),
             body: parts.join("\n\n"),
+            plain: false,
         }
     }
 }
@@ -124,5 +128,14 @@ pub fn ask(args: &CommitArgs, config: &Config) -> Result<Answers, InquireError> 
         body,
         breaking,
         closes,
+        refs: args.refs.clone(),
     })
+}
+
+/// Asks a yes or no question. Anything but a clear yes is a no.
+pub fn confirm(question: &str) -> bool {
+    inquire::Confirm::new(question)
+        .with_default(false)
+        .prompt()
+        .unwrap_or(false)
 }

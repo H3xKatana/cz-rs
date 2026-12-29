@@ -1,4 +1,6 @@
 //! Runs the built binary against real repositories. Test names start with the spec requirement.
+mod common;
+
 use std::{
     fs,
     io::Write,
@@ -189,7 +191,7 @@ fn r5_r7_git_hook_cleans_and_checks_direct_commits() {
 fn r8_repo_config_applies_and_typos_name_the_file() {
     let r = Repo::new();
     r.stage("a");
-    fs::write(r.path().join("cz.toml"), "[types]\nops = 'Operations'\n").unwrap();
+    fs::write(r.path().join("cz-rs.toml"), "[types]\nops = 'Operations'\n").unwrap();
     let args = [
         "commit",
         "--type",
@@ -199,8 +201,8 @@ fn r8_repo_config_applies_and_typos_name_the_file() {
         "--dry-run",
     ];
     assert_eq!(out(&r.cz(&args)), "ops: rotate logs");
-    fs::write(r.path().join("cz.toml"), "tpyes = 1\n").unwrap();
-    assert!(err(&r.cz(&args)).contains("cz.toml"));
+    fs::write(r.path().join("cz-rs.toml"), "tpyes = 1\n").unwrap();
+    assert!(err(&r.cz(&args)).contains("cz-rs.toml"));
 }
 
 #[test]
@@ -449,7 +451,21 @@ fn r9_husky_repos_get_the_agent_hook_and_a_working_line() {
         "{e}"
     );
     assert!(r.read(".claude/settings.json").contains("cz-rs agent-hook"));
+    r.write(".husky/pre-commit", "cz-rs pre-commit || exit 1\n");
     r.write(".husky/commit-msg", "cz-rs commit-msg \"$1\" || exit 1\n");
+    // Until husky's install step has run, git starts none of them.
+    let e = err(&r.cz(&["setup", "--agent", "claude"]));
+    assert!(e.contains("npx husky"), "{e}");
+    for name in ["pre-commit", "commit-msg"] {
+        let hook = format!(".husky/_/{name}");
+        r.write(&hook, "#!/usr/bin/env sh\n. \"$(dirname \"$0\")/h\"\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let runs = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(r.path().join(&hook), runs).unwrap();
+        }
+    }
     assert!(r.cz(&["setup", "--agent", "claude"]).status.success());
 }
 
@@ -542,7 +558,7 @@ fn r13_every_agent_gets_a_hook_and_undo_removes_all() {
     let files = [
         ".claude/settings.json",
         ".codex/hooks.json",
-        ".opencode/plugins/cz-rs.js",
+        ".opencode/plugins/cz-rs.ts",
         ".pi/extensions/cz-rs.ts",
     ];
     let all = ["claude", "codex", "opencode", "pi"]
@@ -656,6 +672,7 @@ fn r9_undo_says_which_edited_plugin_it_kept() {
 #[test]
 fn r6_agent_hook_stays_small_on_long_commands() {
     let r = Repo::new();
+    r.write("cz-rs.toml", "[protect.main]\npull_request = true\n");
     for part in [
         "find -exec ",
         "sudo ",
@@ -665,8 +682,50 @@ fn r6_agent_hook_stays_small_on_long_commands() {
         "$'",
         "echo \"a\" ",
         "cat <<A\n",
+        "cat <<A; ",
         "git -c a=b ",
         "a; ",
+        "cat <<A | bash\n",
+        "a | ",
+        "\"\\a",
+        "npm --prefix ",
+        "tea actions secrets ",
+        "glab mr x; ",
+        "cz-rs -a; git push; cz-rs pr; ",
+        "cz-rs --amend ",
+        "git push origin main ",
+        "git push origin a:main; ",
+        "cd a && git commit -m 'fix: a b' && ",
+        "git commit -m \"$(cat <<A\n",
+        "git add a; git commit -C ",
+        "cd a; git push; ",
+        "(cd a; git push); ",
+        "(cd a && ",
+        "git push \"$(cd a; ls)\"; ",
+        "git -C a push; git -C b push; ",
+        "gh api graphql -F query=@a; ",
+        "echo > a; gh api graphql -F query=@a; ",
+        "sed -i x cz-rs.toml; cz-rs commit -a; ",
+        "echo a | bash; ",
+        "eval git push; ",
+        "echo 'echo a | bash' | bash; ",
+        "bash -c 'cd a; git push'; ",
+        "D=a; cd $D; git push; ",
+        "D=$D; git -C $D push; ",
+        "gh pr comment 1 -b \"$(cat a)\" < a; ",
+        "$(<a) ",
+        "git push origin a b:c --tags; ",
+        "echo a ",
+        "bash <<< a; ",
+        "mise x -- ",
+        "uv run --with ",
+        "python -m twine ",
+        "docker -c a compose ",
+        "docker push a; ",
+        "gh pr comment 1 -F a; ",
+        "gh pr comment 1 -F a -F ",
+        "git -c core.hooksPath=a ",
+        "git subtree --prefix a push; ",
     ] {
         let command = part.repeat(5_000);
         let input = serde_json::json!({ "tool_input": { "command": command } }).to_string();
@@ -675,4 +734,250 @@ fn r6_agent_hook_stays_small_on_long_commands() {
         let o = r.command("sh", &["-c", script]).output().unwrap();
         assert!(o.status.success(), "{part:?}: {} {}", o.status, err(&o));
     }
+}
+
+/// Joined at run time, so this file holds nothing a scanner would report.
+fn token() -> String {
+    ["gh", "p_", "a8Kd02mQzR7vLx5TnB3cWy9JpHs4Gf6EuVbN1q"].concat()
+}
+
+impl Repo {
+    fn add(&self, name: &str, text: &str) {
+        self.write(name, text);
+        self.git(&["add", "-f", name]);
+    }
+    /// The decision and reason for a command, or empty strings when it may run.
+    fn decide(&self, command: &str, extra: serde_json::Value) -> (String, String) {
+        let mut event = serde_json::json!({"tool_input": {"command": command}});
+        event
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let text = self.hook(&event.to_string());
+        let answer: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let answer = &answer["hookSpecificOutput"];
+        let get = |key: &str| answer[key].as_str().unwrap_or_default().to_string();
+        (get("permissionDecision"), get("permissionDecisionReason"))
+    }
+    /// Answers `cz-rs approve` in a real pseudo-terminal, once it asks.
+    fn approve(&self, key: &str) -> String {
+        let command = |program: &str, args: &[&str]| self.command(program, args);
+        common::answer(command, &["approve"], "Allow this once?", key)
+    }
+    fn user_config(&self, text: &str) {
+        self.write("no-home/.config/cz-rs/config.toml", text);
+    }
+}
+
+#[test]
+fn s1_s5_a_staged_secret_blocks_every_way_to_commit_and_is_never_printed() {
+    let r = Repo::started();
+    r.add("src/a.rs", &format!("one\nlet k = \"{}\";\n", token()));
+    let o = r.cz(&FIX);
+    let text = err(&o);
+    assert!(
+        !o.status.success() && text.contains("src/a.rs:2: GitHub token"),
+        "{text}"
+    );
+    assert!(!text.contains(&token()));
+    r.cz(&["setup", "--agent", "claude"]);
+    let o = r.git(&["commit", "-m", "fix: correct the parser"]);
+    assert!(
+        !o.status.success() && !err(&o).contains(&token()),
+        "{}",
+        err(&o)
+    );
+    r.git(&["rm", "-q", "--cached", "src/a.rs"]);
+    r.write("base", &token());
+    let all = r.cz(&with(&["--all"]));
+    assert!(err(&all).contains("base:1"), "{}", err(&all));
+}
+
+#[test]
+fn s1_removing_a_secret_is_allowed() {
+    let r = Repo::started();
+    r.add("a", &token());
+    r.git(&["commit", "-qm", "x"]);
+    r.add("a", "clean\n");
+    let o = r.cz(&FIX);
+    assert!(o.status.success(), "{}", err(&o));
+}
+
+#[test]
+fn s3_personal_data_warns_and_still_commits() {
+    let r = Repo::started();
+    r.add("a", &format!("ask jane.doe{}gmail.com\n", "@"));
+    let o = r.cz(&FIX);
+    assert!(
+        o.status.success() && err(&o).contains("a:1: email address"),
+        "{}",
+        err(&o)
+    );
+}
+
+#[test]
+fn s4_risky_junk_and_large_files_block() {
+    let r = Repo::started();
+    for (name, size) in [
+        (".env", 1),
+        ("x/node_modules/y.js", 1),
+        ("big.bin", 6 << 20),
+    ] {
+        r.add(name, &"a\n".repeat(size));
+        let o = r.cz(&FIX);
+        assert!(
+            !o.status.success() && err(&o).contains(name),
+            "{name}: {}",
+            err(&o)
+        );
+        r.git(&["rm", "-q", "--cached", name]);
+    }
+    r.add(".gitignore", "*.gen\n");
+    r.add("a.gen", "x");
+    assert!(err(&r.cz(&FIX)).contains("a.gen: listed in .gitignore"));
+}
+
+#[test]
+fn s6_allowed_paths_are_not_scanned() {
+    let r = Repo::new();
+    r.add("cz-rs.toml", "[scan]\nallow_paths = ['fixtures/']\n");
+    r.add("fixtures/a.env", &token());
+    let o = r.cz(&FIX);
+    assert!(o.status.success(), "{}", err(&o));
+}
+
+#[test]
+fn s7_check_reviews_gitignore() {
+    let r = Repo::started();
+    r.write(".env.local", "x");
+    r.write("web/node_modules/a.js", "x");
+    let text = out(&r.cz(&["check"]));
+    assert!(
+        text.contains("node_modules/") && text.contains(".env*"),
+        "{text}"
+    );
+    r.write(".gitignore", ".env*\nnode_modules/\nno-home/\n");
+    assert!(!out(&r.cz(&["check"])).contains("add to"));
+}
+
+#[test]
+fn a1_a2_approval_is_for_one_command_once() {
+    let r = Repo::started();
+    let none = serde_json::json!({});
+    let push = "git push -u origin main";
+    let (decision, reason) = r.decide(push, none.clone());
+    assert!(
+        decision == "deny" && reason.contains("cz-rs approve"),
+        "{reason}"
+    );
+    assert!(reason.len() <= 200, "{}", reason.len());
+    let shown = r.approve("y");
+    assert!(
+        shown.contains(push) && shown.contains("ok approved"),
+        "{shown}"
+    );
+    assert_eq!(r.decide("git push origin other", none.clone()).0, "deny");
+    r.decide(push, none.clone());
+    r.approve("y");
+    assert_eq!(r.decide(push, none.clone()).0, "");
+    assert_eq!(r.decide(push, none.clone()).0, "deny");
+    assert!(r.approve("n").contains("ok refused"));
+    assert_eq!(r.decide(push, none.clone()).0, "deny");
+    r.approve("y");
+    r.stage("a");
+    r.cz(&FIX);
+    assert_eq!(r.decide(push, none).0, "deny", "HEAD moved");
+}
+
+#[test]
+fn a3_a4_dialogs_are_used_where_they_exist_and_agents_cannot_approve() {
+    let r = Repo::started();
+    let claude = serde_json::json!({"hook_event_name": "PreToolUse"});
+    let codex = serde_json::json!({"hook_event_name": "PreToolUse", "turn_id": "t"});
+    assert_eq!(r.decide("gh pr comment 3 -b x", claude.clone()).0, "ask");
+    assert_eq!(r.decide("gh pr comment 3 -b x", codex).0, "deny");
+    assert_eq!(r.decide("cz-rs approve", claude).0, "deny");
+    assert!(err(&r.cz(&["approve"])).contains("needs a person"));
+}
+
+#[test]
+fn a2_the_person_sees_unpushed_secrets() {
+    let r = Repo::started();
+    r.add("a", &token());
+    r.git(&["commit", "-qm", "feat: add a"]);
+    r.decide("git push", serde_json::json!({}));
+    let shown = r.approve("n");
+    assert!(
+        shown.contains("a:1: GitHub token") && shown.contains("feat: add a"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn i1_i2_wrong_and_agent_authors_are_refused() {
+    let r = Repo::started();
+    r.git(&["remote", "add", "origin", "git@github.com:acme/app.git"]);
+    r.user_config("[identity.acme]\nname = 'Jane'\nemail = 'jane@example.com'\n");
+    r.stage("a");
+    let text = err(&r.cz(&FIX));
+    assert!(
+        text.contains("expects \"Jane\"") && text.contains("git config user.name"),
+        "{text}"
+    );
+    r.git(&["config", "user.name", "Jane"]);
+    r.git(&["config", "user.email", "jane@example.com"]);
+    assert!(r.cz(&FIX).status.success());
+    r.user_config("");
+    r.git(&["config", "user.name", "opencode"]);
+    r.stage("b");
+    assert!(err(&r.cz(&FIX)).contains("coding agent"));
+}
+
+#[test]
+fn m1_m2_contributing_upstream_is_strict() {
+    let r = Repo::started();
+    r.git(&["remote", "add", "upstream", "https://github.com/a/b"]);
+    r.add("a", &format!("ask jane.doe{}gmail.com\n", "@"));
+    assert!(!r.cz(&FIX).status.success(), "a warning blocks");
+    let (decision, reason) = r.decide("cz-rs commit -m 'fix: x y'", serde_json::json!({}));
+    assert!(
+        decision == "deny" && reason.contains("strict mode"),
+        "{reason}"
+    );
+    let credit = "Co-Authored-By: Claude <noreply@anthropic.com>";
+    let o = r.cz(&["commit", "--dry-run", "-m", "fix: correct it", "-m", credit]);
+    assert!(out(&o).contains(credit), "{}", out(&o));
+}
+
+#[test]
+fn m3_r11_a_repo_cannot_loosen_the_rules() {
+    let r = Repo::new();
+    r.user_config("mode = 'strict'\n");
+    r.add("cz-rs.toml", "mode = 'normal'\n[rules]\napproval = 'off'\n");
+    let none = serde_json::json!({});
+    assert_eq!(r.decide("git push", none.clone()).0, "deny");
+    r.user_config("");
+    assert_eq!(r.decide("git push", none.clone()).0, "deny");
+    assert!(r.cz(&FIX).status.success());
+    // An edit does nothing until it is committed, and committing it needs a person.
+    r.write("cz-rs.toml", "[rules]\nvague-subject = 'off'\n");
+    r.stage("a");
+    assert!(!r.cz(&["commit", "-m", "fix: wip"]).status.success());
+    let (decision, reason) = r.decide("cz-rs commit -am 'fix: tune rules'", none);
+    assert!(
+        decision == "deny" && reason.contains("cz-rs.toml"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_foreign_pre_commit_hook_is_kept_and_named() {
+    let r = Repo::started();
+    r.hook_file(".git/hooks/pre-commit", "#!/bin/sh\n# mine\n");
+    let text = err(&r.cz(&["setup", "--agent", "claude"]));
+    assert!(
+        text.contains("pre-commit") && text.contains("cz-rs pre-commit || exit 1"),
+        "{text}"
+    );
+    assert_eq!(r.read(".git/hooks/pre-commit"), "#!/bin/sh\n# mine\n");
 }

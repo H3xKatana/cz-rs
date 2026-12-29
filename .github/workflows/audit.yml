@@ -1,0 +1,33 @@
+name: audit
+
+# Apart from ci.yml, so a new advisory does not fail a pull request that changed no dependency.
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.lock, deny.toml, justfile, .github/workflows/audit.yml]
+  pull_request:
+    paths: [Cargo.lock, deny.toml, justfile, .github/workflows/audit.yml]
+  schedule:
+    - cron: "47 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
+        with:
+          tool: just@1.60.0
+          fallback: none
+      - run: just audit

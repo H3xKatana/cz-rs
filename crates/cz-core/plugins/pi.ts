@@ -1,18 +1,25 @@
-// installed by cz-rs: checks git commands before pi runs them
-import { spawnSync } from "node:child_process"
+import { check } from "./core.ts"
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 
-function denial(command: string): string | undefined {
-  const input = JSON.stringify({ tool_input: { command } })
-  const run = spawnSync("cz-rs", ["agent-hook"], { input, encoding: "utf8" })
-  // Without cz-rs on this machine there is nothing to check against.
-  if (run.status !== 0 || !run.stdout) return undefined
-  return JSON.parse(run.stdout).hookSpecificOutput.permissionDecisionReason
-}
+// A copy for this repo and one for all repos can load together. The first to see a call answers.
+const shared = globalThis as { [key: symbol]: WeakSet<object> | undefined }
+const seen = (shared[Symbol.for("cz-rs")] ??= new WeakSet())
 
-export default function (pi: any) {
-  pi.on("tool_call", async (event: any) => {
-    if (event.toolName !== "bash" || typeof event.input?.command !== "string") return
-    const reason = denial(event.input.command)
-    if (reason) return { block: true, reason }
+export default function (pi: ExtensionAPI) {
+  let warned = false
+  pi.on("tool_call", async (event, ctx) => {
+    const command = "command" in event.input ? event.input.command : undefined
+    if (!["bash", "powershell"].includes(event.toolName) || typeof command !== "string") return
+    if (seen.has(event)) return
+    seen.add(event)
+    const { decision, reason } = await check(command, ctx.cwd, ctx.hasUI)
+    if (decision === "unchecked" && !warned) {
+      warned = true
+      if (ctx.hasUI) ctx.ui.notify(reason, "warning")
+      else console.error(reason)
+    }
+    if (decision === "deny") return { block: true, reason }
+    if (decision === "ask" && !(await ctx.ui.confirm(reason, command)))
+      return { block: true, reason: "The user said no." }
   })
 }

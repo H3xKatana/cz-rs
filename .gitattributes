@@ -1,0 +1,3 @@
+# Scripts, hooks and the plugins built into the binary must keep LF on Windows.
+* text=auto eol=lf
+*.png binary

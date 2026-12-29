@@ -1,0 +1,6 @@
+# One compiler for everyone, so a new clippy release cannot turn CI red.
+# dev/sandbox builds its image from the same number, so it must be exact.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

@@ -1,0 +1,38 @@
+name: package
+description: Test, build and upload the release archive for one target
+inputs:
+  target:
+    description: Rust target, which must run on this runner
+    required: true
+  tests:
+    description: Packages to test, as cargo arguments
+    default: --workspace
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        TESTS: ${{ inputs.tests }}
+      run: |
+        set -x
+        read -ra tests <<< "$TESTS"
+        rustup toolchain install
+        rustup target add "$TARGET"
+        cargo test --release --locked --target "$TARGET" "${tests[@]}"
+        cargo build --release --locked --target "$TARGET" --workspace
+        mkdir dist
+        built="target/$TARGET/release"
+        if [ "$RUNNER_OS" = Windows ]; then
+          "$built/cz-rs.exe" --version
+          7z a "dist/cz-rs-$TARGET.zip" "./$built/cz-rs.exe"
+        else
+          "$built/cz-rs" --version
+          tar -czf "dist/cz-rs-$TARGET.tar.gz" -C "$built" cz-rs
+        fi
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: build-${{ github.job }}-${{ inputs.target }}
+        path: dist/*
+        if-no-files-found: error
+        overwrite: true
