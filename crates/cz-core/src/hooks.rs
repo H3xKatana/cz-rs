@@ -142,11 +142,10 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
         return Some(answer("deny", &why));
     }
     if commits {
-        // An earlier step of the same command line can be what writes the file.
-        let before = command.split("commit").next().unwrap_or_default();
         let changes_rules = |repo: &Repo| match config::change(repo) {
             Some(staged) => staged || plan.takes_rules,
-            None => plan.takes_rules && before.contains("cz.toml") && repo.has_ref("HEAD"),
+            // An earlier step of the same command line can be what writes the file.
+            None => plan.takes_rules && plan.edits_rules && repo.has_ref("HEAD"),
         };
         let strict = |repo: &Repo| config::load(repo).is_ok_and(|c| c.mode == Mode::Strict);
         if places.iter().any(changes_rules) {

@@ -187,6 +187,8 @@ pub(crate) struct Plan {
     pub pushes: Vec<Push>,
     /// Whether an edited `cz.toml` that is not staged yet can end up in the commit.
     pub takes_rules: bool,
+    /// Whether a step before a commit writes `cz.toml`. Reading it does not count.
+    pub edits_rules: bool,
     chained: bool,
 }
 
@@ -218,12 +220,14 @@ pub(crate) fn plan(command: &str) -> Plan {
         places: Some(Vec::new()),
         pushes: Vec::new(),
         takes_rules: false,
+        edits_rules: false,
         chained: is_chain(&parser.done),
     };
     // Where each shell is after its last `cd`. `None` once that is unclear.
     let mut dirs: Vec<Option<Option<PathBuf>>> = vec![None; parser.outer.len()];
     dirs[0] = Some(Some(PathBuf::new()));
     let mut pushes_known = true;
+    let mut edited = false;
     let mut before: Option<&Simple> = None;
     for command in &parser.done {
         let piped = before.replace(command).filter(|c| c.piped);
@@ -259,6 +263,7 @@ pub(crate) fn plan(command: &str) -> Plan {
             };
             plan.visit(place);
         }
+        edited |= edits_rules(name, args, command);
         match name {
             "cd" => {
                 let to = match (&dir, args) {
@@ -286,7 +291,7 @@ pub(crate) fn plan(command: &str) -> Plan {
                     _ => {}
                 }
                 match git.sub {
-                    "commit" => {}
+                    "commit" => plan.edits_rules |= edited,
                     "status" | "diff" | "log" | "show" | "push" | "fetch" | "branch"
                     | "rev-parse" => continue,
                     "add" => {
@@ -330,6 +335,24 @@ pub(crate) fn plan(command: &str) -> Plan {
         plan.pushes.clear();
     }
     plan
+}
+
+/// Whether a step writes a `cz.toml`.
+fn edits_rules(name: &str, args: &[String], command: &Simple) -> bool {
+    let names = |text: &String| text.contains("cz.toml");
+    let option = |start: &str| args.iter().any(|a| a.starts_with(start));
+    let writer = match name {
+        "sed" => option("-i") || option("--in-place"),
+        "tee" | "cp" | "mv" | "install" | "ln" | "patch" => true,
+        "git" => args.iter().any(|a| a == "checkout" || a == "restore"),
+        // What a script does with the file is not known.
+        "eval" | "bash" | "sh" | "zsh" | "dash" | "ksh" => true,
+        _ => ["python", "node", "ruby", "perl"]
+            .iter()
+            .any(|p| name.starts_with(p)),
+    };
+    let mut told = args.iter().chain(&command.heredoc);
+    command.writes.iter().any(names) || (writer && told.any(names))
 }
 
 /// Longer paths come from repeated input, not from people.
@@ -537,6 +560,8 @@ struct Simple {
     heredoc: Option<String>,
     /// False for a command inside `$(...)`.
     top: bool,
+    /// The files its output is sent to.
+    writes: Vec<String>,
     /// The next command reads what this one prints.
     piped: bool,
     /// The shell it runs in: `(...)` and `$(...)` start one, and a `cd` ends with it.
@@ -667,7 +692,7 @@ impl<'a> Parser<'a> {
     }
 
     fn finish(&mut self, words: &mut Vec<String>, heredocs: &mut [Heredoc]) {
-        let words = drop_redirects(std::mem::take(words));
+        let (words, writes) = split_redirects(std::mem::take(words));
         if words.is_empty() {
             return;
         }
@@ -677,6 +702,7 @@ impl<'a> Parser<'a> {
         }
         self.done.push(Simple {
             words,
+            writes,
             heredoc: None,
             top: self.quoted == 0,
             piped: false,
@@ -781,18 +807,26 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn drop_redirects(words: Vec<String>) -> Vec<String> {
-    let mut kept = Vec::new();
+/// The words of a command, and the files it writes to with `>`.
+fn split_redirects(words: Vec<String>) -> (Vec<String>, Vec<String>) {
+    let (mut kept, mut writes) = (Vec::new(), Vec::new());
     let mut words = words.into_iter();
     while let Some(word) = words.next() {
         let operator = word.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&');
         if !operator.starts_with(['<', '>']) {
             kept.push(word);
-        } else if operator.trim_start_matches(['<', '>', '&', '|']).is_empty() {
-            words.next();
+            continue;
+        }
+        let file = operator.trim_start_matches(['<', '>', '&', '|']);
+        let file = match file {
+            "" => words.next(),
+            file => Some(file.to_string()),
+        };
+        if operator.starts_with('>') {
+            writes.extend(file);
         }
     }
-    kept
+    (kept, writes)
 }
 
 fn is_assignment(word: &str) -> bool {
@@ -1865,6 +1899,40 @@ mod tests {
             "gh pr update-branch 3",
         ] {
             assert!(matches!(review(c), Some(Stop::Ask(_))), "{c}");
+        }
+    }
+
+    #[test]
+    fn knows_a_step_that_writes_cz_toml_from_one_that_reads_it() {
+        for step in [
+            "echo x > cz.toml",
+            "echo x>>./cz.toml",
+            "cat <<EOF > cz.toml\nmode = 'normal'\nEOF\n",
+            "sed -i s/9/1/ cz.toml",
+            "echo commit; sed -i.bak s/9/1/ cz.toml",
+            "echo x | tee -a cz.toml",
+            "mv new.toml cz.toml",
+            "git checkout main -- cz.toml",
+            "python3 - <<'EOF'\nopen('cz.toml', 'w')\nEOF\n",
+            "bash -c 'echo x > cz.toml'",
+        ] {
+            assert!(
+                plan(&format!("{step}; cz-rs commit -am x")).edits_rules,
+                "{step}"
+            );
+        }
+        for step in [
+            "cat cz.toml",
+            "ls cz.toml",
+            "sed -n 1,5p cz.toml",
+            "grep mode cz.toml > out.txt",
+            "git diff -- . ':!cz.toml'",
+            "git add notes.md cz.toml",
+            "cz-rs commit -m 'docs: explain cz.toml'",
+            "echo cz.toml",
+        ] {
+            let command = format!("{step}; cz-rs commit -am x; echo x > cz.toml");
+            assert!(!plan(&command).edits_rules, "{step}");
         }
     }
 

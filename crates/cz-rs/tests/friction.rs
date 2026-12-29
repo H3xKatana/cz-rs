@@ -772,6 +772,24 @@ fn a_person_can_pause_the_guard_and_an_agent_cannot() {
     }
 }
 
+#[test]
+fn reading_cz_toml_asks_nothing_and_writing_it_does() {
+    let r = Repo::hooked();
+    r.write("cz.toml", "max_header = 90\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "chore: add rules"]);
+    for step in ["cat cz.toml", "ls cz.toml", "git diff -- . ':!cz.toml'"] {
+        let command = format!("{step}; git add -A; cz-rs commit -m 'fix: a b'");
+        assert_eq!(r.decide(&command, claude()).0, "", "{command}");
+    }
+    let edit = "echo commit; sed -i s/9/1/ cz.toml; git add cz.toml; cz-rs commit -m 'fix: a b'";
+    let (decision, reason) = r.decide(edit, claude());
+    assert!(
+        decision == "ask" && reason.contains("rules in cz.toml"),
+        "{reason}"
+    );
+}
+
 // Commands that enter another repo
 
 /// Ways to run a command of cz-rs or git in that folder.
