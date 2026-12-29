@@ -283,6 +283,7 @@ fn repos_that_never_chose_cz_rs_keep_their_commit_format() {
     assert_eq!(m.ask("git commit -m x").0, "deny", "no global setup");
     m.ok(&["setup", "--global", "--agent", "claude"]);
     assert_eq!(m.ask("git commit -m x").0, "");
+    assert_eq!(m.ask("bash -c 'git commit -m x'").0, "");
     assert_eq!(m.ask("git commit -m x --no-verify").0, "deny");
     assert_eq!(m.ask("git commit -m x && git reset --hard").0, "deny");
     let (decision, reason) = m.ask("git commit -m x && git push && gh release create v1");

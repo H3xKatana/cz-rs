@@ -18,7 +18,7 @@ The guard lets a plain `git commit` run when all of this is true:
 2. The message passes the rules of the repo in which the command runs. The guard follows `cd` and `git -C` with a fixed path, at most four times.
 3. The `pre-commit` and `commit-msg` hooks of `cz-rs` are active there, and nothing in the command line can switch them off.
 
-Everything else is refused as before. When the message is bad and can be corrected, the refusal holds the whole corrected `cz-rs commit` line. Strict mode asks a person, as it does for `cz-rs commit`.
+Everything else is refused as before. When the message is bad and can be corrected, the refusal holds the whole corrected `cz-rs commit` line. Strict mode asks a person, as it does for `cz-rs commit`. Where only `setup --global` applies, the repo never chose our rules, so a plain `git commit` runs unchecked as before.
 
 ## Options rejected
 

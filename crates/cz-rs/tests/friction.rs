@@ -629,6 +629,7 @@ fn a_plain_commit_needs_hooks_that_run() {
         format!("cd missing; {good}"),
         format!("git config core.hooksPath /dev/null && {good}"),
         format!("rm .git/hooks/pre-commit; {good}"),
+        format!("cz-rs setup --undo; {good}"),
         format!("GIT_CONFIG_COUNT=1 {good}"),
         "git -c core.hooksPath=/dev/null commit -m 'fix: a b'".to_string(),
         format!("{good} --no-verify"),
