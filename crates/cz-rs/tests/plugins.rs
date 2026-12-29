@@ -260,6 +260,7 @@ fn a_failed_global_setup_puts_everything_back() {
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(!failed.status.success() && err(&failed).contains("cz-rs.ts"));
     assert_eq!(read(claude), "{\"model\": \"x\"}");
+    assert_eq!(copies(&m).len(), 0);
     assert!(USER_FILES[1..].iter().all(|f| !m.home.join(f).exists()));
 }
 
@@ -287,6 +288,13 @@ fn a_failed_write_leaves_the_users_settings_whole() {
     m.ok(&["setup", "--global", "--agent", "claude"]);
     assert!(read(&real).contains("cz-rs agent-hook"));
     assert!(link.is_symlink() && mode() == 0o600 && alone());
+    // The copy exists now, so here the write to the real file is what fails.
+    let installed = read(&real);
+    let failed = m.run("sh", &["-c", &format!("{full} --undo")]);
+    assert!(!failed.status.success());
+    assert!(!err(&failed).contains("put back"), "{}", err(&failed));
+    assert_eq!(read(&real), installed);
+    assert!(alone() && copies(&m).len() == 1);
     m.ok(&["setup", "--global", "--undo"]);
     assert_eq!(read(&real), settings);
     assert!(link.is_symlink() && mode() == 0o600 && alone());
@@ -341,6 +349,97 @@ fn undo_ignores_a_broken_file_without_our_hook() {
     m.ok(&["setup", "--undo"]);
     assert!(!m.home.join(USER_FILES[0]).exists() && !m.repo.join(USER_FILES[0]).exists());
     assert_eq!((read(global), read(own)), ("{bad".into(), "{bad".into()));
+}
+
+/// The files in the user's own configuration folder, where global setup keeps its copies.
+fn copies(m: &Machine) -> Vec<PathBuf> {
+    let files = fs::read_dir(m.home.join(".config/cz"));
+    let files = files.into_iter().flatten();
+    files.map(|f| f.unwrap().path()).collect()
+}
+
+const REPEATED: &str = "{\n  \"a\": 1,\n  \"a\": 2\n}\n";
+
+#[test]
+fn global_undo_brings_back_the_exact_file() {
+    use std::os::unix::fs::PermissionsExt;
+    for settings in [
+        "{\"model\":\"x\",\"b\":[1,2]}",
+        "{}",
+        "{\r\n  \"a\": 1\r\n}\r\n",
+        REPEATED,
+        "{\n  \"hooks\": {\n    \"PreToolUse\": []\n  }\n}\n",
+    ] {
+        let m = Machine::new();
+        for (file, agent) in [(USER_FILES[0], "claude"), (USER_FILES[1], "codex")] {
+            let path = m.in_home(file, settings);
+            for _ in 0..2 {
+                let setup = ["setup", "--global", "--agent", agent];
+                m.ok(&setup);
+                assert!(read(&path).contains("cz-rs agent-hook"));
+                m.ok(&setup);
+                let copy = copies(&m);
+                assert_eq!(copy.len(), 1, "{copy:?}");
+                assert_eq!(read(&copy[0]), settings);
+                let mode = fs::metadata(&copy[0]).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600);
+                m.ok(&["setup", "--global", "--undo"]);
+                assert_eq!(read(&path), settings);
+                assert_eq!(copies(&m).len(), 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn global_undo_of_an_edited_file_removes_only_our_entry() {
+    let m = Machine::new();
+    let claude = m.in_home(USER_FILES[0], "{\"a\":1}");
+    m.ok(&["setup", "--global", "--agent", "claude"]);
+    let edited = read(&claude).replacen('{', "{\n  \"model\": \"x\",", 1);
+    write(&claude, &edited);
+    m.ok(&["setup", "--global", "--agent", "claude"]);
+    assert_eq!(read(&copies(&m)[0]), "{\"a\":1}");
+    m.ok(&["setup", "--global", "--undo"]);
+    assert_eq!(read(&claude), "{\n  \"model\": \"x\",\n  \"a\": 1\n}");
+    assert_eq!(copies(&m).len(), 0);
+}
+
+#[test]
+fn undo_names_the_copy_when_an_edited_file_had_a_repeated_key() {
+    for global in [true, false] {
+        let m = Machine::new();
+        let (claude, more) = match global {
+            true => (m.in_home(USER_FILES[0], REPEATED), &["--global"][..]),
+            false => (m.in_repo(USER_FILES[0], REPEATED), &[][..]),
+        };
+        m.ok(&[&["setup", "--agent", "claude"], more].concat());
+        let edited = read(&claude).replacen('{', "{\n  \"model\": \"x\",", 1);
+        write(&claude, &edited);
+        let copy = match global {
+            true => copies(&m)[0].clone(),
+            false => m.repo.join(".git/CZ_SETTINGS_claude"),
+        };
+        let undo = m.cz(&[&["setup", "--undo"], more].concat());
+        let text = err(&undo);
+        assert_eq!(undo.status.code(), Some(1), "{text}");
+        assert!(text.contains("settings.json is not ours to edit"), "{text}");
+        assert!(text.contains(copy.to_str().unwrap()), "{text}");
+        assert_eq!((read(&claude), read(copy)), (edited, REPEATED.into()));
+    }
+}
+
+#[test]
+fn a_bad_settings_file_does_not_stop_the_other_agents() {
+    let m = Machine::new();
+    let claude = m.in_home(USER_FILES[0], "{bad");
+    let output = m.cz(&[&EVERY[..], &["--global"]].concat());
+    assert_eq!(output.status.code(), Some(1));
+    assert!(err(&output).contains("settings.json: "), "{output:?}");
+    let shown = String::from_utf8_lossy(&output.stdout).to_string();
+    assert!(shown.contains("ok hooks active in all your repos: codex opencode pi\n"));
+    assert!(USER_FILES[1..].iter().all(|f| m.home.join(f).exists()));
+    assert_eq!((read(claude), copies(&m).len()), ("{bad".into(), 0));
 }
 
 #[test]

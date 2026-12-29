@@ -496,10 +496,8 @@ fn setup(repo: &Repo, mut agents: Vec<Agent>, undo: bool) -> Result<i32, Error> 
         println!("kept {}: {why}", short(path));
     }
     if !report.by_hand.is_empty() {
-        let lines = report.by_hand.iter().map(|(path, line)| {
-            let line = (!undo).then_some(line.as_str());
-            by_hand(&short(path), line)
-        });
+        let lines = report.by_hand.iter();
+        let lines = lines.map(|(path, line)| by_hand(&short(path), line, undo));
         return Err(Error::Other(lines.collect::<Vec<_>>().join("\nerror: ")));
     }
     if undo {
@@ -525,12 +523,14 @@ fn setup(repo: &Repo, mut agents: Vec<Agent>, undo: bool) -> Result<i32, Error> 
     Ok(0)
 }
 
-fn by_hand(path: &str, add: Option<&str>) -> String {
-    let todo = match add {
-        Some(line) => format!("Add this line to it, then run setup again: {line}"),
-        None => "Remove its cz-rs line by hand".into(),
+/// `more` is the line to add, or what else to say after undo.
+fn by_hand(path: &str, more: &str, undo: bool) -> String {
+    let todo = match undo {
+        true => "Remove its cz-rs line by hand.",
+        false => "Add this line to it, then run setup again:",
     };
-    format!("{path} is not ours to edit. {todo}")
+    let text = format!("{path} is not ours to edit. {todo} {more}");
+    text.trim_end_matches([' ', '.']).to_string()
 }
 
 fn setup_global(mut agents: Vec<Agent>, undo: bool) -> Result<i32, Error> {
@@ -545,21 +545,27 @@ fn setup_global(mut agents: Vec<Agent>, undo: bool) -> Result<i32, Error> {
         let fix = format!("Name yours: cz-rs setup --global --agent <{known}>");
         return Err(Error::Other(format!("no agent found. {fix}")));
     }
-    let (changes, left) = global::plan(&agents, undo)?;
-    for (path, content) in &changes {
+    let plan = global::plan(&agents, undo)?;
+    for (path, copy) in plan.copies.iter().filter(|_| !undo) {
+        println!("will copy {} to {}", path.display(), copy.display());
+    }
+    for (path, content) in &plan.changes {
         let verb = if content.is_some() { "write" } else { "remove" };
         println!("will {verb} {}", path.display());
     }
-    global::apply(&changes)?;
-    for path in left.edited {
+    global::apply(&plan)?;
+    for path in plan.edited {
         println!("kept {}: it was edited", path.display());
     }
-    if !left.by_hand.is_empty() {
-        let files = left
-            .by_hand
-            .iter()
-            .map(|p| by_hand(&p.display().to_string(), None));
-        return Err(Error::Other(files.collect::<Vec<_>>().join("\nerror: ")));
+    let left = plan.by_hand.iter();
+    let left = left.map(|(path, copy)| by_hand(&path.display().to_string(), copy, undo));
+    let problems: Vec<_> = left
+        .chain(plan.bad.iter().map(|(_, why)| why.clone()))
+        .collect();
+    let failed = || Err(Error::Other(problems.join("\nerror: ")));
+    agents.retain(|agent| plan.bad.iter().all(|(bad, _)| bad != agent));
+    if !problems.is_empty() && (undo || agents.is_empty()) {
+        return failed();
     }
     if undo {
         println!("ok your own hooks are removed, repos keep theirs");
@@ -573,6 +579,9 @@ fn setup_global(mut agents: Vec<Agent>, undo: bool) -> Result<i32, Error> {
     println!(
         "next: restart a running agent. Repos that do not use cz-rs keep their own commit format"
     );
+    if !problems.is_empty() {
+        return failed();
+    }
     Ok(0)
 }
 

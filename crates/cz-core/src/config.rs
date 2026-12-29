@@ -318,18 +318,21 @@ pub fn from_layers(layers: &[(String, String)]) -> Result<Config, String> {
     Config::deserialize(table).map_err(|e| e.message().to_string())
 }
 
-/// The user's file, if there is one.
-fn own_layers() -> Result<Vec<(String, String)>, String> {
+/// The folder of the user's own configuration.
+pub(crate) fn user_dir() -> Option<PathBuf> {
     let dir = |name| {
         let dir = env::var_os(name).filter(|d| !d.is_empty());
         dir.map(PathBuf::from)
     };
     let home = || dir("HOME").or_else(|| dir("USERPROFILE"));
-    let user = dir("XDG_CONFIG_HOME")
-        .or_else(|| home().map(|h| h.join(".config")))
-        .map(|d| d.join("cz/config.toml"));
+    let base = dir("XDG_CONFIG_HOME").or_else(|| home().map(|h| h.join(".config")));
+    base.map(|d| d.join("cz"))
+}
+
+/// The user's file, if there is one.
+fn own_layers() -> Result<Vec<(String, String)>, String> {
     let mut layers = Vec::new();
-    if let Some(path) = user {
+    if let Some(path) = user_dir().map(|d| d.join("config.toml")) {
         layers.extend(read(&path)?.map(|text| (path.display().to_string(), text)));
     }
     Ok(layers)

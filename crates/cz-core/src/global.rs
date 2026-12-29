@@ -2,12 +2,16 @@
 //! Nothing here runs without `setup --global`.
 
 use crate::{
+    config,
     git::at,
     setup::{self, Agent, Source},
     Error, Repo,
 };
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 /// The files to write, or to delete when the content is `None`.
 pub type Changes = Vec<(PathBuf, Option<String>)>;
@@ -18,36 +22,81 @@ pub fn detect() -> Vec<Agent> {
     agents.filter(|a| setup::on_path(a.name())).collect()
 }
 
-/// What undo does not remove.
 #[derive(Default)]
-pub struct Left {
-    /// Our plugins that were edited.
+pub struct Plan {
+    pub changes: Changes,
+    /// Settings files and their copies from before setup: to make, or to delete after undo.
+    pub copies: Vec<(PathBuf, PathBuf)>,
+    undo: bool,
+    /// Our plugins that undo leaves because they were edited.
     pub edited: Vec<PathBuf>,
-    /// Settings that still run our hook, which the user has to take out.
-    pub by_hand: Vec<PathBuf>,
+    /// Settings that still run our hook after undo, and where their copy is.
+    pub by_hand: Vec<(PathBuf, String)>,
+    /// Agents whose settings cannot be read, and why. The others go on.
+    pub bad: Vec<(Agent, String)>,
+}
+
+/// Where the copy of a settings file is kept. An agent can have several, one per folder.
+fn copy_of(path: &Path) -> Result<PathBuf, String> {
+    let name = path.to_string_lossy().replace(['/', '\\', ':'], "%");
+    let dir = config::user_dir().ok_or("HOME is not set")?;
+    Ok(dir.join(format!("before-setup{name}")))
 }
 
 /// What `apply` would change, and what undo leaves.
-pub fn plan(agents: &[Agent], undo: bool) -> Result<(Changes, Left), Error> {
+pub fn plan(agents: &[Agent], undo: bool) -> Result<Plan, Error> {
     if !undo && !setup::on_path("cz-rs") {
         return Err(Error::Other(setup::not_on_path()));
     }
-    let (mut changes, mut left) = (Vec::new(), Left::default());
-    for agent in agents {
+    let mut plan = Plan {
+        undo,
+        ..Plan::default()
+    };
+    for &agent in agents {
         let path = agent.user_file().ok_or("HOME is not set".to_string())?;
-        changes.extend(agent.plan(&path, Source::User, Path::new(""), undo)?);
+        let saved = copy_of(&path)?;
+        let is_settings = agent.settings(Path::new("")).is_some();
+        let changes = match agent.plan(&path, Source::User, &saved, undo) {
+            Err(why) if is_settings => {
+                plan.bad.push((agent, why));
+                continue;
+            }
+            changes => changes?,
+        };
         if undo {
             let stays = |p: &PathBuf| changes.iter().all(|(c, _)| c != p);
-            left.edited
+            plan.edited
                 .extend(agent.left(&path).into_iter().filter(stays));
-            left.by_hand.extend(agent.stays(&path).filter(stays));
+            let by_hand = agent.stays(&path, &saved).filter(|(p, _)| stays(p));
+            if by_hand.is_none() && is_settings {
+                plan.copies.push((path, saved));
+            }
+            plan.by_hand.extend(by_hand);
+        } else if is_settings && !changes.is_empty() && !setup::is_ours(&path) && !saved.exists() {
+            plan.copies.push((path, saved));
         }
+        plan.changes.extend(changes);
     }
-    Ok((changes, left))
+    Ok(plan)
 }
 
 /// Writes every change, or none: an error puts back what was already written.
-pub fn apply(changes: &Changes) -> Result<(), Error> {
+pub fn apply(plan: &Plan) -> Result<(), Error> {
+    let mut made = plan.copies.iter().filter(|_| !plan.undo);
+    let done = made
+        .try_for_each(|(path, saved)| setup::keep_copy(path, saved))
+        .map_err(Error::Other)
+        .and_then(|()| write_all(&plan.changes));
+    // After a failed setup the files are as before, and the next one makes new copies.
+    if done.is_ok() == plan.undo {
+        for (_, saved) in &plan.copies {
+            let _ = fs::remove_file(saved);
+        }
+    }
+    done
+}
+
+fn write_all(changes: &Changes) -> Result<(), Error> {
     let before: Result<Vec<_>, _> = changes.iter().map(|(path, _)| setup::read(path)).collect();
     let before = before?;
     for (done, (path, content)) in changes.iter().enumerate() {

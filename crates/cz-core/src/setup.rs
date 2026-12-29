@@ -170,20 +170,23 @@ impl Agent {
         files.into_iter().filter(|p| p.exists()).collect()
     }
 
-    /// The settings file that still runs our hook, because `undo` cannot take only that out.
-    pub(crate) fn stays(self, path: &Path) -> Option<PathBuf> {
+    /// The settings file that still runs our hook, because `undo` cannot take only that out, and
+    /// what to tell the user about the copy from before setup.
+    pub(crate) fn stays(self, path: &Path, saved: &Path) -> Option<(PathBuf, String)> {
         let text = match self {
             Self::Claude | Self::Codex => read(path).ok()??,
             Self::Opencode | Self::Pi => return None,
         };
         let ours = [AGENT_COMMAND, GLOBAL_COMMAND].iter();
-        ours.into_iter()
-            .any(|c| names(&text, c))
-            .then(|| path.into())
+        ours.into_iter().any(|c| names(&text, c)).then(|| {
+            let copy = format!("Your settings from before setup are in {}", saved.display());
+            let copy = saved.exists().then_some(copy);
+            (path.into(), copy.unwrap_or_default())
+        })
     }
 
     /// The settings file that gets our entry.
-    fn settings(self, root: &Path) -> Option<PathBuf> {
+    pub(crate) fn settings(self, root: &Path) -> Option<PathBuf> {
         matches!(self, Self::Claude | Self::Codex).then(|| self.file(root))
     }
 
@@ -242,15 +245,15 @@ pub fn run(repo: &Repo, agents: &[Agent], undo: bool) -> Result<Report, Error> {
     for (name, call) in hooks.iter().copied() {
         let (hook, by_hand) = plan_git_hook(repo, name, call, undo)?;
         plans.extend(hook);
-        let line = by_hand_line(name, call);
+        let line = match undo {
+            true => String::new(),
+            false => by_hand_line(name, call),
+        };
         report.by_hand.extend(by_hand.map(|path| (path, line)));
     }
-    for (path, saved) in settings {
-        let _ = fs::remove_file(&saved);
-        if !undo && path.exists() {
-            // A copy keeps the permissions, since settings can hold a key.
-            fs::copy(&path, &saved).map_err(|e| at(&saved, e))?;
-        }
+    for (path, saved) in settings.iter().filter(|_| !undo) {
+        let _ = fs::remove_file(saved);
+        keep_copy(path, saved)?;
     }
     for (path, content) in plans {
         write(&path, content.as_deref()).map_err(|e| at(&path, e))?;
@@ -263,10 +266,13 @@ pub fn run(repo: &Repo, agents: &[Agent], undo: bool) -> Result<Report, Error> {
         for agent in agents {
             let left = agent.left(&agent.file(&root)).into_iter();
             report.kept.extend(left.map(|path| (path, "it was edited")));
-            let stays = agent.stays(&agent.file(&root));
-            report
-                .by_hand
-                .extend(stays.map(|path| (path, String::new())));
+        }
+        for (path, saved) in &settings {
+            let stays = agents.iter().find_map(|a| a.stays(path, saved));
+            if stays.is_none() {
+                let _ = fs::remove_file(saved);
+            }
+            report.by_hand.extend(stays);
         }
         for (name, call) in hooks.iter().filter(|_| is_linked(repo).unwrap_or(false)) {
             let shared = common_dir(repo)?.join("hooks").join(name);
@@ -277,6 +283,25 @@ pub fn run(repo: &Repo, agents: &[Agent], undo: bool) -> Result<Report, Error> {
         }
     }
     Ok(report)
+}
+
+/// Keeps the settings from before setup, so undo can bring back the exact file.
+pub(crate) fn keep_copy(path: &Path, saved: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let copy = || {
+        fs::create_dir_all(saved.parent().unwrap_or(saved))?;
+        fs::copy(path, saved)?;
+        // Settings can hold a key.
+        #[cfg(unix)]
+        fs::set_permissions(saved, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+        Ok(())
+    };
+    copy().map_err(|e: std::io::Error| {
+        let _ = fs::remove_file(saved);
+        at(saved, e)
+    })
 }
 
 /// What to add to a hook that is not ours, before its other lines.
@@ -456,9 +481,12 @@ fn plan_settings(
     }
     if let (true, Some(before)) = (undo, read(saved)?) {
         // Unchanged since setup, so the exact text from before can come back.
-        let installed = edit_settings(path, Some(before.clone()), command, tools, false)?;
-        if installed.is_some_and(|(_, text)| text == current) {
+        let installed = edit_settings(path, Some(before.clone()), command, tools, false);
+        if installed.is_ok_and(|i| i.is_some_and(|(_, text)| text == current)) {
             return Ok(Some((path.into(), Some(before))));
+        }
+        if !is_whole(&before) {
+            return Ok(None); // Setup dropped a key that only the copy still has.
         }
     }
     if !undo {

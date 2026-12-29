@@ -149,6 +149,10 @@ You can run it again at any time. It keeps other settings and hooks, and never e
 
 A settings file is replaced in one step, so a full disk leaves the old one whole. `--undo` leaves a settings file alone when taking out our entry would drop a repeated key, or when the file is not valid JSON. It still does the rest, then names the file and exits 1.
 
+Setup keeps a copy of your settings from before, readable only by you, and `--undo` brings it back when nothing else changed the file since. If you edited the file, `--undo` removes only our entry. The copy is in `.git` for a repo and in `~/.config/cz` with `--global`, and goes away with `--undo`. If a repeated key exists only in the copy, `--undo` changes nothing in that file and tells you where the copy is.
+
+With `--global`, a settings file that is not valid JSON does not stop the other agents. Setup names it at the end and exits 1.
+
 Without `--global`, setup writes only inside the repo. An agent needs your approval to run it with `--global` or `--undo`. In a repo that does not use `cz-rs`, a global hook still guards pushes and destructive commands, but leaves the commit format alone ([ADR 0030](adr/0030-agent-integrations.md)).
 
 ## `cz-rs doctor`
