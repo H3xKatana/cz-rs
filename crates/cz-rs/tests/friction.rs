@@ -1005,3 +1005,20 @@ fn an_approval_covers_the_commit_in_every_folder() {
     here.approve("y");
     assert_eq!(here.decide(&command, codex()).0, "");
 }
+
+#[test]
+fn an_agent_with_a_terminal_cannot_approve() {
+    let r = Repo::new();
+    r.decide("git push", json!({"turn_id": "t"}));
+    let command = |program: &str, args: &[&str]| {
+        let mut command = r.command(program, args);
+        command.env("CLAUDECODE", "1");
+        command
+    };
+    let shown = common::answer(command, &["approve"], "Allow this once?", "y");
+    assert!(
+        shown.contains("a person at a terminal that no agent"),
+        "{shown}"
+    );
+    assert!(r.approve("y").contains("ok approved"));
+}

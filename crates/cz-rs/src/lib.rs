@@ -748,8 +748,8 @@ fn approve(repo: &Repo) -> Result<i32, Error> {
         println!("ok nothing is waiting for approval");
         return Ok(0);
     }
-    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
-        let why = "approval needs a person at a terminal";
+    if !github::person_is_here() {
+        let why = "approval needs a person at a terminal that no agent started";
         return Err(Error::Other(why.into()));
     }
     if !jobs.is_empty() {

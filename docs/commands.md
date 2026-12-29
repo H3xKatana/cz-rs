@@ -163,7 +163,7 @@ Reads the git hooks, the agent hooks, the configuration, the author and the logi
 
 ## `cz-rs approve`
 
-Shows what an agent asked to do and asks for a yes or no. It needs a terminal, and the guard refuses it when an agent runs it.
+Shows what an agent asked to do and asks for a yes or no. It needs a terminal that no agent started, and the guard refuses it when an agent runs it.
 
 It shows the exact command, the branch, up to 21 commits that no remote has, and what the scanner finds in them. It also shows what the command depends on, and a change of it needs a new yes:
 

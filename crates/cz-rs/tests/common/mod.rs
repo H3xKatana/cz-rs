@@ -19,7 +19,21 @@ pub fn answer(
     } else {
         vec!["-qec", &line, "/dev/null"]
     };
-    let mut child = command("script", &script)
+    let mut command = command("script", &script);
+    // The tests can run inside an agent. A test that is about one sets the variable itself.
+    for name in [
+        "CLAUDECODE",
+        "CODEX_CI",
+        "CODEX_THREAD_ID",
+        "OPENCODE",
+        "PI_CODING_AGENT",
+        "AI_AGENT",
+    ] {
+        if command.get_envs().all(|(set, _)| set != name) {
+            command.env_remove(name);
+        }
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
