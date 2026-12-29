@@ -556,6 +556,8 @@ struct Git<'a> {
     only_dir: bool,
     /// Where `-C` leads. `None` when that is unclear.
     dir: Option<PathBuf>,
+    /// `-c core.hooksPath=...` puts other hooks, or none, in the place of ours.
+    other_hooks: bool,
 }
 
 impl<'a> Git<'a> {
@@ -563,6 +565,7 @@ impl<'a> Git<'a> {
         let mut i = 0;
         let mut only_dir = true;
         let mut dir = Some(PathBuf::new());
+        let mut other_hooks = false;
         while let Some(arg) = args.get(i).filter(|a| a.starts_with('-')) {
             if ours && only_dir && is_commit_option(arg) {
                 let (sub, given) = ("commit", &args[i..]);
@@ -571,6 +574,7 @@ impl<'a> Git<'a> {
                     given,
                     only_dir,
                     dir,
+                    other_hooks,
                 });
             }
             let valued = ["-C", "-c", "--git-dir", "--work-tree", "--namespace"];
@@ -579,6 +583,9 @@ impl<'a> Git<'a> {
                 let to = args.get(i + 1).filter(|to| is_place(to));
                 dir = dir.zip(to).map(|(dir, to)| enter(&dir, Path::new(to)));
                 dir = dir.filter(|dir| dir.as_os_str().len() < MAX_PATH);
+            } else if arg == "-c" {
+                let key = args.get(i + 1).and_then(|a| a.split('=').next());
+                other_hooks |= key.is_some_and(|k| k.eq_ignore_ascii_case("core.hooksPath"));
             } else if arg.starts_with("--git-dir") || arg.starts_with("--work-tree") {
                 dir = None;
             }
@@ -591,6 +598,7 @@ impl<'a> Git<'a> {
             given,
             only_dir,
             dir,
+            other_hooks,
         })
     }
 }
@@ -1323,6 +1331,7 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
         sub,
         given,
         only_dir,
+        other_hooks,
         ..
     } = Git::read(args, ours)?;
     let rest = given;
@@ -1343,15 +1352,19 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
     };
     let has_hooks = matches!(sub, "commit" | "push" | "merge" | "rebase" | "am" | "pull");
     // Git also accepts the start of a long option.
-    let no_verify = |a: &String| a.len() > "--no-v".len() && "--no-verify".starts_with(a.as_str());
-    let skips_hooks =
-        (has_hooks && rest.iter().any(no_verify)) || (matches!(sub, "commit" | "am") && short('n'));
+    let starts = |long: &str, least: usize| {
+        let mut rest = rest.iter();
+        rest.any(|a| a.len() >= least && long.starts_with(a.as_str()))
+    };
+    let help = has("--help") || has("-h");
+    let skips_hooks = (has_hooks && (other_hooks || starts("--no-verify", "--no-ve".len())))
+        || (matches!(sub, "commit" | "am") && short('n'));
     let first = rest.first().map(String::as_str);
     let drops_branch = {
-        let forced = short('f') || has("--force");
+        let forced = short('f') || starts("--force", "--fo".len());
         // A copy of a remote branch comes back with the next fetch.
         let copy = short('r') || has("--remotes");
-        !copy && (short('D') || (forced && (short('d') || has("--delete"))))
+        !copy && (short('D') || (forced && (short('d') || starts("--delete", "--de".len()))))
     };
     match sub {
         "commit" if checked && skips_hooks => Some(KEEP_HOOKS.into()),
@@ -1371,6 +1384,7 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
                 _ => None,
             }
         }
+        "approve" | "pause" | "setup" if ours && help => None,
         "approve" | "pause" if ours => Some(format!("{ONLY_USER}{sub}").into()),
         "run" if ours && has("--trust") => {
             Some("--trust is for CI. Leave it out, the user accepts jobs once.".into())
@@ -1398,15 +1412,15 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
             if short('f')
                 || rest
                     .iter()
-                    .any(|a| a.starts_with("--force") || a.starts_with('+')) =>
+                    .any(|a| a.starts_with("--forc") || a.starts_with('+')) =>
         {
             Some("Force-push is blocked. After an amend, run: git reset --soft origin/<branch> && cz-rs commit -m '<type>: <what changed>' && git push origin HEAD".into())
         }
-        "push" if !(short('n') || has("--dry-run") || has("--help")) => Some(PUSHES),
-        "reset" if has("--hard") => {
+        "push" if !(short('n') || has("--dry-run") || help) => Some(PUSHES),
+        "reset" if starts("--hard", "--h".len()) && !help => {
             Some("reset --hard discards work. Run: git stash push -u".into())
         }
-        "clean" if (short('f') || has("--force")) && !(short('n') || has("--dry-run")) => Some(
+        "clean" if (short('f') || starts("--force", "--f".len())) && !(short('n') || has("--dry-run")) => Some(
             "clean -f deletes files for good. Set them aside. Run: git stash push -u -- <paths>"
                 .into(),
         ),
@@ -1699,6 +1713,53 @@ mod tests {
         for c in ["git push -n", "git merge -n x", "git cherry-pick -n x"] {
             assert_eq!(inspect(c), None, "{c}");
         }
+    }
+
+    #[test]
+    fn knows_the_short_spellings_that_git_accepts() {
+        for c in [
+            "git commit --amend --no-edit --no-verif",
+            "cz-rs commit --type fix --subject x -- --no-veri",
+            "git -c core.hooksPath=/dev/null commit --amend --no-edit",
+            "git -c user.name=x -c core.hookspath= push",
+            "cz-rs -c core.hooksPath=x commit -m x",
+        ] {
+            let reason = inspect(c).unwrap_or_default();
+            assert!(reason.contains("Hooks cannot be skipped"), "{c}: {reason}");
+        }
+        for c in [
+            "git reset --har HEAD~1",
+            "git push --forc",
+            "git clean -d --forc",
+            "git branch --delet --forc x",
+        ] {
+            assert!(inspect(c).is_some(), "{c}");
+        }
+    }
+
+    #[test]
+    fn near_spellings_and_help_stay_free() {
+        for c in [
+            "git push -h",
+            "git push --help",
+            "git reset --hard --help",
+            "git reset --he",
+            "git reset -- --hard",
+            "git branch --format x --delete y",
+            "git -c core.hooksPath=/dev/null log",
+            "git -c core.editor=true rebase --continue",
+            "git merge --no-ver-x",
+            "git commit --no-edit --help",
+            "git clean --dry-run --force",
+            "cz-rs approve --help",
+            "cz-rs pause -h",
+            "cz-rs setup --undo --help",
+            "cz-rs setup --global -h",
+        ] {
+            assert_eq!(stops(c), None, "{c}");
+        }
+        assert!(stops("cz-rs approve -- --help").is_some());
+        assert!(stops("git push -u origin -- -h").is_some());
     }
 
     #[test]

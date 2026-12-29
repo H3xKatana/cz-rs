@@ -201,7 +201,7 @@ The guard refuses these commands from an agent, also inside chains, `bash -c`, `
 | Command | What to do instead |
 |---|---|
 | `git commit`, unless [it is checked](#plain-git-commit) | `cz-rs commit --type <type> --subject "<what changed>"` |
-| `--no-verify`, and `-n` for commit and am | Remove the option. Fix what the hook reports |
+| `--no-verify`, `-n` for commit and am, and `git -c core.hooksPath=...` with a command that runs hooks | Remove the option. Fix what the hook reports |
 | `git push --force`, `-f`, `--force-with-lease`, `+branch` | Add a new commit, then `git push`. After an amend: `git reset --soft origin/<branch>`, then `cz-rs commit` and `git push` |
 | `git reset --hard` | `git stash push -u` |
 | `git clean -f` | `git stash push -u -- <paths>`, which can be undone |
