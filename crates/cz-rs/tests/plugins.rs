@@ -301,6 +301,48 @@ fn a_failed_write_leaves_the_users_settings_whole() {
     assert!(link.is_symlink() && read(&real).contains("cz-rs agent-hook"));
 }
 
+const HOOK: &str =
+    r#"{"matcher":"Bash","hooks":[{"type":"command","command":"cz-rs agent-hook"}]}"#;
+
+#[test]
+fn undo_leaves_a_file_that_would_lose_something_and_does_the_rest() {
+    let repeated = "{\n  \"a\": 1,\n  \"a\": 2,\n  \"hooks\": ".to_string()
+        + &format!("{{\"PreToolUse\": [{HOOK}]}}\n}}\n");
+    let twice = format!("{{\"hooks\": {{\"Stop\": []}}, \"hooks\": {{\"PreToolUse\": [{HOOK}]}}}}");
+    let broken = format!("{{{HOOK}");
+    for settings in [repeated, twice, broken] {
+        for global in [true, false] {
+            let m = Machine::new();
+            let (claude, more) = match global {
+                true => (m.in_home(USER_FILES[0], &settings), &["--global"][..]),
+                false => (m.in_repo(USER_FILES[0], &settings), &[][..]),
+            };
+            let pi = [&["setup", "--agent", "pi"], more].concat();
+            m.ok(&pi);
+            let undo = m.cz(&[&["setup", "--undo"], more].concat());
+            assert!(!undo.status.success(), "{settings} still has the hook");
+            let text = err(&undo);
+            assert!(text.contains("settings.json is not ours to edit"), "{text}");
+            assert_eq!(read(claude), settings);
+            assert!(!m.home.join(USER_FILES[3]).exists());
+            assert!(!m.repo.join(".pi/extensions/cz-rs.ts").exists());
+        }
+    }
+}
+
+#[test]
+fn undo_ignores_a_broken_file_without_our_hook() {
+    let m = Machine::new();
+    m.ok(&["setup", "--global", "--agent", "claude"]);
+    m.ok(&["setup", "--agent", "claude"]);
+    let global = m.in_home(USER_FILES[1], "{bad");
+    let own = m.in_repo(".codex/hooks.json", "{bad");
+    m.ok(&["setup", "--global", "--undo"]);
+    m.ok(&["setup", "--undo"]);
+    assert!(!m.home.join(USER_FILES[0]).exists() && !m.repo.join(USER_FILES[0]).exists());
+    assert_eq!((read(global), read(own)), ("{bad".into(), "{bad".into()));
+}
+
 #[test]
 fn an_agent_needs_a_person_to_change_or_remove_the_hooks() {
     let m = Machine::new();

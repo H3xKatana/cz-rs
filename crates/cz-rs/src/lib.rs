@@ -496,16 +496,9 @@ fn setup(repo: &Repo, mut agents: Vec<Agent>, undo: bool) -> Result<i32, Error> 
         println!("kept {}: {why}", short(path));
     }
     if !report.by_hand.is_empty() {
-        let todo = if undo {
-            "Remove its cz-rs line by hand"
-        } else {
-            "Add this line to it, then run setup again:"
-        };
         let lines = report.by_hand.iter().map(|(path, line)| {
-            let line = if undo { "" } else { line };
-            format!("{} is not ours to edit. {todo} {line}", short(path))
-                .trim_end()
-                .to_string()
+            let line = (!undo).then_some(line.as_str());
+            by_hand(&short(path), line)
         });
         return Err(Error::Other(lines.collect::<Vec<_>>().join("\nerror: ")));
     }
@@ -532,6 +525,14 @@ fn setup(repo: &Repo, mut agents: Vec<Agent>, undo: bool) -> Result<i32, Error> 
     Ok(0)
 }
 
+fn by_hand(path: &str, add: Option<&str>) -> String {
+    let todo = match add {
+        Some(line) => format!("Add this line to it, then run setup again: {line}"),
+        None => "Remove its cz-rs line by hand".into(),
+    };
+    format!("{path} is not ours to edit. {todo}")
+}
+
 fn setup_global(mut agents: Vec<Agent>, undo: bool) -> Result<i32, Error> {
     if agents.is_empty() {
         agents = match undo {
@@ -544,14 +545,21 @@ fn setup_global(mut agents: Vec<Agent>, undo: bool) -> Result<i32, Error> {
         let fix = format!("Name yours: cz-rs setup --global --agent <{known}>");
         return Err(Error::Other(format!("no agent found. {fix}")));
     }
-    let (changes, kept) = global::plan(&agents, undo)?;
+    let (changes, left) = global::plan(&agents, undo)?;
     for (path, content) in &changes {
         let verb = if content.is_some() { "write" } else { "remove" };
         println!("will {verb} {}", path.display());
     }
     global::apply(&changes)?;
-    for path in kept {
+    for path in left.edited {
         println!("kept {}: it was edited", path.display());
+    }
+    if !left.by_hand.is_empty() {
+        let files = left
+            .by_hand
+            .iter()
+            .map(|p| by_hand(&p.display().to_string(), None));
+        return Err(Error::Other(files.collect::<Vec<_>>().join("\nerror: ")));
     }
     if undo {
         println!("ok your own hooks are removed, repos keep theirs");

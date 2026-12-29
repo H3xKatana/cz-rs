@@ -18,21 +18,32 @@ pub fn detect() -> Vec<Agent> {
     agents.filter(|a| setup::on_path(a.name())).collect()
 }
 
-/// What `apply` would change. Second, our plugins that undo leaves because they were edited.
-pub fn plan(agents: &[Agent], undo: bool) -> Result<(Changes, Vec<PathBuf>), Error> {
+/// What undo does not remove.
+#[derive(Default)]
+pub struct Left {
+    /// Our plugins that were edited.
+    pub edited: Vec<PathBuf>,
+    /// Settings that still run our hook, which the user has to take out.
+    pub by_hand: Vec<PathBuf>,
+}
+
+/// What `apply` would change, and what undo leaves.
+pub fn plan(agents: &[Agent], undo: bool) -> Result<(Changes, Left), Error> {
     if !undo && !setup::on_path("cz-rs") {
         return Err(Error::Other(setup::not_on_path()));
     }
-    let (mut changes, mut kept) = (Vec::new(), Vec::new());
+    let (mut changes, mut left) = (Vec::new(), Left::default());
     for agent in agents {
         let path = agent.user_file().ok_or("HOME is not set".to_string())?;
         changes.extend(agent.plan(&path, Source::User, Path::new(""), undo)?);
         if undo {
-            let left = agent.left(&path).into_iter();
-            kept.extend(left.filter(|p| changes.iter().all(|(c, _)| c != p)));
+            let stays = |p: &PathBuf| changes.iter().all(|(c, _)| c != p);
+            left.edited
+                .extend(agent.left(&path).into_iter().filter(stays));
+            left.by_hand.extend(agent.stays(&path).filter(stays));
         }
     }
-    Ok((changes, kept))
+    Ok((changes, left))
 }
 
 /// Writes every change, or none: an error puts back what was already written.

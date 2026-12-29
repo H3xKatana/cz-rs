@@ -170,6 +170,18 @@ impl Agent {
         files.into_iter().filter(|p| p.exists()).collect()
     }
 
+    /// The settings file that still runs our hook, because `undo` cannot take only that out.
+    pub(crate) fn stays(self, path: &Path) -> Option<PathBuf> {
+        let text = match self {
+            Self::Claude | Self::Codex => read(path).ok()??,
+            Self::Opencode | Self::Pi => return None,
+        };
+        let ours = [AGENT_COMMAND, GLOBAL_COMMAND].iter();
+        ours.into_iter()
+            .any(|c| names(&text, c))
+            .then(|| path.into())
+    }
+
     /// The settings file that gets our entry.
     fn settings(self, root: &Path) -> Option<PathBuf> {
         matches!(self, Self::Claude | Self::Codex).then(|| self.file(root))
@@ -251,6 +263,10 @@ pub fn run(repo: &Repo, agents: &[Agent], undo: bool) -> Result<Report, Error> {
         for agent in agents {
             let left = agent.left(&agent.file(&root)).into_iter();
             report.kept.extend(left.map(|path| (path, "it was edited")));
+            let stays = agent.stays(&agent.file(&root));
+            report
+                .by_hand
+                .extend(stays.map(|path| (path, String::new())));
         }
         for (name, call) in hooks.iter().filter(|_| is_linked(repo).unwrap_or(false)) {
             let shared = common_dir(repo)?.join("hooks").join(name);
@@ -435,6 +451,9 @@ fn plan_settings(
     undo: bool,
 ) -> Result<Change, String> {
     let current = read(path)?;
+    if undo && !current.as_ref().is_some_and(|text| names(text, command)) {
+        return Ok(None);
+    }
     if let (true, Some(before)) = (undo, read(saved)?) {
         // Unchanged since setup, so the exact text from before can come back.
         let installed = edit_settings(path, Some(before.clone()), command, tools, false)?;
@@ -442,7 +461,37 @@ fn plan_settings(
             return Ok(Some((path.into(), Some(before))));
         }
     }
-    edit_settings(path, current, command, tools, undo)
+    if !undo {
+        return edit_settings(path, current, command, tools, false);
+    }
+    let text = current.unwrap_or_default();
+    if !is_whole(&text) {
+        return Ok(None); // `stays` reports the file.
+    }
+    Ok(edit_settings(path, Some(text), command, tools, true).unwrap_or(None))
+}
+
+/// Whether settings can be written again without losing a repeated key: each one takes a comma.
+fn is_whole(text: &str) -> bool {
+    let commas = |text: &str| {
+        let (mut quoted, mut escaped, mut found) = (false, false, 0);
+        for c in text.chars() {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => quoted = !quoted,
+                ',' if !quoted => found += 1,
+                _ => {}
+            }
+        }
+        found
+    };
+    serde_json::from_str::<Value>(text).is_ok_and(|v| commas(&v.to_string()) == commas(text))
+}
+
+/// Whether settings hold this command, also when they are not valid JSON.
+fn names(text: &str, command: &str) -> bool {
+    text.contains(&format!("\"{command}\""))
 }
 
 /// Claude Code and Codex share this format.
