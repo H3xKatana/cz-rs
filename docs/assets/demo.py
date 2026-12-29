@@ -197,9 +197,9 @@ def terminal(name, heading, scenes, width, moves=False):
 def speed(width):
     """The numbers are from docs/benchmarks.md, "The same jobs with other tools"."""
     cells = [
-        ("One commit, 20 files", "faster", " ms", 40, 256, "3 tools"),
-        ("Memory for that commit", "less memory", " MiB", 5.7, 90, "3 tools"),
-        ("Size of the programs", "smaller", " MB", 4.4, 50.1, "3 tools"),
+        ("One commit, 20 files", "faster", " ms", 36, 270, "3 tools"),
+        ("Memory for that commit", "less memory", " MiB", 5.7, 91, "3 tools"),
+        ("Size of the programs", "smaller", " MB", 4.5, 50.1, "3 tools"),
         ("Secret search, 10,000 files", "faster", " ms", 157, 1706, "gitleaks"),
     ]
     columns = 2 if width == WIDE else 1
