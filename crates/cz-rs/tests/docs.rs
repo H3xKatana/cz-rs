@@ -158,3 +158,35 @@ fn accept(example: &Path) {
     let err = run(env!("CARGO_BIN_EXE_cz-rs"), &["check"]);
     assert_eq!(err, "", "{}", example.display());
 }
+
+/// An uncommitted configuration is ignored in the project, so the page tries it in a copy.
+#[test]
+fn the_trial_for_agents_uses_the_new_settings() {
+    let page = read("docs/integrations/agent-setup.md");
+    let trial = page.split_once("```sh\ntry=").unwrap().1;
+    let trial = format!("try={}", trial.split("```").next().unwrap());
+    let program = Path::new(env!("CARGO_BIN_EXE_cz-rs")).parent().unwrap();
+    let path = format!("{}:{}", program.display(), std::env::var("PATH").unwrap());
+    let repo = tempfile::TempDir::new().unwrap();
+    let sh = |script: &str| {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]).current_dir(repo.path());
+        command.env("PATH", &path).env("TMPDIR", repo.path());
+        command.env("HOME", repo.path().join("home"));
+        command.env_remove("XDG_CONFIG_HOME");
+        let out = command.output().unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        String::from_utf8_lossy(&text).into_owned()
+    };
+    sh(
+        "git init -q -b main; git config user.name T; git config user.email t@example.com
+        echo x > a.txt; git add .; git commit -qm 'chore: start'",
+    );
+    let out = sh(&trial);
+    assert!(out.contains("ok nothing blocks a commit"), "{out}");
+    assert!(out.contains("feat: add login page"), "{out}");
+    assert!(out.contains("does not say what changed"), "{out}");
+    fs::write(repo.path().join("cz-rs.toml"), "[types]\nops = 'x'\n").unwrap();
+    let out = sh(&trial);
+    assert!(out.contains("unknown type \"feat\""), "{out}");
+}
