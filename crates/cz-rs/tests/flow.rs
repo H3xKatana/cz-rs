@@ -541,8 +541,102 @@ fn f11_f12_f14_finish_keeps_what_cannot_be_restored() {
         "{text}"
     );
     assert!(dir.join("node_modules/x/index.js").exists());
-    w.ok(&["finish", "feat/a", "--discard-ignored"]);
+    let discard = ["finish", "feat/a", "--discard-ignored"];
+    assert!(w.asks(&discard).contains("nothing was done"));
+    w.approve(&w.app());
+    w.ok(&discard);
     assert!(!dir.exists());
+}
+
+#[test]
+fn f12a_only_a_person_can_discard_ignored_files() {
+    let w = World::new();
+    for name in ["a", "b"] {
+        w.ok(&["start", &format!("feat/{name}"), "-w"]);
+        let dir = w.tree(&format!("feat-{name}"));
+        if name == "a" {
+            w.save(&dir, ".gitignore", ".env\nkeys/\n", "chore: ignore");
+        }
+        w.save(&dir, name, "x\n", "feat: add it");
+        w.squash(&format!("feat/{name}"));
+    }
+    let (a, b) = (w.tree("feat-a"), w.tree("feat-b"));
+    write(a.join(".env"), "s3cret");
+    write(a.join("keys/one"), "s3cret");
+    w.age(&a);
+    w.age(&b);
+    let finish = ["finish", "--discard-ignored", "feat/a"];
+    let clean = ["trees", "clean", "--discard-ignored", "--apply"];
+    for command in [&finish[..], &clean] {
+        let text = w.asks(command);
+        assert!(text.contains("`cz-rs approve`"), "{text}");
+        assert!(a.join(".env").exists() && b.exists());
+    }
+    // Looking needs nobody.
+    w.ok(&["finish", "-n", "--discard-ignored", "feat/a"]);
+    w.ok(&["trees", "clean", "--discard-ignored"]);
+
+    let shown = w.approve(&w.app());
+    assert!(shown.contains(a.to_str().unwrap()), "{shown}");
+    assert!(shown.contains(".env") && shown.contains("keys/one"));
+    assert!(!shown.contains("feat-b") && !shown.contains("s3cret"));
+    // The yes was for that list. A new file needs a new one, also inside a listed folder.
+    write(a.join("keys/two"), "s3cret");
+    w.asks(&clean);
+    assert!(a.join("keys/two").exists());
+    assert!(w.approve(&w.app()).contains("keys/two"));
+    w.ok(&clean);
+    assert!(!a.exists() && !b.exists());
+
+    // Nothing to lose, so nothing to ask.
+    w.ok(&["start", "feat/c", "-w"]);
+    w.save(&w.tree("feat-c"), "c", "x\n", "feat: add c");
+    w.squash("feat/c");
+    w.ok(&["finish", "--discard-ignored", "feat/c"]);
+}
+
+#[test]
+fn f12a_a_person_at_the_terminal_is_asked() {
+    let w = World::new();
+    w.ok(&["start", "feat/a", "-w"]);
+    let dir = w.tree("feat-a");
+    w.save(&dir, ".gitignore", ".env*\n", "chore: ignore");
+    w.squash("feat/a");
+    write(dir.join(".env"), "s3cret");
+    // The second file appears while the person reads, so the yes does not cover it.
+    let late = "touch ../app-worktrees/feat-a/.env2; printf 'y\\r'";
+    for (answer, says) in [
+        ("printf 'n\\r'", "not approved, nothing was done"),
+        (late, "cannot restore: .env2. Save"),
+        ("printf 'y\\r'", "removed feat/a"),
+    ] {
+        let finish = "cz-rs finish feat/a --discard-ignored";
+        let script = format!("(sleep 0.4; {answer}; sleep 0.4) | script -qec '{finish}' /dev/null");
+        let shown = out(&w.run(&w.app(), "bash", &["-c", &script]));
+        assert!(shown.contains(".env") && shown.contains(says), "{shown}");
+        assert_eq!(dir.exists(), !says.starts_with("removed"), "{shown}");
+    }
+}
+
+#[test]
+fn f12a_a_long_list_is_cut_but_the_yes_covers_all_of_it() {
+    let w = World::new();
+    w.ok(&["start", "feat/a", "-w"]);
+    let dir = w.tree("feat-a");
+    w.save(&dir, ".gitignore", ".env\nkeys/\n", "chore: ignore");
+    w.squash("feat/a");
+    for n in 0..150 {
+        write(dir.join(format!("keys/{n:03}")), "x");
+    }
+    write(dir.join(".env"), "x");
+    let finish = ["finish", "feat/a", "--discard-ignored"];
+    w.asks(&finish);
+    let shown = w.approve(&w.app());
+    assert!(shown.contains(".env") && shown.contains("151 files in all, list "));
+    assert!(!shown.contains("keys/149"));
+    fs::rename(dir.join("keys/149"), dir.join("keys/new")).unwrap();
+    w.asks(&finish);
+    assert!(dir.exists());
 }
 
 #[test]

@@ -4,6 +4,7 @@
 use crate::{
     flow::{
         self, current_branch, delete_branch, refuse_busy, remove_worktree, short, unsafe_to_remove,
+        Discard,
     },
     git::at,
     stack::{self, Stacks},
@@ -170,7 +171,7 @@ fn undo_start(
     let main = Repo::at(&main_path);
     let Some(before) = before else {
         let path = repo.root()?;
-        unsafe_to_remove(&path, config, false)
+        unsafe_to_remove(&path, config, &Discard::Nothing)
             .map_err(|e| e.replace(", or pass --discard-ignored", ""))?;
         remove_worktree(&main, &path)?;
         delete_branch(&main, branch, at)?;

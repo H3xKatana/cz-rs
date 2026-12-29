@@ -1,6 +1,7 @@
 //! Branches and worktrees: start one, keep it up to date, remove it once it is merged.
 
 use crate::{
+    approve::{self, Person},
     git::at,
     host::line,
     scan, setup,
@@ -10,7 +11,10 @@ use crate::{
     Config, Error, Level, Repo,
 };
 use std::{
+    collections::{hash_map::DefaultHasher, BTreeMap, BTreeSet},
+    fmt::Write,
     fs,
+    hash::{Hash, Hasher},
     path::{Path, PathBuf},
     thread,
     time::Duration,
@@ -20,6 +24,8 @@ const TRUNKS: [&str; 3] = ["main", "master", "develop"];
 /// What follows these is a version, or was chosen by a tool.
 const FREE_PREFIXES: [&str; 4] = ["release", "hotfix", "dependabot", "renovate"];
 const SHOWN_IGNORED: usize = 20;
+/// How many file names of one worktree a person is asked about by name.
+const SHOWN_LOST: usize = 100;
 /// How far back `finish` looks for the commit that merged a branch.
 const MAX_MERGES: &str = "--max-count=200";
 /// Folders a build creates again, when git ignores all of them. `scan` knows dependency folders
@@ -437,11 +443,95 @@ pub(crate) fn main_worktree(repo: &Repo) -> Result<PathBuf, String> {
         .ok_or("git lists no worktree".into())
 }
 
+/// What to do with ignored files that git cannot restore.
+#[derive(Clone, Debug, Default)]
+pub enum Discard {
+    /// They keep their worktree.
+    #[default]
+    Nothing,
+    /// Remove them once a person agreed to the list.
+    Ask,
+    /// A person agreed to lose exactly these files of these worktrees.
+    Agreed(BTreeMap<PathBuf, BTreeSet<String>>),
+}
+
+/// The ignored files and folders that are lost with this worktree. Git names a folder that is
+/// ignored as a whole only once.
+fn lost(repo: &Repo, path: &Path, config: &Config) -> Result<Vec<String>, String> {
+    let list = ["--no-optional-locks", "status", "--porcelain", "-z"];
+    let list = [&list[..], &["--ignored=matching"]].concat();
+    let list = repo.output(&list)?;
+    let entries = list.split('\0').filter_map(|e| e.strip_prefix("!! "));
+    let entries = entries.filter(|f| !is_rebuildable(f));
+    let main = main_worktree(repo)?;
+    let entries = entries.filter(|f| !trees::is_brought(&main, path, config, f));
+    Ok(entries.map(String::from).collect())
+}
+
+/// `lost`, with every file inside the folders.
+fn lost_files(repo: &Repo, path: &Path, config: &Config) -> Result<BTreeSet<String>, String> {
+    let (mut open, mut files) = (lost(repo, path, config)?, BTreeSet::new());
+    while let Some(name) = open.pop() {
+        let Some(folder) = name.strip_suffix('/') else {
+            files.insert(name);
+            continue;
+        };
+        let place = path.join(folder);
+        for entry in fs::read_dir(&place).map_err(|e| at(&place, e))? {
+            let entry = entry.map_err(|e| at(&place, e))?;
+            let is_folder = entry.file_type().map_err(|e| at(&place, e))?.is_dir();
+            let end = if is_folder { "/" } else { "" };
+            let own = entry.file_name();
+            open.push(format!("{folder}/{}{end}", own.to_string_lossy()));
+        }
+    }
+    Ok(files)
+}
+
+/// Asks a person before files are lost for good, and allows exactly the files in the question.
+/// Asks nothing when these worktrees hold none.
+pub(crate) fn agree_to_lose<'a>(
+    repo: &Repo,
+    config: &Config,
+    worktrees: impl Iterator<Item = &'a PathBuf>,
+    person: Person,
+) -> Result<Discard, Error> {
+    let mut agreed = BTreeMap::new();
+    let mut text = "delete files that git cannot restore, with their worktrees".to_string();
+    for path in worktrees.filter(|p| p.exists()) {
+        let files = lost_files(&Repo::at(path), path, config)?;
+        if files.is_empty() {
+            continue;
+        }
+        let _ = write!(text, "\n{}", path.display());
+        // Loose files first, so that a large folder does not hide them.
+        let mut names: Vec<_> = files.iter().collect();
+        names.sort_by_key(|f| f.matches('/').count());
+        let shown = names.iter().take(SHOWN_LOST).map(|f| line(f, 200));
+        let shown: Vec<_> = shown.collect();
+        for name in &shown {
+            let _ = write!(text, "\n  {name}");
+        }
+        if !shown.iter().eq(names.iter().copied()) {
+            // The yes is for this text, so it has to change with the names that are not in it.
+            let mut id = DefaultHasher::new();
+            files.hash(&mut id);
+            let (all, id) = (files.len(), id.finish());
+            let _ = write!(text, "\n  {all} files in all, list {id:016x}");
+        }
+        agreed.insert(path.clone(), files);
+    }
+    if !agreed.is_empty() {
+        approve::require(repo, config, &text, person)?;
+    }
+    Ok(Discard::Agreed(agreed))
+}
+
 /// Why removing this linked worktree would lose something.
 pub(crate) fn unsafe_to_remove(
     path: &Path,
     config: &Config,
-    discard_ignored: bool,
+    discard: &Discard,
 ) -> Result<(), String> {
     if !path.exists() {
         return Ok(());
@@ -454,23 +544,23 @@ pub(crate) fn unsafe_to_remove(
         let place = path.display();
         return Err(format!("uncommitted or untracked files in {place}"));
     }
-    let mut ignored = Vec::new();
-    if !discard_ignored {
-        let list = ["--no-optional-locks", "status", "--porcelain", "-z"];
-        let list = [&list[..], &["--ignored=matching"]].concat();
-        let list = repo.output(&list)?;
-        let entries = list.split('\0').filter_map(|e| e.strip_prefix("!! "));
-        let entries = entries.filter(|f| !is_rebuildable(f));
-        let main = main_worktree(&repo)?;
-        let entries = entries.filter(|f| !trees::is_brought(&main, path, config, f));
-        ignored.extend(entries.map(|f| line(f, 200)));
-    }
+    let mut ignored = match discard {
+        Discard::Nothing => lost(&repo, path, config)?,
+        Discard::Ask => Vec::new(),
+        Discard::Agreed(files) => {
+            let mut found = lost_files(&repo, path, config)?;
+            let agreed = files.get(path);
+            found.retain(|f| agreed.is_none_or(|a| !a.contains(f)));
+            found.into_iter().collect()
+        }
+    };
     if !ignored.is_empty() {
         let more = match ignored.len().saturating_sub(SHOWN_IGNORED) {
             0 => String::new(),
             n => format!(" and {n} more"),
         };
         ignored.truncate(SHOWN_IGNORED);
+        let ignored: Vec<_> = ignored.iter().map(|f| line(f, 200)).collect();
         return Err(format!(
             "{} has ignored files that git cannot restore: {}{more}. Save them, or pass --discard-ignored",
             path.display(),
@@ -750,12 +840,12 @@ pub fn sync(repo: &Repo, config: &Config, offline: bool) -> Result<Synced, Error
 
 // Finish
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct FinishOptions {
     pub branches: Vec<String>,
     pub all: bool,
     pub dry_run: bool,
-    pub discard_ignored: bool,
+    pub discard: Discard,
     /// Also branches without commits of their own.
     pub unused: bool,
     pub offline: bool,
@@ -864,6 +954,31 @@ pub(crate) fn merge_state(
 }
 
 pub fn finish(
+    repo: &Repo,
+    config: &Config,
+    options: &FinishOptions,
+    person: Person,
+) -> Result<FinishReport, Error> {
+    if options.dry_run || !matches!(options.discard, Discard::Ask) {
+        return finish_now(repo, config, options);
+    }
+    // Looks first, so that nothing is locked or half done while a person reads.
+    let look = FinishOptions {
+        dry_run: true,
+        ..options.clone()
+    };
+    let plan = finish_now(repo, config, &look)?;
+    let going = plan.outcomes.iter().filter_map(|o| o.result.as_ref().ok());
+    let going = going.filter_map(|f| f.worktree.as_ref());
+    let agreed = FinishOptions {
+        discard: agree_to_lose(repo, config, going, person)?,
+        offline: true,
+        ..options.clone()
+    };
+    finish_now(repo, config, &agreed)
+}
+
+fn finish_now(
     repo: &Repo,
     config: &Config,
     options: &FinishOptions,
@@ -976,7 +1091,7 @@ pub(crate) fn judge(
                 return Err("there are uncommitted or untracked files".into());
             }
         } else {
-            unsafe_to_remove(&tree.path, config, options.discard_ignored)?;
+            unsafe_to_remove(&tree.path, config, &options.discard)?;
         }
     }
     let worktree = tree.filter(|t| !t.main).map(|t| t.path.clone());
@@ -1013,7 +1128,12 @@ pub(crate) fn remove(
     }
     if let Some(path) = &found.worktree {
         // Looks again right before deleting. Git itself also refuses changed or untracked files.
-        unsafe_to_remove(path, config, options.discard_ignored)?;
+        let discard = match &options.discard {
+            // Nobody agreed yet.
+            Discard::Ask => &Discard::Nothing,
+            discard => discard,
+        };
+        unsafe_to_remove(path, config, discard)?;
         remove_worktree(main, path)?;
     }
     delete_branch(main, branch, &found.tip)?;

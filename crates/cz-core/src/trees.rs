@@ -1,7 +1,8 @@
 //! All worktrees of a repository: what each one holds, opening one, and cleaning up old ones.
 
 use crate::{
-    flow::{self, Base, FinishOptions, Merge, Worktree},
+    approve::Person,
+    flow::{self, Base, Discard, FinishOptions, Merge, Worktree},
     git::at,
     stack::{self, Stacks},
     undo::{self, Action},
@@ -397,12 +398,13 @@ fn symlink(from: &Path, to: &Path) -> std::io::Result<()> {
 
 // Clean
 
+#[derive(Clone)]
 pub struct CleanOptions {
     /// Without it, only shows what would go.
     pub apply: bool,
     /// Days without activity before a worktree can go.
     pub idle_days: u64,
-    pub discard_ignored: bool,
+    pub discard: Discard,
     pub offline: bool,
 }
 
@@ -414,7 +416,30 @@ pub struct Cleaned {
 }
 
 /// Removes linked worktrees that hold nothing that would be missed.
-pub fn clean(repo: &Repo, config: &Config, options: &CleanOptions) -> Result<Vec<Cleaned>, Error> {
+pub fn clean(
+    repo: &Repo,
+    config: &Config,
+    options: &CleanOptions,
+    person: Person,
+) -> Result<Vec<Cleaned>, Error> {
+    if !options.apply || !matches!(options.discard, Discard::Ask) {
+        return clean_now(repo, config, options);
+    }
+    let look = CleanOptions {
+        apply: false,
+        ..options.clone()
+    };
+    let plan = clean_now(repo, config, &look)?;
+    let going = plan.iter().filter(|t| t.result.is_ok()).map(|t| &t.path);
+    let agreed = CleanOptions {
+        discard: flow::agree_to_lose(repo, config, going, person)?,
+        offline: true,
+        ..options.clone()
+    };
+    clean_now(repo, config, &agreed)
+}
+
+fn clean_now(repo: &Repo, config: &Config, options: &CleanOptions) -> Result<Vec<Cleaned>, Error> {
     let base = Base::fetch(repo, config, options.offline)?;
     let here = repo.root().ok();
     let all = flow::worktrees(repo)?;
@@ -473,7 +498,7 @@ fn clean_one(
         return Ok((why, format!("cz-rs trees open {branch}")));
     }
     let finish = FinishOptions {
-        discard_ignored: options.discard_ignored,
+        discard: options.discard.clone(),
         unused: true,
         ..FinishOptions::default()
     };

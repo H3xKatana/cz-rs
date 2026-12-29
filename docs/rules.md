@@ -169,6 +169,7 @@ Default: `block`. An agent wants to run something that other people see, or that
 | `docker`, `podman` | `push` |
 | `cz-rs protect --apply` | always, also when this rule is `off` |
 | `cz-rs commit`, `cz-rs release --branch` | in strict mode, or when the commit contains a changed `cz.toml`. The same holds for a plain `git commit` |
+| `cz-rs finish`, `cz-rs trees clean --apply` | with `--discard-ignored`, when files that git cannot restore would be deleted. They ask for themselves |
 | `cz-rs pr`, `issue`, `ship`, `release --push`, `stack submit`, `stack land`, `queue add`, `queue remove` | always. They ask for themselves, with the exact text, also when a person runs them |
 
 **Allow it:** answer the agent's own dialog. If it has none, run [`cz-rs approve`](commands.md#cz-rs-approve) and tell the agent to repeat the command.

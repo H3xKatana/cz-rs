@@ -162,16 +162,23 @@ pub fn run(repo: &Repo, command: Cmd) -> Result<i32, Error> {
     }
 }
 
+fn discard(ignored: bool) -> flow::Discard {
+    match ignored {
+        true => flow::Discard::Ask,
+        false => flow::Discard::Nothing,
+    }
+}
+
 fn finish(repo: &Repo, args: Finish) -> Result<i32, Error> {
     let options = flow::FinishOptions {
         branches: args.branches,
         all: args.all,
         dry_run: args.dry_run,
-        discard_ignored: args.discard_ignored,
+        discard: discard(args.discard_ignored),
         unused: false,
         offline: args.offline,
     };
-    let report = flow::finish(repo, &config::load(repo)?, &options)?;
+    let report = flow::finish(repo, &config::load(repo)?, &options, github::person())?;
     let mut kept = 0;
     for outcome in &report.outcomes {
         let branch = &outcome.branch;
@@ -317,12 +324,12 @@ fn trees(repo: &Repo, command: Option<Trees>, json: bool) -> Result<i32, Error> 
             let options = trees::CleanOptions {
                 apply,
                 idle_days: idle,
-                discard_ignored,
+                discard: discard(discard_ignored),
                 offline,
             };
             let word = if apply { "removed" } else { "would remove" };
             let mut found = 0;
-            for tree in trees::clean(repo, &config, &options)? {
+            for tree in trees::clean(repo, &config, &options, github::person())? {
                 match tree.result {
                     Err(why) => println!("kept {}: {why}", tree.name),
                     Ok((why, restore)) => {
