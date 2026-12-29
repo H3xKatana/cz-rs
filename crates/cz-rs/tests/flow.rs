@@ -2130,3 +2130,65 @@ fn f29a_trees_clean_leaves_out_a_worktree_that_goes_meanwhile() {
         "{text}"
     );
 }
+
+#[test]
+fn f12d_a_file_written_while_finish_runs_is_not_lost() {
+    // An agent writes it by its path, after the first or the second look.
+    for look in [1, 2] {
+        let w = World::new();
+        w.ok(&["start", "feat/a", "-w"]);
+        let dir = w.tree("feat-a");
+        w.save(&dir, ".gitignore", ".env\n", "chore: ignore");
+        w.squash("feat/a");
+        let late = r#"#!/bin/sh
+PATH="${PATH#*:}" git "$@"; code=$?; w="$(dirname "$0")/.."
+case "$*" in "ls-files -v"*)
+  echo x >>"$w/looks"
+  if [ "$(wc -l <"$w/looks")" -eq LOOK ]; then
+    (echo s3cret >"$w/app-worktrees/feat-a/.env") 2>/dev/null && touch "$w/wrote"
+  fi ;;
+esac
+exit $code
+"#;
+        let shim = w.0.path().join("bin/git");
+        w.hook(shim.clone(), &late.replace("LOOK", &look.to_string()));
+        let o = w.cz(&["finish", "feat/a"]);
+        fs::remove_file(shim).unwrap();
+        assert!(w.0.path().join("looks").exists());
+        // The write worked and the file is there, or the agent saw it fail.
+        let wrote = w.0.path().join("wrote").exists();
+        assert_eq!(wrote, dir.join(".env").exists(), "{}", out(&o));
+        assert_eq!(o.status.success(), !wrote);
+        if look == 1 {
+            let place = format!("{} has ignored files", dir.display());
+            assert!(out(&o).contains(&place) && out(&o).contains("restore: .env. Save"));
+            assert_eq!(w.git(&["worktree", "list"]).lines().count(), 2);
+            assert_eq!(w.git_in(&dir, &["status", "--porcelain"]), "");
+            fs::remove_file(dir.join(".env")).unwrap();
+            w.ok(&["finish", "feat/a"]);
+        }
+        assert!(!dir.parent().unwrap().exists());
+    }
+}
+
+#[test]
+fn f12d_a_worktree_that_a_killed_finish_moved_comes_back() {
+    let w = World::new();
+    w.ok(&["start", "feat/a", "-w"]);
+    let dir = w.tree("feat-a");
+    w.save(&dir, "a", "a\n", "feat: add a");
+    w.squash("feat/a");
+    let cmp = w.0.path().join("cmp");
+    w.git(&["worktree", "add", "-q", "--detach", "../cmp"]);
+    let kill = "#!/bin/sh\nPATH=\"${PATH#*:}\" git \"$@\"; code=$?\n\
+        case \"$*\" in \"worktree move\"*) kill -9 $PPID ;; esac\nexit $code\n";
+    for (name, place) in [("feat/a", &dir), ("../cmp", &cmp)] {
+        w.hook(w.0.path().join("bin/git"), kill);
+        let o = w.cz(&["finish", name]);
+        fs::remove_file(w.0.path().join("bin/git")).unwrap();
+        assert!(o.status.code().is_none() && !place.exists());
+        w.ok(&["undo"]);
+        assert_eq!(w.git_in(place, &["status", "--porcelain"]), "");
+        assert_eq!(w.git(&["worktree", "list"]).lines().count(), 3);
+    }
+}

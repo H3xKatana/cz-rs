@@ -267,6 +267,9 @@ fn undo_finish(repo: &Repo, removed: &[Removed], left: Option<String>) -> Result
     for old in removed {
         if old.branch.is_empty() {
             if let Some(path) = old.worktree.as_ref().filter(|p| !p.exists()) {
+                if flow::move_back(repo, path)? {
+                    continue;
+                }
                 let text = path.to_str().ok_or("the folder name is not UTF-8")?;
                 let add = ["worktree", "add", "--quiet", "--detach", "--"];
                 repo.output(&[&add[..], &[text, &old.tip]].concat())?;
@@ -291,6 +294,9 @@ fn undo_finish(repo: &Repo, removed: &[Removed], left: Option<String>) -> Result
             stack::write_record(repo, &old.branch, old.stack.as_deref())?;
         }
         if let Some(path) = old.worktree.as_ref().filter(|p| !p.exists()) {
+            if flow::move_back(repo, path)? {
+                continue;
+            }
             let text = path.to_str().ok_or("the folder name is not UTF-8")?;
             repo.output(&["worktree", "add", "--quiet", "--", text, &old.branch])?;
         }

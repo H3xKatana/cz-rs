@@ -1345,20 +1345,66 @@ pub(crate) fn remove(
     })
 }
 
-/// Looks again right before deleting. Git itself also refuses changed or untracked files.
+/// Where a worktree waits to be deleted, without the process number at the end.
+fn aside_of(path: &Path) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!(".{name}.cz-rs-"))
+}
+
+/// Moves a worktree back that a killed `finish` left aside. False when there is none.
+pub(crate) fn move_back(repo: &Repo, path: &Path) -> Result<bool, String> {
+    let aside = aside_of(path);
+    let aside = aside.to_string_lossy();
+    let all = worktrees(repo)?;
+    let mut left = all.iter().map(|w| w.path.to_string_lossy());
+    let Some(from) = left.find(|p| p.starts_with(aside.as_ref())) else {
+        return Ok(false);
+    };
+    let to = path.to_string_lossy();
+    repo.output(&["worktree", "move", "--", &from, &to])?;
+    Ok(true)
+}
+
+/// Moves the worktree away, looks at it again and deletes it. A program that writes to its path
+/// meanwhile finds nothing there, so no file is deleted that nobody looked at.
 fn remove_if_safe(
     main: &Repo,
     path: &Path,
     config: &Config,
     options: &FinishOptions,
 ) -> Result<(), String> {
+    if !path.exists() {
+        return remove_worktree(main, path);
+    }
+    let mut aside = aside_of(path).into_os_string();
+    aside.push(std::process::id().to_string());
+    let aside = PathBuf::from(aside);
     let discard = match &options.discard {
         // Nobody agreed yet.
-        Discard::Ask => &Discard::Nothing,
-        discard => discard,
+        Discard::Ask | Discard::Nothing => Discard::Nothing,
+        Discard::Agreed(files) => {
+            let files = files.get(path).cloned().unwrap_or_default();
+            Discard::Agreed(BTreeMap::from([(aside.clone(), files)]))
+        }
     };
-    unsafe_to_remove(path, config, discard)?;
-    remove_worktree(main, path)
+    let utf8 = |path: &Path| {
+        path.to_str()
+            .map(String::from)
+            .ok_or("the folder name is not UTF-8")
+    };
+    let (here, there) = (utf8(path)?, utf8(&aside)?);
+    // Git refuses to move a worktree that is locked or has submodules.
+    let go = |from: &str, to: &str| main.output(&["worktree", "move", "--", from, to]);
+    go(&here, &there)?;
+    let done =
+        unsafe_to_remove(&aside, config, &discard).and_then(|()| remove_worktree(main, &aside));
+    done.map_err(|e| {
+        let e = e.replace(&there, &here);
+        match go(&there, &here) {
+            Ok(_) => e,
+            Err(why) => format!("{e}. It is now in {there}, because it could not go back: {why}"),
+        }
+    })
 }
 
 pub(crate) fn remove_worktree(main: &Repo, path: &Path) -> Result<(), String> {
