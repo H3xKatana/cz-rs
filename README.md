@@ -72,6 +72,23 @@ A clean commit answers with one `ok` line. With its command, that is about a thi
 
 ## Try it in one minute
 
+### Let your agent do it
+
+Open your project in Claude Code, Codex, opencode or pi and paste this:
+
+```text
+Set up cz-rs in this project. Read this page in full and follow it step by step:
+https://raw.githubusercontent.com/H3xKatana/cz-rs/main/docs/integrations/agent-setup.md
+
+Look at the project first, then write only the settings it needs. Try them in a copy.
+Show me the settings, explain each one in plain English with the other choice I have,
+and wait for my yes before you install hooks or commit. Do not push.
+```
+
+It covers this project only. You see [each step](docs/integrations/agent-setup.md) before it counts, and `cz-rs setup --undo` removes the hooks again.
+
+### Or do it yourself
+
 **1. Install** on Linux or macOS:
 
 ```sh
@@ -104,8 +121,6 @@ To build it with Rust 1.89 or later:
 ```sh
 cargo install --locked --git https://github.com/H3xKatana/cz-rs cz-rs
 ```
-
-Or give your agent [these instructions](docs/integrations/agent-setup.md) and let it do the setup.
 
 </details>
 

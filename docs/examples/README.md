@@ -21,7 +21,7 @@ Ready-made files for common situations. Each one sets only what differs from the
 1. Copy the file to the top of your repo as `cz-rs.toml` and change the names in it.
 2. Commit it. An uncommitted `cz-rs.toml` does nothing.
 3. Run `cz-rs setup` in each clone. It installs the git hooks and connects your agents.
-4. Run `cz-rs approve` if the file has jobs. Commits stop until a person has accepted them.
+4. If the file has jobs, run `cz-rs approve` yourself, because an agent cannot. Commits stop until a person has accepted them.
 5. Run `cz-rs doctor`. It prints one `ok` line, or each problem with its fix.
 
 `cz-rs check` reports a misspelled key. [Configuration](../configuration.md) and [jobs](../jobs.md) explain every key.
