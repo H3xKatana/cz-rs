@@ -60,7 +60,7 @@ if [ "$IN_CONTAINER" = pre-commit ]; then
   protected "our hook comes back in its place"
   say "the entries from docs/jobs.md, without our own hooks"
   new_repo
-  sed -n '/^```yaml$/,/^```$/p' /w/docs/jobs.md | sed '/^```/d' >.pre-commit-config.yaml
+  sed -n '/^\x60\{3\}yaml$/,/^\x60\{3\}$/{/^\x60/!p}' /w/docs/jobs.md >.pre-commit-config.yaml
   git add .pre-commit-config.yaml
   pre-commit install -t pre-commit -t commit-msg -t pre-push >/dev/null
   printf 'k=ghp_%s\n' a8Kd02mQzR7vLx5TnB3cWy9JpHs4Gf6EuVbN >k.txt; echo b >b.txt; git add .
