@@ -148,7 +148,7 @@ Default: `warn`. The branch is not named `<type>/<lowercase-words>`, where the t
 
 The warning comes once, at the first commit on a branch. `block` applies to every commit. These pass: the main branches, `release/`, `hotfix/`, `dependabot/`, `renovate/`, names with an issue number such as `123-login`, and branches that are on a remote or came from one. In strict mode this stays a warning.
 
-**Fix:** run the `git branch -m` command that it prints. `cz-rs start` makes a fitting name.
+**Fix:** run the `git branch -m` command that it prints. After `cz-rs commit`, the name in it has the type of that commit. `cz-rs start` makes a fitting name.
 
 ## Approval rule
 

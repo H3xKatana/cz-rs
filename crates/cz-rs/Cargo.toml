@@ -1,6 +1,6 @@
 [package]
 name = "cz-rs"
-description = "Clean git commits, enforced for people and coding agents"
+description = "Catches messy commits, leaked secrets and unapproved pushes from coding agents and people"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

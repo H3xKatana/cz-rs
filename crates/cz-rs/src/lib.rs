@@ -762,7 +762,7 @@ fn check(repo: &Repo) -> Result<i32, Error> {
     if !missing.is_empty() {
         println!("add to .gitignore:\n{}", missing.join("\n"));
     }
-    warn(&commit::check(repo, &config, &[])?);
+    warn(&commit::check(repo, &config, &[], None)?);
     println!("ok nothing blocks a commit");
     Ok(0)
 }

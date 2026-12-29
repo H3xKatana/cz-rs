@@ -323,8 +323,13 @@ fn is_shared(repo: &Repo, base: Option<&Base>, branch: &str) -> bool {
 }
 
 /// Why a branch name breaks Conventional Branch, and how to rename it. `None` also when a
-/// rename would cost more than it gives.
-pub fn name_problem(repo: &Repo, config: &Config, branch: &str) -> Option<String> {
+/// rename would cost more than it gives. The new name has the type of the commit, when known.
+pub fn name_problem(
+    repo: &Repo,
+    config: &Config,
+    branch: &str,
+    commit: Option<&str>,
+) -> Option<String> {
     let level = config.rules.branch_name;
     let fits = |(kind, words): (&str, &str)| {
         FREE_PREFIXES.contains(&kind) || (is_type(config, kind) && is_words(words))
@@ -345,11 +350,8 @@ pub fn name_problem(repo: &Repo, config: &Config, branch: &str) -> Option<String
     let own = all
         .split_once('-')
         .filter(|(kind, _)| is_type(config, kind));
-    let known = if is_type(config, "feat") {
-        Some("feat")
-    } else {
-        None
-    };
+    let mut known = commit.into_iter().chain(["feat"]);
+    let known = known.find(|kind| is_type(config, kind));
     let first = known.or(config.types.keys().next().map(String::as_str));
     let (kind, words) = own.unwrap_or((first.unwrap_or("feat"), &words));
     Some(format!(

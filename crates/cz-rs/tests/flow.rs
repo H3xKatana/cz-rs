@@ -1001,6 +1001,20 @@ fn f18_a_branch_name_is_questioned_once() {
 }
 
 #[test]
+fn f18_the_suggested_name_has_the_type_of_the_commit() {
+    let w = World::new();
+    let says = |branch: &str, message: &str| {
+        w.git(&["switch", "-q", "-c", branch, "main"]);
+        w.stage(branch, "x");
+        err(&w.cz(&["commit", "-m", message]))
+    };
+    assert!(says("readme", "docs: describe the flags").ends_with("git branch -m docs/readme"));
+    assert!(says("ann/parser", "fix(cli)!: read quotes").ends_with("git branch -m fix/parser"));
+    // The branch says its type itself.
+    assert!(says("Perf_Cache", "test: cover the cache").ends_with("git branch -m perf/cache"));
+}
+
+#[test]
 fn f18_every_commit_type_and_the_usual_names_pass() {
     let w = World::new();
     for name in [

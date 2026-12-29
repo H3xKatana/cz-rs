@@ -66,8 +66,13 @@ pub fn ensure_ready(repo: &Repo, git_args: &[String]) -> Result<(), Error> {
 }
 
 /// Checks the author and the content of what `git commit` with these options records. Returns
-/// the warnings.
-pub fn check(repo: &Repo, config: &Config, git_args: &[String]) -> Result<Vec<Finding>, Error> {
+/// the warnings. `kind` is the type in the commit message, when that is known.
+pub fn check(
+    repo: &Repo,
+    config: &Config,
+    git_args: &[String],
+    kind: Option<&str>,
+) -> Result<Vec<Finding>, Error> {
     let mut found = scan::changes(repo, config, git_args)?;
     let level = config.rules.wrong_author;
     if level != Level::Off {
@@ -80,7 +85,7 @@ pub fn check(repo: &Repo, config: &Config, git_args: &[String]) -> Result<Vec<Fi
         }));
     }
     let branch = repo.output(&["branch", "--show-current"])?;
-    if let Some(text) = flow::name_problem(repo, config, &branch) {
+    if let Some(text) = flow::name_problem(repo, config, &branch, kind) {
         // Not raised by strict mode: a name is no reason to hold up a contribution.
         let level = config.rules.branch_name;
         let rule = Rule::BranchName;
@@ -252,7 +257,7 @@ pub fn commit(
         Error::Rejected(_) => refusal(message.flaws(config)),
         e => e,
     })?;
-    let found = check(repo, config, &git_args).map_err(|e| match e {
+    let found = check(repo, config, &git_args, Some(&message.kind)).map_err(|e| match e {
         Error::Rejected(found) => Error::Retry {
             rules: found.iter().map(|f| f.rule).collect(),
             why: Error::Rejected(found).to_string(),

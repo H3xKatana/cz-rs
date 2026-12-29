@@ -29,6 +29,14 @@ fn help(args: &[&str]) -> String {
 }
 
 #[test]
+fn the_help_starts_with_the_same_line_as_the_readme() {
+    let help = help(&[]);
+    let about = help.lines().next().unwrap().to_lowercase();
+    let readme = read("README.md").to_lowercase();
+    assert!(readme.contains(&format!("`cz-rs` {about}.")), "{about}");
+}
+
+#[test]
 fn every_command_and_option_is_documented() {
     let page = read("docs/commands.md");
     let list = help(&[]);

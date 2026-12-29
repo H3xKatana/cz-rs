@@ -373,7 +373,7 @@ fn short(text: &str) -> String {
 
 /// The `pre-commit` hook: checks content and author, whichever tool made the commit.
 pub fn pre_commit(repo: &Repo, config: &Config) -> Result<Vec<Finding>, Error> {
-    let found = check(repo, config, &[])?;
+    let found = check(repo, config, &[], None)?;
     agree(repo, config, &[], &found, None)?;
     Ok(found)
 }
