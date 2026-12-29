@@ -10,7 +10,7 @@ An agent can edit any file in the working tree, including the file with its own 
 ## Decision
 
 - Settings are layered: built-in defaults, then the user's file, then the repo's `cz-rs.toml`.
-- When `HEAD` contains `cz-rs.toml`, that version applies. Edits count only after they are committed, and an agent needs approval for a commit while `cz-rs.toml` differs from `HEAD`.
+- The version in `HEAD` applies. Edits count only after they are committed, and an agent needs approval for a commit while `cz-rs.toml` differs from `HEAD`.
 - Strict mode is on when the user's file asks for it, when the repo asks for it, or when a remote named `upstream` exists. The repo cannot turn it off.
 - Only the user's file can turn `approval` off, and not in strict mode.
 
@@ -22,8 +22,9 @@ An agent can edit any file in the working tree, including the file with its own 
 
 ## Consequences
 
-- A person who edits `cz-rs.toml` sees no effect until the commit. This surprises people, see [Troubleshooting](../troubleshooting.md).
-- **Known gap:** when `HEAD` has no `cz-rs.toml`, a new one in the working tree applies at once and without approval.
+- A person who edits `cz-rs.toml` sees no effect until the commit. This surprises people, so `doctor`, `check` and `commit` say it. See [Troubleshooting](../troubleshooting.md).
+- A new `cz-rs.toml` is ignored until it is committed too. Only before the first commit of a repo, or when the committed file has a mistake, does the one in the working tree count.
+- The hook for agents says nothing about an ignored edit: it runs before every command.
 - **Known gap:** strict mode turns `warn` into `block`, but a rule that the repo sets to `off` stays off. The repo's rule levels also win over the user's.
 - The user's own file is not protected. An agent that can write to the home folder can change it.
 

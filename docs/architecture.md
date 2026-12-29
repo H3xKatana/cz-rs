@@ -104,7 +104,7 @@ An agent runs as you, on your machine. It can:
 - put git commands in a script file and run the script
 - edit the hooks, or the files in `.git`, including a stored approval or a pause
 - edit your own `~/.config/cz-rs/config.toml`
-- add a `cz-rs.toml` to a repo that has none, which applies at once
+- write a `cz-rs.toml` before the first commit of a repo, where it applies at once
 
 What must never happen belongs on the server: branch protection, required checks, and a token that can do only what the agent needs. A token with admin rights can change those rules too. [ADR 0011](adr/0011-guardrail-not-security-boundary.md) records this decision.
 

@@ -104,6 +104,8 @@ A line of prose over 100 characters is broken at 72. Shorter lines stay as you w
 
 Checks the staged changes and the author with the same rules as a commit. It does not check a message.
 
+It says when `cz-rs.toml` has an edit that is ignored because it is not committed.
+
 It also lists untracked files that `.gitignore` misses, as lines you can add to it. That list alone does not change the exit code.
 
 ```console
@@ -158,7 +160,7 @@ Without `--global`, setup writes only inside the repo. An agent needs your appro
 
 ## `cz-rs doctor`
 
-Reads the git hooks, the agent hooks, the configuration, the author and the login state of `gh`. It prints one `error:` line for each problem, with the command that fixes it, and exits 1. Without a problem it prints one `ok` line. It changes nothing.
+Reads the git hooks, the agent hooks, the configuration, the author and the login state of `gh`. It prints one `error:` line for each problem, with the command that fixes it, and exits 1. A `note:` line names what blocks nothing, such as an edit of `cz-rs.toml` that is not committed. Without a problem it prints one `ok` line. It changes nothing.
 
 ## `cz-rs approve`
 

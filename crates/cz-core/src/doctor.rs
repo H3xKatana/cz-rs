@@ -57,6 +57,8 @@ pub fn run(repo: &Repo) -> Diagnosis {
         },
     }
     found.notes.extend(host(repo));
+    let edit = config::ignored_edit(repo);
+    found.notes.extend(edit.map(|_| config::NOT_YET.into()));
     found.notes.extend(hooks::pause_left(repo).map(|left| {
         let minutes = left.div_ceil(60);
         format!("the agent guard is paused for {minutes} more minutes. End it: cz-rs pause --end")

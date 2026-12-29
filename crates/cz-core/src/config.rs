@@ -450,7 +450,6 @@ pub(crate) fn of_repo(repo: &Repo) -> Result<Config, String> {
 }
 
 fn repo_layer(repo: &Repo) -> Result<Option<(String, String)>, String> {
-    let valid = |text: &String| from_layers(&[("cz-rs.toml".into(), text.clone())]).is_ok();
     let mut rules = repo.output(&["show", "HEAD:cz-rs.toml"]).ok();
     let copy_counts = match &rules {
         Some(text) => !valid(text),
@@ -464,9 +463,18 @@ fn repo_layer(repo: &Repo) -> Result<Option<(String, String)>, String> {
     Ok(rules.map(|text| ("cz-rs.toml".into(), text)))
 }
 
-/// Whether `cz-rs.toml` differs from the committed one, or is new.
-pub fn is_changed(repo: &Repo) -> bool {
-    change(repo).is_some()
+fn valid(text: &str) -> bool {
+    from_layers(&[("cz-rs.toml".into(), text.into())]).is_ok()
+}
+
+/// What to tell someone whose edit does nothing yet.
+pub const NOT_YET: &str = "cz-rs.toml has changes, they are ignored until it is committed";
+
+/// Whether an edit of `cz-rs.toml` that does not apply yet is staged. `None` without one.
+pub fn ignored_edit(repo: &Repo) -> Option<bool> {
+    let staged = change(repo)?;
+    let committed = repo.output(&["show", "HEAD:cz-rs.toml"]).ok();
+    committed.is_none_or(|text| valid(&text)).then_some(staged)
 }
 
 /// Whether a changed `cz-rs.toml` is staged. `None` without a change.

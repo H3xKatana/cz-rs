@@ -4,7 +4,7 @@ Each entry was reproduced with version 0.1.0 plus the unreleased safety features
 
 ## My change to `cz-rs.toml` has no effect
 
-The committed version applies. Commit `cz-rs.toml`, then the change counts. See [which value wins](configuration.md#which-value-wins).
+The committed version applies, and a new file counts only once it is committed. `cz-rs doctor` tells you when an edit is ignored. Commit `cz-rs.toml`, then the change counts. See [which value wins](configuration.md#which-value-wins).
 
 ## The agent asks for approval again after I approved
 

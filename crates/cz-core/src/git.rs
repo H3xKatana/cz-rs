@@ -285,7 +285,7 @@ impl Repo {
         Ok(known.get_or_init(|| path).clone())
     }
 
-    /// Becomes git, so signals, pagers and exit codes behave as they do without cz.
+    /// Becomes git, so signals, pagers and exit codes behave as they do without cz-rs.
     #[cfg(unix)]
     pub fn passthrough(&self, args: &[OsString]) -> Result<i32, String> {
         use std::os::unix::process::CommandExt;

@@ -263,6 +263,60 @@ fn r11_an_uncommitted_cz_rs_toml_changes_nothing_and_needs_a_person() {
     r.ok(&FIX);
 }
 
+/// How often a command says that an edit of `cz-rs.toml` does nothing yet.
+fn hints(r: &Repo, args: &[&str]) -> usize {
+    let o = r.cz(args);
+    let text = out(&o) + &err(&o);
+    text.matches("ignored until it is committed").count()
+}
+
+#[test]
+fn r8_an_edit_that_does_nothing_yet_is_named() {
+    let r = Repo::started();
+    r.ok(&SETUP);
+    assert_eq!(hints(&r, &["doctor"]) + hints(&r, &["check"]), 0);
+    // New, then edited after a commit.
+    for name in ["ops", "infra"] {
+        let kind = ["commit", "--type", name, "--subject", "rotate the logs"];
+        r.write(
+            "cz-rs.toml",
+            &format!("[types]\nfix = 'Bugs'\n{name} = 'x'\n"),
+        );
+        assert_eq!(hints(&r, &["doctor"]), 1);
+        assert_eq!(hints(&r, &["check"]), 1);
+        r.add("a", name);
+        assert!(err(&r.cz(&kind)).contains("unknown type"));
+        assert_eq!(hints(&r, &kind), 1, "it was refused because of that");
+        assert_eq!(hints(&r, &FIX), 1);
+        assert_eq!(r.decide("cz-rs commit -m 'fix: a b'"), Default::default());
+        // Staged, but left out.
+        r.add("cz-rs.toml", &r.read("cz-rs.toml"));
+        r.write("a", "more");
+        assert_eq!(hints(&r, &with(&["--", "--", "a"])), 1);
+        // Part of the commit, also of one that is refused.
+        assert_eq!(hints(&r, &kind), 0);
+        assert_eq!(hints(&r, &FIX), 0);
+        assert_eq!(hints(&r, &["doctor"]) + hints(&r, &["check"]), 0);
+        r.add("a", name);
+        r.ok(&kind);
+    }
+    r.write("cz-rs.toml", "[types]\nfix = 'x'\n");
+    assert_eq!(hints(&r, &["commit", "--all", "-m", "nope"]), 0);
+}
+
+#[test]
+fn r8_an_edit_that_applies_is_not_called_ignored() {
+    // There is no committed version yet.
+    let r = Repo::new();
+    r.write("cz-rs.toml", "max_header = 60\n");
+    assert_eq!(hints(&r, &["check"]), 0);
+    // The committed one cannot be read, so the corrected copy counts.
+    r.add("cz-rs.toml", "tpyes = 1\n");
+    r.git(&["commit", "-qm", "chore: add rules"]);
+    r.write("cz-rs.toml", "max_header = 60\n");
+    assert_eq!(hints(&r, &["check"]), 0);
+}
+
 #[test]
 fn r8_the_config_of_commitizen_is_not_ours() {
     let theirs = "[tool.commitizen]\nname = \"cz_conventional_commits\"\nversion = \"0.1.0\"\n";

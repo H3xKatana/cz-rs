@@ -506,6 +506,24 @@ fn warn(findings: &[Finding]) {
 }
 
 fn commit(repo: &Repo, args: CommitArgs) -> Result<i32, Error> {
+    let (all, dry_run) = (args.all, args.dry_run);
+    let done = try_commit(repo, args);
+    // Looks for the file first, because most repos have none and git takes a moment.
+    let has_file = || {
+        repo.root()
+            .is_ok_and(|root| root.join("cz-rs.toml").exists())
+    };
+    if !dry_run && has_file() {
+        let edit = config::ignored_edit(repo);
+        // A refused commit may have held the staged file.
+        if edit.is_some_and(|staged| done.is_ok() || !(staged || all)) {
+            eprintln!("note: {}", config::NOT_YET);
+        }
+    }
+    done
+}
+
+fn try_commit(repo: &Repo, args: CommitArgs) -> Result<i32, Error> {
     let config = config::load(repo)?;
     if args.subject.as_ref().is_some_and(|s| s.contains('\n')) {
         let why = "--subject must be one line. Put the rest in --body";
@@ -737,8 +755,8 @@ fn diagnose(repo: &Repo) -> i32 {
 
 fn check(repo: &Repo) -> Result<i32, Error> {
     let config = config::load(repo)?;
-    if config::is_changed(repo) {
-        println!("cz-rs.toml has changes, they are ignored until it is committed");
+    if config::ignored_edit(repo).is_some() {
+        println!("{}", config::NOT_YET);
     }
     let missing = scan::missing_ignores(repo)?;
     if !missing.is_empty() {

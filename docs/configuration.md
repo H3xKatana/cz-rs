@@ -21,7 +21,7 @@ Later layers win over earlier ones:
 
 Tables merge key by key, so a file that sets one rule keeps the others. `[types]` is the exception: a later file replaces the whole table. Lists such as `scopes` are replaced too.
 
-**The committed `cz-rs.toml` applies, not your edit.** Once `HEAD` contains `cz-rs.toml`, changes to it take effect after you commit them. An agent needs approval for a commit that contains a changed `cz-rs.toml`. If `HEAD` has no `cz-rs.toml`, a new file applies at once.
+**The committed `cz-rs.toml` applies, not your edit.** A new or changed file is ignored until you commit it, so that an agent cannot loosen the rules by editing it. `cz-rs doctor`, `cz-rs check` and a `cz-rs commit` without the file say so. An agent needs approval for a commit that contains the change. The file on disk counts in two cases: before the first commit of the repo, and when the committed file has a mistake that the one on disk corrects.
 
 These settings do not follow the order above:
 
