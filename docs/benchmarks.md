@@ -3,7 +3,7 @@
 `cz-rs agent-hook` runs before every shell command of an agent. For a command that is not a commit
 or a publish it takes about 0.8 ms. Starting any program on the same machine takes about 0.3 ms.
 
-Measured on 2026-12-29 at commit `22e72ff`, after 0.2.0: Intel Core Ultra 9 275HX, WSL2 (Linux 6.18), Docker 29.10
+Measured on 2026-12-29 at commit `22e72ff`, the code of 0.2.1: Intel Core Ultra 9 275HX, WSL2 (Linux 6.18), Docker 29.10
 limited to 4 CPUs and 1 GB, git 2.39.5, rustc 1.100.1, release build.
 
 ## Results
@@ -64,10 +64,10 @@ It was faster on 2026-12-28 at `1657e6c`, before later features: `cz-rs commit` 
 
 ### Compared with 0.2.0
 
-Medians of 30 runs that alternate between `36fc2a9`, the code of 0.2.0, and `22e72ff`. `git commit` without
+Medians of 30 runs that alternate between `36fc2a9`, the code of 0.2.0, and `22e72ff`, the code of 0.2.1. `git commit` without
 hooks, the control, took 1.10 and 1.12 ms. A second round gave the same result.
 
-| Command, repo of 20 files | 0.2.0 | Now | git processes |
+| Command, repo of 20 files | 0.2.0 | 0.2.1 | git processes |
 | --- | ---: | ---: | ---: |
 | `cz-rs commit` with git hooks | 42.1 ms | 36.3 ms | 52 to 44 |
 | `git commit` with git hooks | 21.7 ms | 18.0 ms | 26 to 20 |
