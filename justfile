@@ -79,5 +79,5 @@ audit:
 
 # Check the shell scripts and GitHub workflows
 lint-scripts:
-    {{ scan }} --network none --entrypoint shellcheck {{ actionlint }} -x -P SCRIPTDIR -s bash dev/*.sh dev/*/*.sh crates/cz-rs/tests/agents/*.sh
+    {{ scan }} --network none --entrypoint shellcheck {{ actionlint }} -x -P SCRIPTDIR -s bash dev/*.sh dev/*/*.sh install/*.sh crates/cz-rs/tests/agents/*.sh
     {{ scan }} --network none {{ actionlint }}

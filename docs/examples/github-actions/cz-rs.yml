@@ -1,12 +1,8 @@
-# Checks a pull request with cz-rs. Copy to .github/workflows/cz-rs.yml.
-# NEEDS A PUBLISHED RELEASE: the install step downloads one. Set CZ_RS_VERSION to a version from
-# https://github.com/H3xKatana/cz-rs/releases. Until there is one, that step fails.
-#
-# It does not check commit messages. The git hooks do that on each machine.
+# Checks each pull request: secrets in every commit, the title, and your jobs.
+# Copy to .github/workflows/cz-rs.yml.
 name: cz-rs
 
-on:
-  pull_request:
+on: pull_request
 
 permissions:
   contents: read
@@ -14,30 +10,7 @@ permissions:
 jobs:
   cz-rs:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      CZ_RS_VERSION: 0.1.0
-      BASE: origin/${{ github.base_ref }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0 # both checks compare with the base branch
-          persist-credentials: false
-
-      # The script checks the download against the SHA256SUMS of the release.
-      - name: Install cz-rs
-        run: |
-          curl -fsSL https://raw.githubusercontent.com/H3xKatana/cz-rs/main/install/install.sh -o "$RUNNER_TEMP/install.sh"
-          sh "$RUNNER_TEMP/install.sh" --version "$CZ_RS_VERSION"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-
-      # Reads each commit, so a secret that a later commit removed is still found.
-      - name: Look for secrets
-        run: cz-rs scan "$BASE..HEAD"
-
-      # Install what your jobs call here, for example Node and `npm ci`.
-
-      # Leave this out when cz-rs.toml has no jobs. --trust is needed because nobody can accept
-      # them here. They are code from the pull request, so give this workflow no secrets.
-      - name: Run the jobs
-        run: cz-rs run pre-commit pre-push --since "$BASE" --trust
+      - uses: actions/checkout@v7
+      # If cz-rs.toml has jobs, install what they call here, for example Node and `npm ci`.
+      - uses: H3xKatana/cz-rs@v0.2.0
