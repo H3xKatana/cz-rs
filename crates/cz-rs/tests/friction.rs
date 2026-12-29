@@ -902,6 +902,18 @@ fn a_command_is_judged_by_the_repo_it_enters() {
         );
         assert_eq!(there.decide(&back, claude()).0, "", "{back}");
     }
+    // One strict repo is enough when a command commits in two, whichever comes first.
+    let (a, b) = (here.path().display(), there.path().display());
+    for (first, then) in [(&a, &b), (&b, &a)] {
+        let command = format!("cd {first} && cz-rs {commit} && cd {then} && cz-rs {commit}");
+        for repo in [&here, &there] {
+            let (decision, reason) = repo.decide(&command, claude());
+            assert!(
+                decision == "ask" && reason.contains("strict mode"),
+                "{command}: {reason}"
+            );
+        }
+    }
     // After the subshell the command is back where it started.
     let command = format!("(cd {}; ls) && cz-rs {commit}", there.path().display());
     assert_eq!(here.decide(&command, claude()).0, "", "{command}");

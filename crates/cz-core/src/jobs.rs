@@ -589,7 +589,7 @@ struct Tree {
 impl Tree {
     fn of(repo: &Repo) -> Result<Self, String> {
         let dir = repo.root()?;
-        let git_dir = PathBuf::from(repo.output(&["rev-parse", "--absolute-git-dir"])?);
+        let git_dir = repo.own_dir()?;
         // `git commit -a` and `git commit <paths>` give their hooks another index.
         let index = match env::var_os("GIT_INDEX_FILE") {
             Some(index) => dir.join(index),

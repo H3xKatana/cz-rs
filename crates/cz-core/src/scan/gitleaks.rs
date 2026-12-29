@@ -32,7 +32,8 @@ pub(super) fn load(repo: &Repo) -> Result<Option<Gitleaks>, String> {
         &FILES[..],
     ]
     .concat();
-    let read = |name: &str| match repo.output(&list) {
+    let names = repo.output(&list);
+    let read = |name: &str| match &names {
         Ok(names) if names.lines().any(|n| n == name) => {
             repo.output(&["show", &format!("HEAD:{name}")]).map(Some)
         }

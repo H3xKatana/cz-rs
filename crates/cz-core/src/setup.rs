@@ -493,8 +493,7 @@ fn lefthook_came_first(repo: &Repo) -> Result<bool, String> {
 }
 
 pub(crate) fn common_dir(repo: &Repo) -> Result<PathBuf, String> {
-    let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
-    repo.output(&args).map(PathBuf::from)
+    repo.common_dir()
 }
 
 fn is_linked(repo: &Repo) -> Result<bool, String> {

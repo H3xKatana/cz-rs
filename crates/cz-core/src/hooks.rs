@@ -228,7 +228,10 @@ fn review(repo: &Repo, event: &serde_json::Value, refused: &mut Option<Rule>) ->
             // An earlier step of the same command line can be what writes the file.
             None => plan.takes_rules && plan.edits_rules && repo.has_ref("HEAD"),
         };
-        let strict = |repo: &Repo| config::load(repo).is_ok_and(|c| c.mode == Mode::Strict);
+        // `config` answers for its own repo.
+        let strict = |place: &Repo| {
+            place.dir() != repo.dir() && config::load(place).is_ok_and(|c| c.mode == Mode::Strict)
+        };
         if places.iter().any(changes_rules) {
             asks.insert(0, "changes the rules in cz-rs.toml");
         } else if config.mode == Mode::Strict || places.iter().any(strict) {

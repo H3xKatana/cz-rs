@@ -41,30 +41,40 @@
 <p align="center">
   <picture>
     <source media="(max-width: 600px)" srcset="docs/assets/speed-small.svg">
-    <img src="docs/assets/speed.svg" width="800" alt="Bars that compare cz-rs with lefthook, gitleaks and commitlint together. One commit with 20 files: 40 ms and 256 ms. Memory: 5.7 MiB and 90 MiB. Program size: 4.4 MB and 50.1 MB. Searching 10,000 files for secrets: 157 ms, and 1,706 ms for gitleaks.">
+    <img src="docs/assets/speed.svg" width="800" alt="Bars that compare cz-rs with lefthook, gitleaks and commitlint together. One commit with 20 files: 36 ms and 270 ms. Memory: 5.7 MiB and 91 MiB. Program size: 4.5 MB and 50.1 MB. Searching 10,000 files for secrets: 157 ms, and 1,706 ms for gitleaks.">
   </picture>
 </p>
 
-Message, author, file and secret checks, and your own linters, run in one program that starts in milliseconds. In a repo with 10,000 files a commit takes 61 ms, and 277 ms with the three tools.
+Message, author, file and secret checks, and your own linters, run in one program that starts in milliseconds. In a repo with 10,000 files a commit takes 54 ms, and 297 ms with the three tools.
 
-**Where the others win.** As a plain hook runner without checks, lefthook alone is faster: 12 ms for a commit. gitleaks takes your own regular expressions, and commitlint has more message rules. You can [keep them next to `cz-rs`](#replace-a-tool-or-keep-it).
+**Where the others win.** As a plain hook runner without checks, lefthook alone is faster: 14 ms for a commit. gitleaks takes your own regular expressions, and commitlint has more message rules. You can [keep them next to `cz-rs`](#replace-a-tool-or-keep-it).
 
 <details>
 <summary>All numbers, and how we measured</summary>
 
 | Job | `cz-rs` | Other tools |
 |---|---:|---:|
-| `git commit`, 20 files | 40 ms, 5.7 MiB | 256 ms, 90 MiB (lefthook, gitleaks and commitlint) |
-| `git commit`, 10,000 files | 61 ms, 6.9 MiB | 277 ms, 90 MiB (the same three) |
-| The same, with lefthook alone and no checks | | 12 ms, and 24 ms for 10,000 files |
+| `git commit`, 20 files | 36 ms, 5.7 MiB | 270 ms, 91 MiB (lefthook, gitleaks and commitlint) |
+| `git commit`, 10,000 files | 54 ms, 6.9 MiB | 297 ms, 90 MiB (the same three) |
+| The same, with lefthook alone and no checks | | 14 ms, and 25 ms for 10,000 files |
 | Search 10,000 files for secrets | 157 ms, 6.1 MiB | 1,706 ms, 102 MiB (gitleaks) |
 | Search a staged change of 100,000 lines | 95 ms, 5.6 MiB | 597 ms, 62 MiB (gitleaks) |
 | Search 40 staged lines in 10,000 files | 16 ms, 6.5 MiB | 26 ms, 36 MiB (gitleaks) |
-| Program size | 4.4 MB | lefthook 15.1 MB, gitleaks 23.3 MB, commitlint 11.7 MB without Node.js |
+| Program size | 4.5 MB | lefthook 15.1 MB, gitleaks 23.3 MB, commitlint 11.7 MB without Node.js |
 
 Medians of 20 runs on one Linux laptop, in Docker with 4 CPUs and 1 GB. Each commit runs one job, and `cz-rs` also checks files and the author. The work is close, not equal. [The benchmark page](docs/benchmarks.md#the-same-jobs-with-other-tools) has the method, and `dev/bench/peers.sh` repeats it.
 
-Without any hooks, a `git commit` takes 1.1 ms here. With `cz-rs` and no job it takes 23 ms.
+Without any hooks, a `git commit` takes 1.3 ms here. With `cz-rs` and no job it takes 18 ms.
+
+The commit times are from the code after 0.2.0, which is not released yet. It asks git fewer questions:
+
+| Command, repo of 20 files | 0.2.0 | Now | git processes |
+|---|---:|---:|---:|
+| `cz-rs commit` with git hooks | 42.1 ms | 36.3 ms | 52 to 44 |
+| `git commit` with git hooks | 21.7 ms | 18.0 ms | 26 to 20 |
+| Check before an agent's `cz-rs commit` | 9.2 ms | 4.6 ms | 12 to 5 |
+| Check before an agent's `git commit` with a good message | 21.9 ms | 10.7 ms | 32 to 14 |
+| Check one message | 6.0 ms | 4.3 ms | 8 to 5 |
 
 A clean commit answers with one `ok` line. With its command, that is about a third less text for an agent than `git commit` with commitlint, estimated from character counts.
 
