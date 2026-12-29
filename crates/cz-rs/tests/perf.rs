@@ -55,9 +55,12 @@ fn one_command_asks_git_nothing_twice() {
     let dir = repo();
     stage(dir.path(), "a", b"a");
     fs::write(dir.path().join(".git/message"), "feat: add a").unwrap();
+    let hook = |command: &str| serde_json::json!({"tool_input": {"command": command}}).to_string();
+    let commit = hook("cz-rs commit --type fix --subject x");
     for (args, input) in [
         (&["pre-commit"][..], ""),
         (&["commit-msg", ".git/message"], ""),
+        (&["agent-hook"], &commit),
     ] {
         let all = questions(dir.path(), args, input);
         let mut once = all.clone();

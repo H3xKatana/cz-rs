@@ -10,7 +10,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and vers
 
 ### Changed
 
-- Commits ask git fewer questions: `cz-rs commit` with hooks starts 44 git processes instead of 52
+- Commits and the agent hook ask git fewer questions. `cz-rs commit` with hooks starts 44 git processes instead of 52, and the check before an agent's commit takes about half the time
 
 ## [0.2.0] - 2026-12-29
 
