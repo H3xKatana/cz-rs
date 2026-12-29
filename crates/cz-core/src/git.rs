@@ -474,17 +474,25 @@ mod tests {
     #[test]
     fn every_kind_of_repo_knows_its_folders() {
         let temp = tempfile::TempDir::new().unwrap();
-        let temp = temp.path().canonicalize().unwrap();
-        let git = |args: &[&str]| Repo::at(&temp).output(args).unwrap();
+        let temp = temp.path();
+        // Git and Windows write the same path in different ways.
+        let real = temp.canonicalize().unwrap();
+        let inside = |path: PathBuf| {
+            let path = path.canonicalize().unwrap();
+            path.strip_prefix(&real).unwrap().to_path_buf()
+        };
+        let git = |args: &[&str]| Repo::at(temp).output(args).unwrap();
         let folders = |dir: &str| {
             let repo = Repo::at(temp.join(dir));
             let all = [repo.root(), repo.own_dir(), repo.common_dir()];
             // A clone says the same, and so does a second question.
             assert_eq!(repo.clone().root(), all[0]);
-            all.map(|path| path.map(|p| p.strip_prefix(&temp).unwrap().display().to_string()))
+            all.map(|path| path.map(inside))
         };
-        let found = |paths: [&str; 3]| paths.map(|path| Ok::<_, String>(path.to_string()));
-        for name in ["plain", "with\nbreak"] {
+        let found = |paths: [&str; 3]| paths.map(|path| Ok::<_, String>(path.into()));
+        // Windows allows no line break in a name.
+        let names = ["plain", "with\nbreak"];
+        for name in &names[..if cfg!(windows) { 1 } else { 2 }] {
             git(&["init", "-q", name]);
             let own = format!("{name}/.git");
             assert_eq!(folders(name), found([name, &own, &own]));
