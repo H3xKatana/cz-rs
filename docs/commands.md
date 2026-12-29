@@ -339,6 +339,12 @@ Kept, with the reason: worktrees that are locked or have uncommitted files, and 
 
 When the branch it switches to tracks a file that you have here as an ignored one, `finish` stays on the branch and names the file. `start` and `undo` do the same.
 
+A worktree with submodules in it always stays, because git does not move or remove it. `cz-rs trees clean` still lists it as one that can go. A person removes it in a terminal:
+
+1. Look in the worktree and in each submodule for changes and for commits that are not pushed. They go with the folder, and `cz-rs undo` cannot bring them back.
+2. `git worktree remove --force <folder>`
+3. `cz-rs finish <branch>`, for the branch.
+
 ## `cz-rs trees`
 
 Shows every worktree in one line: branch, changed files, commits ahead and behind, merged or not, and the last activity. It takes no lock and changes nothing.
