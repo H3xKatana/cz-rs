@@ -23,6 +23,8 @@ The first public release. "Changed" and "Fixed" compare it with 0.1.0, which was
 - `cz-rs changelog` and `release` draft the notes, then commit, tag and push after a person agrees
 - Jobs run your linters, formatters and tests at git hooks and in CI, or by hand with `cz-rs run`
 - lefthook keeps running behind our hooks, and `cz-rs import` prints its jobs in our format
+- `cz-rs setup` works next to the pre-commit framework and husky, and says ok only when git runs our checks first
+- `cz-rs finish` keeps what git cannot restore, such as an ignored `.env`, and asks before it deletes one
 - `cz-rs protect` compares the branch rules in `cz-rs.toml` with GitHub and applies them. It does nothing until you add rules
 - `cz-rs owners` shows who owns the changed files. The rule `code-owner` is off by default
 - `cz-rs doctor` names each problem in the setup and its fix
