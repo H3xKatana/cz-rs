@@ -2192,3 +2192,69 @@ fn f12d_a_worktree_that_a_killed_finish_moved_comes_back() {
         assert_eq!(w.git(&["worktree", "list"]).lines().count(), 3);
     }
 }
+
+fn commit_as(subject: &str) -> Vec<String> {
+    let args = ["commit", "--type", "fix", "--subject", subject];
+    args.map(String::from).to_vec()
+}
+
+#[test]
+fn f15a_commits_at_once_report_their_own() {
+    let w = World::local();
+    let app = w.app();
+    // Without the wait, all of them would find the staged file.
+    w.hook(app.join(".git/hooks/pre-commit"), "#!/bin/sh\nsleep 0.5\n");
+    write(app.join("a"), "x\n");
+    w.git(&["add", "a"]);
+    let before = w.git(&["rev-parse", "HEAD"]);
+    let all: Vec<_> = std::thread::scope(|s| {
+        let run = |n: usize| {
+            let args = commit_as(&format!("change number {n}"));
+            let args: Vec<_> = args.iter().map(String::as_str).collect();
+            w.cz(&args)
+        };
+        let all: Vec<_> = (0..4).map(|n| s.spawn(move || run(n))).collect();
+        all.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let (done, not): (Vec<_>, Vec<_>) = all.iter().partition(|o| o.status.success());
+    assert_eq!(done.len(), 1);
+    let made = w.git(&["log", "-1", "--format=%h %s"]);
+    assert_eq!(out(done[0]), format!("ok {made}"));
+    for o in not {
+        let why = err(o);
+        assert!(
+            why.contains("nothing is staged any more") && why.contains(&made),
+            "{why}"
+        );
+    }
+    assert_eq!(w.git(&["rev-parse", "HEAD~1"]), before);
+    w.ok(&["undo"]);
+    assert_eq!(w.git(&["rev-parse", "HEAD"]), before);
+}
+
+#[test]
+fn f15a_a_commit_that_outlives_a_killed_command_is_named() {
+    let w = World::local();
+    let app = w.app();
+    let hook = "#!/bin/sh\ntouch started; sleep 1\n";
+    w.hook(app.join(".git/hooks/pre-commit"), hook);
+    write(app.join("a"), "x\n");
+    w.git(&["add", "a"]);
+    let first = commit_as("add the first");
+    let first: Vec<_> = first.iter().map(String::as_str).collect();
+    let mut first = w
+        .command(&app, env!("CARGO_BIN_EXE_cz-rs"), &first)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    while !app.join("started").exists() {
+        std::thread::yield_now();
+    }
+    first.kill().unwrap();
+    first.wait().unwrap();
+    let why = w.no(&["commit", "--type", "fix", "--subject", "add it again"]);
+    let made = w.git(&["log", "-1", "--format=%h %s"]);
+    assert!(made.ends_with("fix: add the first"), "{made}");
+    assert!(why.contains(&made), "{why}");
+}

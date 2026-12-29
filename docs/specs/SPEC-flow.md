@@ -57,6 +57,7 @@ These names hide git aliases of the same name. `git <alias>` still runs them.
 
 ## Undo
 - **F15** A commit is undone by moving the branch back. Its changes stay staged.
+- **F15a** Commits through `cz-rs` in one worktree take turns, so each reports its own result. The next one also waits for a commit whose `cz-rs` was killed, because git finishes it all the same, and then names that commit when it took the staged changes.
 - **F16** It refuses when the commit is published, when anything came after the action, when a started branch has commits or its folder has files git cannot restore, or when the commit is a merge.
 - **F17** The record belongs to the worktree, so one agent cannot undo the action of an agent in another worktree. It holds one action.
 

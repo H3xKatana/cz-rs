@@ -3,7 +3,7 @@ use std::{
     collections::HashMap,
     env,
     ffi::OsString,
-    fs::{self, File},
+    fs::{self, File, TryLockError},
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
@@ -46,6 +46,23 @@ fn steady(
             }
             done => return done,
         }
+    }
+}
+
+/// How long a commit waits for another one. The hooks of that one may take minutes.
+const TURN_LIMIT: Duration = Duration::from_secs(120);
+
+/// The right to commit in a worktree, and the file for what git prints meanwhile.
+pub(crate) struct Turn {
+    path: PathBuf,
+    log: File,
+    lock: File,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        // A program that a hook left running still has the file open.
+        let _ = self.lock.unlock();
     }
 }
 
@@ -194,6 +211,39 @@ impl Repo {
             .unwrap_or_default()
     }
 
+    /// Waits until no other `cz-rs commit` runs in this worktree.
+    pub(crate) fn turn(&self) -> Result<Turn, Error> {
+        let path = self.own_file("CZ_COMMIT_OUTPUT")?;
+        let open = |path: &Path| {
+            let mut options = File::options();
+            let file = options.create(true).append(true).open(path);
+            file.map_err(|e| at(path, e))
+        };
+        let log = open(&path)?;
+        // Git writes to the locked file, so the lock lasts as long as git does, also when this
+        // process is killed first. Windows would refuse git the writing.
+        let lock = match cfg!(windows) {
+            true => open(&self.own_file("CZ_COMMIT_LOCK")?)?,
+            false => log.try_clone().map_err(|e| at(&path, e))?,
+        };
+        let start = Instant::now();
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) if start.elapsed() < TURN_LIMIT => {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                Err(TryLockError::WouldBlock) => {
+                    let why = "another commit is still running in this worktree, nothing was committed. Wait for it, then repeat this command";
+                    return Err(Error::Other(why.into()));
+                }
+                Err(TryLockError::Error(e)) => return Err(at(&path, e).into()),
+            }
+        }
+        log.set_len(0).map_err(|e| at(&path, e))?;
+        Ok(Turn { path, log, lock })
+    }
+
     /// Absolute path of `name` inside this worktree's git directory.
     pub fn git_path(&self, name: &str) -> Result<PathBuf, String> {
         self.output(&["rev-parse", "--path-format=absolute", "--git-path", name])
@@ -250,10 +300,15 @@ impl Repo {
 
     /// Output goes to a file: with a pipe, a process a hook leaves running would keep us waiting.
     /// Returns what git and its hooks printed.
-    pub(crate) fn commit(&self, message: &str, extra: &[String]) -> Result<String, Error> {
-        let path = self.own_file("CZ_COMMIT_OUTPUT")?;
-        let log = File::create(&path).map_err(|e| at(&path, e))?;
-        let log_too = log.try_clone().map_err(|e| at(&path, e))?;
+    pub(crate) fn commit(
+        &self,
+        turn: &Turn,
+        message: &str,
+        extra: &[String],
+    ) -> Result<String, Error> {
+        let (path, log) = (&turn.path, &turn.log);
+        let log = log.try_clone().map_err(|e| at(path, e))?;
+        let log_too = log.try_clone().map_err(|e| at(path, e))?;
         let mut child = self
             .git()
             .args(["commit", "--quiet", "--file=-"])
@@ -271,8 +326,9 @@ impl Repo {
             .expect("stdin is piped")
             .write_all(message.as_bytes());
         let status = child.wait().map_err(cannot_run)?;
-        let text = fs::read(&path).unwrap_or_default();
-        let _ = fs::remove_file(&path);
+        let text = fs::read(path).unwrap_or_default();
+        // The file stays, because it is what others wait for.
+        let _ = turn.log.set_len(0);
         let text = String::from_utf8_lossy(&text).trim().to_string();
         match status.success() {
             true => Ok(text),

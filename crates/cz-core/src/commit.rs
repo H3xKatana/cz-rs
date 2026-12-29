@@ -246,7 +246,7 @@ pub fn commit(
     person: Person,
 ) -> Result<Committed, Error> {
     ensure_ready(repo, &git_args)?;
-    let before = remember(repo, &git_args, &message.render())?;
+    let mut before = remember(repo, &git_args, &message.render())?;
     scan_message(repo, config, &message.render())?;
     let (message, mut warnings) = prepare(config, message).map_err(|e| match e {
         Error::Rejected(_) => refusal(message.flaws(config)),
@@ -270,7 +270,19 @@ pub fn commit(
     };
     warnings.extend(told);
     let amend = git_args.iter().any(|a| a == "--amend");
-    let printed = repo.commit(&message.render(), &git_args)?;
+    let turn = repo.turn()?;
+    let expected = std::mem::replace(&mut before, repo.head());
+    ensure_ready(repo, &git_args).map_err(|e| match e {
+        Error::NothingStaged if before != expected => {
+            let made = repo.output(&["log", "-1", "--format=%h %s"]);
+            Error::Other(format!(
+                "nothing is staged any more. Another commit took it: {}",
+                made.unwrap_or_default()
+            ))
+        }
+        e => e,
+    })?;
+    let printed = repo.commit(&turn, &message.render(), &git_args)?;
     let fixed = printed.lines().filter(|l| l.starts_with("fixed "));
     let fixed = fixed.map(String::from).collect();
     forget_attempt(repo)?;
@@ -282,6 +294,7 @@ pub fn commit(
         ));
     }
     undo::remember_commit(repo, &before)?;
+    drop(turn);
     Ok(Committed {
         hash,
         header,
