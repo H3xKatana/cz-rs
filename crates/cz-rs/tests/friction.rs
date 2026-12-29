@@ -803,7 +803,8 @@ fn a_graphql_query_in_a_file_asks_only_when_it_changes_something() {
     for (command, decision) in [
         ("gh api graphql -F query=@read.graphql", ""),
         ("gh api graphql -F query=@change.graphql", "ask"),
-        ("gh api graphql -F query=@missing.graphql", "ask"),
+        ("gh api graphql -F query=@missing.graphql", ""),
+        ("./make && gh api graphql -F query=@missing.graphql", "ask"),
         (
             "gh api graphql --paginate -f query=\"$(cat read.graphql)\"",
             "",

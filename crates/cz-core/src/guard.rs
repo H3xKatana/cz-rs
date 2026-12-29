@@ -196,7 +196,8 @@ pub(crate) struct Plan {
     pub queries: Vec<Option<String>>,
     /// What its publishing steps name that can be a file, seen from where it starts.
     pub files: Vec<PathBuf>,
-    chained: bool,
+    /// Whether it has more than one step.
+    pub chained: bool,
 }
 
 impl Plan {

@@ -115,6 +115,10 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
     // A query kept in a file is read, so that only a change asks.
     let reads = |file: &String| {
         let path = repo.dir().join(file);
+        // Without the file nothing is sent, unless an earlier step makes it.
+        if !plan.chained && !path.exists() {
+            return true;
+        }
         let small = fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() < 1 << 20);
         small && fs::read_to_string(path).is_ok_and(|text| !guard::mutates(&text))
     };
