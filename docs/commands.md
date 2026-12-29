@@ -200,6 +200,7 @@ During a pause agents can push, force-push, merge, publish and discard work with
 
 - the git hooks check every commit for secrets, message and author. Without active hooks there is no pause
 - skipped hooks, `cz-rs approve` and `cz-rs pause` are refused
+- `cz-rs run --trust`, which the guard refuses otherwise, runs jobs that you did not accept, once. They stay not accepted, so a commit still stops at them
 - `cz-rs setup --undo` and `cz-rs setup --global` ask
 - `cz-rs pr`, `ship`, `issue`, `stack` and `queue` ask before they publish
 
