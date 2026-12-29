@@ -168,12 +168,14 @@ fn merged(old: &Value, rules: &Rules) -> Vec<Value> {
             }}),
             _ => json!({"type": kind}),
         });
-        let with = &mut rule["parameters"];
+        // The other kinds have no `parameters` in GitHub's API, and naming the key would add a null.
         if *kind == "pull_request" {
+            let with = &mut rule["parameters"];
             with["required_approving_review_count"] = json!(rules.reviews);
             with["require_code_owner_review"] = json!(rules.code_owners);
             with["allowed_merge_methods"] = json!(rules.merge);
         } else if *kind == "required_status_checks" {
+            let with = &mut rule["parameters"];
             let before = with["required_status_checks"].as_array().cloned();
             // An entry may be tied to the app that has to report it, so it is kept whole.
             let mut checks = before.unwrap_or_default();

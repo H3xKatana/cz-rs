@@ -58,6 +58,7 @@ Checked on 2026-12-28.
 | `*` does not cross `/` in ruleset patterns | [Creating rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository) |
 | `bypass_actors` is shown only to people who can edit the ruleset. `OrganizationAdmin` does not exist in personal repos | [REST: rules](https://docs.github.com/en/rest/repos/rules) |
 | Writing rulesets needs Administration write | [Fine-grained token permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens) |
+| `deletion`, `non_fast_forward` and `required_linear_history` have only a `type`, no `parameters`, so none are sent | [OpenAPI description, `repository-rule-deletion`](https://github.com/github/rest-api-description/blob/main/descriptions/api.github.com/api.github.com.json), [REST: update a ruleset](https://docs.github.com/en/rest/repos/rules#update-a-repository-ruleset) |
 | Authors cannot approve their own pull request | [Reviewing proposed changes](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/reviewing-changes-in-pull-requests/reviewing-proposed-changes-in-a-pull-request) |
 | A team membership is readable only when the team is visible to you | [REST: team members](https://docs.github.com/en/rest/teams/members) |
 

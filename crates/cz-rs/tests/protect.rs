@@ -615,6 +615,23 @@ fn r4_our_group_is_not_changed_while_it_covers_another_branch() {
 }
 
 #[test]
+fn r4_a_rule_without_settings_is_sent_without_any() {
+    let w = World::new("[protect.main]\nlinear = true\n", "");
+    w.cz(&["protect", "--apply"]);
+    w.approve();
+    let (code, text) = w.cz(&["protect", "--apply"]);
+    assert_eq!(code, 0, "{text}");
+    let body = w.body();
+    let sent = |kind: &str| {
+        let rules = body["rules"].as_array().unwrap();
+        rules.iter().find(|r| r["type"] == kind).unwrap().clone()
+    };
+    for kind in ["deletion", "non_fast_forward", "required_linear_history"] {
+        assert_eq!(sent(kind), serde_json::json!({ "type": kind }));
+    }
+}
+
+#[test]
 fn r5_a_change_that_does_not_show_is_an_error() {
     let w = World::new("[protect.main]\n", "");
     w.answer("deaf", "");
