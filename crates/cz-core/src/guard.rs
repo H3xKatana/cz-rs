@@ -1724,7 +1724,7 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
                 .into(),
         ),
         "worktree" if first == Some("remove") && !harmless(rest) => Some(
-            "This also deletes ignored files such as .env. Run: cz-rs finish <branch>, or ask the user."
+            "This also deletes ignored files such as .env. Run: cz-rs finish <folder>, or ask the user."
                 .into(),
         ),
         "branch" if drops_branch && !harmless(rest) => Some(
@@ -1979,12 +1979,12 @@ mod tests {
     #[test]
     fn r6_refuses_to_throw_away_saved_work() {
         for (command, named) in [
-            ("git worktree remove ../b", "cz-rs finish <branch>"),
+            ("git worktree remove ../b", "cz-rs finish <folder>"),
             (
                 "git -C /r worktree remove --force ../b",
-                "cz-rs finish <branch>",
+                "cz-rs finish <folder>",
             ),
-            ("cz-rs worktree remove ../b", "cz-rs finish <branch>"),
+            ("cz-rs worktree remove ../b", "cz-rs finish <folder>"),
             ("git branch -D x", "git branch -d <branch>"),
             ("git branch -qD x", "cz-rs finish <branch>"),
             ("git branch -df x", "cz-rs finish <branch>"),

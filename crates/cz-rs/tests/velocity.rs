@@ -504,6 +504,7 @@ fn remedy(reason: &str) -> Option<String> {
         ("<command and result>", "just test: 12 passed"),
         ("<paths>", "new.txt"),
         ("<branch>", "feat/x"),
+        ("<folder>", "feat/x"),
     ];
     Some(
         filled
@@ -545,9 +546,9 @@ fn v9_every_refusal_names_a_command_that_works() {
 
 #[test]
 fn v9_the_command_named_for_a_worktree_or_a_branch_works() {
-    for line in [
-        "git worktree remove --force ../second",
-        "git branch -D feat/y",
+    for (line, named) in [
+        ("git worktree remove --force ../second", "../second"),
+        ("git branch -D feat/y", "feat/y"),
     ] {
         let w = World::new();
         let made = w.sh(
@@ -559,8 +560,8 @@ fn v9_the_command_named_for_a_worktree_or_a_branch_works() {
         let Guard::Deny(reason) = w.guard(line) else {
             panic!("{line} went through");
         };
-        let next = remedy(&reason).unwrap().replace("feat/x", "feat/y");
-        assert_eq!(next, "cz-rs finish feat/y");
+        let next = remedy(&reason).unwrap().replace("feat/x", named);
+        assert_eq!(next, format!("cz-rs finish {named}"));
         assert!(matches!(w.guard(&next), Guard::Silent));
         // Ignored files of the user are why a plain removal is refused.
         w.sh("echo .env >> .git/info/exclude && echo KEY=1 > ../second/.env");
@@ -573,6 +574,13 @@ fn v9_the_command_named_for_a_worktree_or_a_branch_works() {
         let gone = w.sh("git rev-parse --verify --quiet feat/y");
         assert!(!gone.status.success() && !w.at("second").exists());
     }
+    // One without a branch has only its folder as a name.
+    let w = World::new();
+    let made = w.sh("git worktree add -q --detach ../second main");
+    assert!(made.status.success(), "{}", text(&made));
+    let done = w.sh("cz-rs finish ../second");
+    assert!(done.status.success(), "{}", text(&done));
+    assert!(!w.at("second").exists());
 }
 
 fn median(mut run: impl FnMut()) -> Duration {
