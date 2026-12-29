@@ -43,7 +43,7 @@ Not covered there: Windows, macOS, and GitHub itself.
 
 ## To check with the first two real releases
 1. With the first release: `cz-rs upgrade --check` in a build of an older version prints it, and `gh attestation verify` accepts each archive with the options that `attested` in `gh.rs` uses.
-2. Install the first release with the install script on Linux, macOS and Windows. After the second release, run `cz-rs upgrade` and `cz-rs upgrade --rollback` on each, once as `cz` and once as `cz-rs`.
+2. Install the first release with the install script on Linux, macOS and Windows. After the second release, run `cz-rs upgrade` and `cz-rs upgrade --rollback` on each.
 3. The notice appears in a new terminal on the second command after the release, and not in Claude Code, Codex, opencode or pi.
 4. Publish a prerelease between the two and confirm that nobody is offered it.
 5. `upgrade = "auto"` goes from the first to the second when only the patch number differs, and only shows the notice when the minor number differs.

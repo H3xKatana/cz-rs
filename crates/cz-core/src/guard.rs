@@ -331,7 +331,7 @@ fn read_plan(command: &str, start: Option<PathBuf>, depth: usize, plan: &mut Pla
             continue;
         }
         let git = match name {
-            "git" | "cz" | "cz-rs" => Git::read(args, name != "git"),
+            "git" | "cz-rs" => Git::read(args, name != "git"),
             _ => None,
         };
         let place = match &git {
@@ -510,7 +510,7 @@ fn switches_hooks_off(name: &str, args: &[String], command: &Simple) -> bool {
         || writes(name, args, command, ".git/hooks")
         || match name {
             "git" => args.iter().any(key) && git("config") && sets(),
-            "cz" | "cz-rs" => args.iter().any(|a| a == "--undo") && git("setup"),
+            "cz-rs" => args.iter().any(|a| a == "--undo") && git("setup"),
             _ => false,
         }
 }
@@ -1165,7 +1165,9 @@ fn inspect_program(words: &[String], heredoc: Option<&str>, depth: usize) -> Opt
             Script::File => None,
         },
         "git" => inspect_git(args, false, depth),
-        "cz" | "cz-rs" => inspect_git(args, true, depth),
+        "cz-rs" => inspect_git(args, true, depth),
+        // Commitizen commits through git, so our git hooks check what it does.
+        "cz" if args.iter().any(|a| a == "--no-verify") => Some(KEEP_HOOKS.into()),
         "npm" | "pnpm" | "yarn" | "bun" | "cargo" | "poetry" | "uv" | "hatch"
             if publishes(args) =>
         {
@@ -1622,7 +1624,7 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
         ..
     } = Git::read(args, ours)?;
     let rest = given;
-    // With other global options, `cz` hands the whole command to git.
+    // With other global options, `cz-rs` hands the whole command to git.
     let checked = ours && only_dir && sub == "commit";
     let split = rest.iter().position(|a| a == "--").unwrap_or(rest.len());
     let rest = match checked {
@@ -1873,7 +1875,7 @@ mod tests {
             assert!(stops(c).is_some_and(|s| s.is_lasting()), "{c}");
         }
         assert!(!stops("git reset --hard").unwrap().is_lasting());
-        for c in ["cz-rs approve", "cz-rs pause", "cd x && cz pause 1h"] {
+        for c in ["cz-rs approve", "cz-rs pause", "cd x && cz-rs pause 1h"] {
             assert!(stops(c).is_some_and(|s| s.is_lasting()), "{c}");
         }
     }
@@ -1961,17 +1963,39 @@ mod tests {
     }
 
     #[test]
-    fn denies_destructive_commands_even_through_cz() {
+    fn denies_destructive_commands_even_through_cz_rs() {
         for c in [
             "git push -f",
             "git push --force-with-lease origin main",
             "git push origin +main",
             "git reset --hard HEAD~1",
             "git clean -fd",
-            "cz reset --hard",
+            "cz-rs reset --hard",
             "cz-rs push --force",
             "cz-rs commit --type fix --subject x -- --no-verify",
         ] {
+            assert!(inspect(c).is_some(), "{c}");
+        }
+    }
+
+    #[test]
+    fn the_cz_of_commitizen_is_not_ours() {
+        for c in [
+            "cz commit",
+            "cz c -s -- -a",
+            "cz bump --yes --changelog",
+            "cz push --force",
+            "cz reset --hard",
+            "cz approve",
+            "cz setup --undo",
+            "cz pr",
+            "cz -m x",
+        ] {
+            assert!(stops(c).is_none(), "{c}");
+        }
+        assert!(!plan("git commit -m x; cz setup --undo").hooks_off);
+        // Both reach `git commit`.
+        for c in ["cz bump --no-verify", "cz commit -- --no-verify"] {
             assert!(inspect(c).is_some(), "{c}");
         }
     }
@@ -2075,7 +2099,7 @@ mod tests {
             "cz-rs commit --type fix --subject x -- -n",
             "cz-rs commit --type fix --subject x -- -an",
             "git push --no-verify",
-            "cz push --no-verify",
+            "cz-rs push --no-verify",
             "git merge --no-verify x",
             "git rebase --no-verify main",
             "git commit --no-edit -m 'bad message'",
@@ -2261,7 +2285,7 @@ mod tests {
             "git.exe commit -m x",
             "SHELL=/bin/bash git commit -m x",
             "git commit -m x>log",
-            "cz --no-pager commit -m x",
+            "cz-rs --no-pager commit -m x",
             "rtk git commit -m x",
             "rtk proxy git push --force",
         ] {
@@ -2280,7 +2304,7 @@ mod tests {
             "git clean --dry-run -f",
             "git commit --help",
             "git commit --dry-run",
-            "cz -C dir commit --type fix --subject x",
+            "cz-rs -C dir commit --type fix --subject x",
             "bash script.sh git commit",
         ] {
             assert_eq!(inspect(c), None, "{c}");
@@ -2345,7 +2369,7 @@ mod tests {
     fn a1_publishing_needs_a_person() {
         for c in [
             "git push -u origin feat/x",
-            "cz push",
+            "cz-rs push",
             "git add . && git push",
             "gh pr comment 3 --body y",
             "gh -R a/b pr merge 3 --squash",
@@ -2391,10 +2415,10 @@ mod tests {
     }
 
     #[test]
-    fn what_cz_publishes_is_known() {
+    fn what_cz_rs_publishes_is_known() {
         for c in [
             "cz-rs pr --tested x",
-            "cd x && cz ship",
+            "cd x && cz-rs ship",
             "cz-rs issue bug --title x",
             "cz-rs stack submit",
             "cz-rs stack land",
@@ -2421,7 +2445,7 @@ mod tests {
     fn a_commit_without_its_name_is_read_like_one() {
         for c in [
             "cz-rs --amend -- --no-verify",
-            "cz -am 'fix: a b' -- -n",
+            "cz-rs -am 'fix: a b' -- -n",
             "cz-rs -C . --type fix --subject x -- --no-verify",
             "cz-rs --message=x -- --no-verify",
         ] {
@@ -2430,7 +2454,7 @@ mod tests {
         for c in [
             "cz-rs -a",
             "cz-rs --amend",
-            "cz -C . -m 'fix: a b'",
+            "cz-rs -C . -m 'fix: a b'",
             "cz-rs --retry",
         ] {
             assert_eq!(review(c), Some(Stop::Commit), "{c}");
@@ -2507,7 +2531,7 @@ mod tests {
     #[test]
     fn j7_agents_cannot_trust_jobs() {
         assert!(inspect("cz-rs run --all --trust").is_some());
-        assert!(inspect("cz -C sub run lint --trust").is_some());
+        assert!(inspect("cz-rs -C sub run lint --trust").is_some());
         assert!(inspect("cz-rs run --all").is_none());
         assert!(inspect("pnpm run lint --trust").is_none());
     }
@@ -2680,7 +2704,7 @@ mod tests {
                 .collect()
         };
         assert_eq!(found("git push origin main"), ["|origin main"]);
-        assert_eq!(found("git add a && timeout 5 cz -C sub push"), ["sub|"]);
+        assert_eq!(found("git add a && timeout 5 cz-rs -C sub push"), ["sub|"]);
         assert_eq!(found("cd x && git push origin main"), ["x|origin main"]);
         for c in [
             "cd $X && git push origin main",

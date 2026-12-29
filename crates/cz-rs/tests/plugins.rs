@@ -448,7 +448,7 @@ fn an_agent_needs_a_person_to_change_or_remove_the_hooks() {
     for command in [
         "cz-rs setup --undo",
         "cz-rs setup --global",
-        "cz setup --global --undo --agent claude",
+        "cz-rs setup --global --undo --agent claude",
         "cd x && cz-rs -C . setup --agent pi --undo",
     ] {
         assert_eq!(m.ask(command).0, "ask", "{command}");

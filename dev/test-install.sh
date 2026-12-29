@@ -15,13 +15,12 @@ trap 'docker rm -f "$server" >/dev/null 2>&1 || true; rm -rf "$site"' EXIT
   cd "$CARGO_TARGET_DIR/debug"
   good=/site/latest/download
   mkdir -p "$good" /site/download
-  tar -czf "$good/cz-rs-x86_64-unknown-linux-musl.tar.gz" cz cz-rs
+  tar -czf "$good/cz-rs-x86_64-unknown-linux-musl.tar.gz" cz-rs
   cp "$good/cz-rs-x86_64-unknown-linux-musl.tar.gz" "$good/cz-rs-aarch64-apple-darwin.tar.gz"
   python3 - "$good/cz-rs-x86_64-pc-windows-msvc.zip" <<PY
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
-    for name in ("cz", "cz-rs"):
-        z.write(name, name + ".exe")
+    z.write("cz-rs", "cz-rs.exe")
 PY
   (cd "$good" && sha256sum cz-rs-* > SHA256SUMS)
   for v in v0.1.0 v0.1.1 v0.1.2; do cp -r "$good" "/site/download/$v"; done

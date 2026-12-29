@@ -450,7 +450,7 @@ fn a_push_before_cz_pr_would_ask_twice() {
     let r = Repo::new();
     for command in [
         "git push -u origin x && cz-rs pr --tested x",
-        "bash -c 'git push; cz ship'",
+        "bash -c 'git push; cz-rs ship'",
     ] {
         let (decision, reason) = r.decide(command, claude());
         assert_eq!(decision, "deny", "{command}");

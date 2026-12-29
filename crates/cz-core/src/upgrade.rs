@@ -356,11 +356,8 @@ impl Place {
         let (old, new) = (self.work("old"), self.work("new"));
         let _ = fs::remove_dir_all(&new);
         fs::create_dir(&new).map_err(|e| at(&new, e))?;
-        let shift = |from: &Path, to: &Path| {
-            let files = ["cz", "cz-rs"].map(file).into_iter();
-            let mut files = files.filter(|n| from.join(n).is_file());
-            files.try_for_each(|n| fs::rename(from.join(&n), to.join(&n)))
-        };
+        let name = file("cz-rs");
+        let shift = |from: &Path, to: &Path| fs::rename(from.join(&name), to.join(&name));
         let done = shift(&old, &new).map_err(|e| at(&old, e));
         let done = done.and_then(|()| self.swap(&new));
         if done.is_err() {
@@ -370,13 +367,14 @@ impl Place {
         done
     }
 
-    /// Moves the programs in `new` to their place and what was there to `old`, or changes nothing.
+    /// Moves the program in `new` to its place and the installed one to `old`, or changes nothing.
     fn swap(&self, new: &Path) -> Result<(), String> {
         let old = self.work("old");
         fs::create_dir_all(&old).map_err(|e| at(&old, e))?;
-        let mut replaced = Vec::new();
-        let mut replace = |name: &String| {
-            let (from, to, kept) = (new.join(name), self.dir.join(name), old.join(name));
+        let name = file("cz-rs");
+        let (from, to, kept) = (new.join(&name), self.dir.join(&name), old.join(&name));
+        let mut replaced = false;
+        let mut replace = || {
             fs::set_permissions(&from, to.metadata()?.permissions())?;
             let _ = fs::remove_file(&kept);
             // Windows cannot overwrite a running program, but it can rename it. Elsewhere the
@@ -385,15 +383,12 @@ impl Place {
                 true => fs::rename(&to, &kept)?,
                 false => fs::copy(&to, &kept).map(drop)?,
             }
-            replaced.push((kept, to.clone()));
-            fs::rename(from, to)
+            replaced = true;
+            fs::rename(&from, &to)
         };
-        let names = ["cz", "cz-rs"].map(file);
-        let both = |n: &&String| new.join(n).is_file() && self.dir.join(n).is_file();
-        let done = names.iter().filter(both).try_for_each(&mut replace);
-        done.map_err(|e| {
-            for (kept, to) in &replaced {
-                let _ = fs::rename(kept, to);
+        replace().map_err(|e| {
+            if replaced {
+                let _ = fs::rename(&kept, &to);
             }
             format!("{}, nothing was changed", at(&self.dir, e))
         })
@@ -463,7 +458,7 @@ fn fetch(version: &Version, new: &Path, seconds: u32) -> Result<(), String> {
     // Relative names, because some versions of tar read `C:` as the name of a computer.
     let mut tar = tool("tar");
     tar.current_dir(new).args(["-xf", archive]);
-    tar.args(["cz", "cz-rs"].map(file)).stdin(Stdio::null());
+    tar.arg(file("cz-rs")).stdin(Stdio::null());
     succeed(&mut tar, Duration::from_secs(60))
         .map_err(|e| format!("cannot unpack {archive}, nothing was changed: {e}"))?;
     match version_of(&new.join(file("cz-rs"))) {

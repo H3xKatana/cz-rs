@@ -1,4 +1,4 @@
-# Installs cz-rs and cz for this user on Windows. No administrator, no change to PATH or profiles.
+# Installs cz-rs for this user on Windows. No administrator, no change to PATH or profiles.
 #   .\install.ps1 [-Version 0.1.0] [-To <folder>]
 # CZ_RS_RELEASES replaces the releases URL, for a mirror or a test.
 param([string]$Version, [string]$To)
@@ -46,9 +46,7 @@ function Install-CzRs([string]$Version, [string]$To) {
         $shown = & (Join-Path $new 'cz-rs.exe') --version
         if ($LASTEXITCODE -ne 0) { throw 'the downloaded cz-rs does not run here, nothing was installed' }
         New-Item -ItemType Directory -Force -Path $To | Out-Null
-        foreach ($name in 'cz.exe', 'cz-rs.exe') {
-            Copy-Item -Force (Join-Path $new $name) (Join-Path $To $name)
-        }
+        Copy-Item -Force (Join-Path $new 'cz-rs.exe') (Join-Path $To 'cz-rs.exe')
     }
     finally { Remove-Item -Recurse -Force $work }
     Write-Output "ok $shown installed in $To"

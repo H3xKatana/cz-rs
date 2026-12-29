@@ -113,7 +113,7 @@ impl Machine {
         // Not with fs::copy: a program that another test thread starts meanwhile would inherit
         // the open file, and a file open for writing cannot run.
         m.sh(&format!(
-            "mkdir -p 'my bin' repo .config/cz-rs && cp '{0}' 'my bin/cz-rs' && cp '{0}' 'my bin/cz'
+            "mkdir -p 'my bin' repo .config/cz-rs && cp '{0}' 'my bin/cz-rs' && echo theirs > 'my bin/cz'
              cd repo && git init -q -b main && git config user.name T && git config user.email t@example.com",
             env!("CARGO_BIN_EXE_cz-rs")
         ));
@@ -175,7 +175,7 @@ impl Machine {
     }
     /// Archives `made/cz-rs` as the release workflow does.
     fn pack(&self, version: &str) {
-        self.sh("cd made && chmod 755 cz-rs && cp cz-rs cz && tar -czf a.tar.gz cz cz-rs");
+        self.sh("cd made && chmod 755 cz-rs && tar -czf a.tar.gz cz-rs");
         let made = self.root().join("made");
         let archive = fs::read(made.join("a.tar.gz")).unwrap();
         self.sh("cd made && (sha256sum a.tar.gz || shasum -a 256 a.tar.gz) > sum");
@@ -204,11 +204,16 @@ impl Machine {
             .unwrap();
         String::from_utf8(out.stdout).unwrap().trim().into()
     }
-    fn installed(&self) -> [String; 2] {
-        ["cz", "cz-rs"].map(|n| self.version(&self.bin().join(n)))
+    fn installed(&self) -> String {
+        self.version(&self.bin().join("cz-rs"))
     }
     fn is(&self, version: &str) {
-        assert_eq!(self.installed(), [version; 2].map(|v| format!("cz-rs {v}")));
+        assert_eq!(self.installed(), format!("cz-rs {version}"));
+        // Another tool may have a `cz` in the same folder.
+        assert_eq!(
+            fs::read_to_string(self.bin().join("cz")).unwrap(),
+            "theirs\n"
+        );
     }
     /// The upgrade is refused with this text, and the installed program is as before.
     fn refuses(&self, args: &[&str], text: &str) {
@@ -519,7 +524,7 @@ fn u7_leaves_a_program_that_others_manage() {
     let list = m.root().join(".crates.toml");
     fs::write(
         &list,
-        "[v1]\n\"cz-rs 0.1.0 (git+https://x)\" = [\"cz\", \"cz-rs\"]\n",
+        "[v1]\n\"cz-rs 0.1.0 (git+https://x)\" = [\"cz-rs\"]\n",
     )
     .unwrap();
     m.refuses(

@@ -6,7 +6,7 @@ A person on Linux, macOS or Windows installs `cz-rs` and connects it to their ag
 ## Commands
 | Command | Behaviour |
 |---|---|
-| `install.sh`, `install.ps1` | Download, verify and install `cz-rs` and `cz` for this user. |
+| `install.sh`, `install.ps1` | Download, verify and install `cz-rs` for this user. |
 | `cz-rs setup` | Installs the hooks. See R9 and R13 in [SPEC-stage-1.md](SPEC-stage-1.md). |
 | `cz-rs doctor` | Says what is wrong and the command that fixes it. Changes nothing. |
 

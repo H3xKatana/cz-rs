@@ -25,10 +25,10 @@ runs:
         built="target/$TARGET/release"
         if [ "$RUNNER_OS" = Windows ]; then
           "$built/cz-rs.exe" --version
-          7z a "dist/cz-rs-$TARGET.zip" "./$built/cz.exe" "./$built/cz-rs.exe"
+          7z a "dist/cz-rs-$TARGET.zip" "./$built/cz-rs.exe"
         else
           "$built/cz-rs" --version
-          tar -czf "dist/cz-rs-$TARGET.tar.gz" -C "$built" cz cz-rs
+          tar -czf "dist/cz-rs-$TARGET.tar.gz" -C "$built" cz-rs
         fi
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:

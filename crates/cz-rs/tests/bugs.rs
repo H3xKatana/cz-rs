@@ -323,7 +323,7 @@ fn m2_only_real_commits_are_questioned_in_strict_mode() {
     r.user_config("mode = 'strict'\n");
     for c in [
         "cz-rs commit -m 'fix: x y'",
-        "cz -C . commit -m 'fix: x y'",
+        "cz-rs -C . commit -m 'fix: x y'",
         "bash -c \"cz-rs commit -m 'fix: x y'\"",
         "git commit --amend --no-edit",
     ] {

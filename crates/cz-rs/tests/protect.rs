@@ -356,7 +356,7 @@ fn l4_the_guard_refuses_the_same_pushes_from_an_agent() {
         "git push origin HEAD",
         "git push -u origin HEAD:main",
         "git push --all",
-        "cz push origin feat/x main",
+        "cz-rs push origin feat/x main",
         "git push origin --delete main",
         "git push origin :main",
         "git -C . push origin HEAD:refs/heads/main",

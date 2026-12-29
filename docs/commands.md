@@ -1,7 +1,5 @@
 # Commands
 
-`cz` and `cz-rs` are the same program. Hooks and messages use `cz-rs`.
-
 | Command | Purpose |
 |---|---|
 | [`cz-rs commit`](#cz-rs-commit) | Commit staged changes with a checked message |
@@ -207,7 +205,7 @@ During a pause agents can push, force-push, merge, publish and discard work with
 
 ## `cz-rs upgrade`
 
-Installs the newest release from GitHub in place of the running `cz-rs` and `cz`. It prints both versions and the link to the notes first.
+Installs the newest release from GitHub in place of the running `cz-rs`. It prints both versions and the link to the notes first.
 
 | Option | Meaning |
 |---|---|

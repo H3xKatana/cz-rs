@@ -34,7 +34,7 @@ Windows, in PowerShell:
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/H3xKatana/cz-rs/main/install.ps1)))
 ```
 
-The script checks the download against `SHA256SUMS`, installs `cz-rs` and `cz` to a user folder, and prints `ok cz-rs <version> installed in <folder>`.
+The script checks the download against `SHA256SUMS`, installs `cz-rs` to a user folder, and prints `ok cz-rs <version> installed in <folder>`.
 
 - It says `cannot download .../SHA256SUMS`: there is no release yet, or no network. If `cargo --version` works, run `cargo install --locked --git https://github.com/H3xKatana/cz-rs cz-rs`. Otherwise **stop** and report the error.
 - It says `no build for`: use the same `cargo install` command, or **stop**.

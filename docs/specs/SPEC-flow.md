@@ -6,14 +6,14 @@ Several agents and people work in one repository at the same time, each on a cle
 ## Commands
 | Command | Behaviour |
 |---|---|
-| `cz start feat/add-login` | New branch from the up-to-date base. `--worktree[=<path>]` gives it its own folder. `--issue 12` names it `feat/issue-12-add-login`. |
-| `cz sync` | Merges the base into the current branch. |
-| `cz finish [<branch>...]` | Removes merged branches and their worktrees. Without a name: the current branch. `--all`: every merged branch. `--dry-run` only lists. |
-| `cz trees [--json]` | One line for every worktree: branch, changes, commits ahead and behind, merged or not, last activity, locked or missing. |
-| `cz trees open feat/x` | Prints the folder of a branch, and makes it first when there is none. |
-| `cz trees clean` | Shows which worktrees can go. `--apply` removes them. |
-| `cz undo` | Reverses the last `commit`, `start`, `sync` or `finish` made here. |
-| `cz split` | Proposes how to split a mixed tree into few commits. |
+| `cz-rs start feat/add-login` | New branch from the up-to-date base. `--worktree[=<path>]` gives it its own folder. `--issue 12` names it `feat/issue-12-add-login`. |
+| `cz-rs sync` | Merges the base into the current branch. |
+| `cz-rs finish [<branch>...]` | Removes merged branches and their worktrees. Without a name: the current branch. `--all`: every merged branch. `--dry-run` only lists. |
+| `cz-rs trees [--json]` | One line for every worktree: branch, changes, commits ahead and behind, merged or not, last activity, locked or missing. |
+| `cz-rs trees open feat/x` | Prints the folder of a branch, and makes it first when there is none. |
+| `cz-rs trees clean` | Shows which worktrees can go. `--apply` removes them. |
+| `cz-rs undo` | Reverses the last `commit`, `start`, `sync` or `finish` made here. |
+| `cz-rs split` | Proposes how to split a mixed tree into few commits. |
 
 These names hide git aliases of the same name. `git <alias>` still runs them.
 
@@ -29,7 +29,7 @@ These names hide git aliases of the same name. `git <alias>` still runs them.
 - **F4** Without `--worktree` a dirty tree is refused, so nobody's work moves to another branch by accident. `--carry` takes the changes along.
 - **F5** The branch has no upstream, so a plain `git push` cannot reach the base.
 - **F6** A failed start leaves no branch and no folder behind, unless a checkout hook wrote files there.
-- **F6a** A new worktree keeps the guard. Agent hooks that the main checkout has, or the folder `start` runs in, and that the new worktree lacks because they are not committed, are installed there as `cz setup` does, and the output says so. For Codex and pi one line says how to approve the hook in the new folder. An uncommitted hook of ours alone does not count as a change: it blocks neither `sync` nor `finish`.
+- **F6a** A new worktree keeps the guard. Agent hooks that the main checkout has, or the folder `start` runs in, and that the new worktree lacks because they are not committed, are installed there as `cz-rs setup` does, and the output says so. For Codex and pi one line says how to approve the hook in the new folder. An uncommitted hook of ours alone does not count as a change: it blocks neither `sync` nor `finish`.
 
 ## Sync
 - **F7** It merges and never rebases, so no commit that exists is ever rewritten. On the base branch it only fast-forwards.

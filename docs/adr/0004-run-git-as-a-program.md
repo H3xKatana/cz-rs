@@ -13,7 +13,7 @@ The tool reads diffs, configuration, authors and history, and it makes commits. 
 
 ## Options rejected
 
-- **A git library such as `git2` or `gix`.** Reason not recorded. The code comments do record what running git gives: pagers, signals and exit codes behave as without `cz`, and the author is resolved exactly as the commit will resolve it.
+- **A git library such as `git2` or `gix`.** Reason not recorded. The code comments do record what running git gives: pagers, signals and exit codes behave as without `cz-rs`, and the author is resolved exactly as the commit will resolve it.
 - **The GitHub API with a token of our own.** Reason not recorded. It would add a credential to store.
 
 ## Consequences

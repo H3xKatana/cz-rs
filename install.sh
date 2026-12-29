@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs cz-rs and cz for this user on Linux or macOS. No sudo, no change to shell profiles.
+# Installs cz-rs for this user on Linux or macOS. No sudo, no change to shell profiles.
 #   sh install.sh [--version 0.1.0] [--to <folder>]
 # CZ_RS_RELEASES replaces the releases URL, for a mirror or a test.
 set -eu
@@ -82,16 +82,14 @@ main() {
     fail "$archive does not match its checksum, nothing was installed. Expected $want, got $got"
 
   mkdir "$work/new"
-  tar -xzf "$work/$archive" -C "$work/new" cz cz-rs
+  tar -xzf "$work/$archive" -C "$work/new" cz-rs
   shown=$("$work/new/cz-rs" --version) || fail "the downloaded cz-rs does not run here, nothing was installed"
   mkdir -p "$to"
   to=$(cd "$to" && pwd)
   # Written beside the old file, then renamed over it, so a running cz-rs is not disturbed.
-  for name in cz cz-rs; do
-    cp "$work/new/$name" "$to/.$name.new"
-    chmod 755 "$to/.$name.new"
-    mv -f "$to/.$name.new" "$to/$name"
-  done
+  cp "$work/new/cz-rs" "$to/.cz-rs.new"
+  chmod 755 "$to/.cz-rs.new"
+  mv -f "$to/.cz-rs.new" "$to/cz-rs"
   echo "ok $shown installed in $to"
 
   found=$(command -v cz-rs || true)

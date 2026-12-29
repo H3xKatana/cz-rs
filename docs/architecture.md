@@ -14,7 +14,7 @@ flowchart TD
     Q -- "yes, once" --> X["The command runs"]
     G -- "git commit with a good message,<br/>git hooks active" --> C
     G -- "cz-rs commit" --> M{"Message rules"}
-    P["Person runs cz commit"] --> M
+    P["Person runs cz-rs commit"] --> M
     M -- "blocked" --> E["No commit, exit 1"]
     M -- "passes" --> S{"Content and author"}
     S -- "blocked" --> E

@@ -12,7 +12,7 @@ $install = '/w/install.ps1'
 
 Expect 'latest' 'ok cz-rs ' { & $install }
 $default = Join-Path $env:LOCALAPPDATA 'Programs\cz-rs'
-if (-not (Test-Path (Join-Path $default 'cz.exe'))) { throw 'FAIL latest, cz.exe is missing' }
+if ((Get-ChildItem $default).Name -ne 'cz-rs.exe') { throw 'FAIL latest, installs something else than cz-rs.exe' }
 Expect 'PATH line' "SetEnvironmentVariable('Path', '$default;'" { & $install }
 Expect 'pinned' 'installed in /tmp/my tools' { & $install -Version v0.1.0 -To '/tmp/my tools' }
 Expect 'piped with options' 'installed in /tmp/piped' { & ([scriptblock]::Create((Get-Content -Raw $install))) -To /tmp/piped }

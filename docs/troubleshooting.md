@@ -25,6 +25,10 @@ The commits on the remote are no longer part of your branch, so a plain push can
 
 `cz-rs.toml` names commands to run on your machine. Read and accept them with `cz-rs approve`. See [Jobs](jobs.md#accept-jobs).
 
+## `cz bump` of Commitizen is refused with `unknown type "bump"`
+
+Commitizen commits through git, so our hooks check its message `bump: version 0.1.0 → 0.2.0`. Give it one of your types in the Commitizen config: `bump_message = "chore: release $new_version"`.
+
 ## A job fails in the hook and passes by hand
 
 You have unstaged edits or a new file that is not staged, so the hook ran in a copy of the staged files. Often a `git add` is missing. See [What a job sees](jobs.md#what-a-job-sees).

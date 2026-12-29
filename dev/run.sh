@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs a command in the sandbox with the built cz-rs and cz on PATH: 1 GB, 2 minutes, no network.
+# Runs a command in the sandbox with the built cz-rs on PATH: 1 GB, 2 minutes, no network.
 # Build first with `dev/cargo.sh build`. Example: dev/run.sh cz-rs --help
 # PROFILE=release takes the release build instead.
 set -euo pipefail

@@ -36,7 +36,8 @@ piped() { sh -s -- "$@" < /w/install.sh; }
 passes "latest" install
 says "installed in $HOME/.local/bin"
 says "export PATH=\"$HOME/.local/bin:\$PATH\""
-"$HOME/.local/bin/cz" --version >/dev/null && "$HOME/.local/bin/cz-rs" --version >/dev/null
+[ "$(ls -A "$HOME/.local/bin")" = cz-rs ] || die "installs something else than cz-rs"
+"$HOME/.local/bin/cz-rs" --version >/dev/null
 passes "again, already on PATH" env PATH="$HOME/.local/bin:$PATH" sh /w/install.sh
 if grep -q PATH /tmp/out; then die "prints PATH when it is not needed"; fi
 passes "pinned, piped, folder with a space" piped --version v0.1.0 --to "/tmp/my tools"

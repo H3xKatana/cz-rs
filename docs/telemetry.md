@@ -71,7 +71,7 @@ A repo cannot change these settings. A mistake in the file turns counting and sh
 
 The project has no server for this yet. You can send the counts to an address of your own:
 
-1. `cz-rs stats share on https://stats.example.com/cz` shows the data, asks you, and saves the choice. It needs a terminal, and agents may not run it.
+1. `cz-rs stats share on https://stats.example.com/cz-rs` shows the data, asks you, and saves the choice. It needs a terminal, and agents may not run it.
 2. `cz-rs stats share send` sends the last full week, once. No other command sends counts.
 3. `cz-rs stats share off` stops it.
 

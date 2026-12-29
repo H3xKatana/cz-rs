@@ -6,7 +6,7 @@
 
 One long input once used all memory and took the machine down.
 
-- Build and test with `just` or `dev/cargo.sh`. Run the built program only with `just run` or `dev/run.sh`, never on the host. This covers scripts that call `cz-rs` or `cz`, and copies of this repo.
+- Build and test with `just` or `dev/cargo.sh`. Run the built program only with `just run` or `dev/run.sh`, never on the host. This covers scripts that call `cz-rs`, and copies of this repo.
 - Do not raise the limits in `dev/` or copy a binary out of the sandbox. Exit code 137 or a failed allocation is a finding: report the input.
 - Stress sizes grow step by step: 1,000, 2,000, 4,000. If memory or time grows faster than the input, stop and report it.
 - A new parsing path in the guard adds its repeated input to `r6_agent_hook_stays_small_on_long_commands`.
@@ -41,7 +41,7 @@ Scan and guard changes also add near misses to `s2_lets_*`, `s3_lets_*` or `allo
 - The hook runs before every agent shell command: keep it small and linear. No output means allowed; unreadable input is denied.
 - `Stop::Deny` is final, `Stop::Ask` lets a person allow it. An agent can never approve or pause.
 - `Stop::Raw` is a plain `git commit`. `hooks.rs` lets it run unless a repo that chose our rules would get a bad message, an editor, or no check by our git hooks.
-- The guard reads `cz <x>` like `git <x>`. A new command that publishes needs its own `Ask`. In `cz commit` it reads only what follows `--`: no named option may skip hooks.
+- The guard reads `cz-rs <x>` like `git <x>`. A new command that publishes needs its own `Ask`. In `cz-rs commit` it reads only what follows `--`: no named option may skip hooks.
 - Unknown commands go to git: never reuse a git name.
 - A repo's config cannot turn off the user's strict mode or approval (`config::load`). A committed `cz-rs.toml` is read from `HEAD`: uncommitted edits do nothing.
 - Findings name the place and kind, never the value. Build fake secrets with `fake` or `token` in tests, or the scanner blocks your commit.
