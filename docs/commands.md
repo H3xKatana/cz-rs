@@ -147,6 +147,8 @@ Writes the git hooks `commit-msg` and `pre-commit`, and one hook for each agent 
 
 You can run it again at any time. It keeps other settings and hooks, and never edits a hook it did not write. If one is in the way, it prints the line to add and exits 1. Setup for each agent is described under [Integrations](integrations/).
 
+A settings file is replaced in one step, so a full disk leaves the old one whole.
+
 Without `--global`, setup writes only inside the repo. An agent needs your approval to run it with `--global` or `--undo`. In a repo that does not use `cz-rs`, a global hook still guards pushes and destructive commands, but leaves the commit format alone ([ADR 0030](adr/0030-agent-integrations.md)).
 
 ## `cz-rs doctor`

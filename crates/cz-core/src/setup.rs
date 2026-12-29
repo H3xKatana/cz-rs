@@ -3,6 +3,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
     env, fs,
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -559,11 +560,48 @@ pub(crate) fn write(path: &Path, content: Option<&str>) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    fs::write(path, content)?;
+    // A linked file is changed where it really is, also when that is still missing.
+    let mut real = path.to_path_buf();
+    for _ in 0..40 {
+        let Ok(next) = fs::read_link(&real) else {
+            break;
+        };
+        real = real.with_file_name("").join(next);
+    }
+    let mut name = real.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".cz-rs-{}", std::process::id()));
+    let new = real.with_file_name(name);
+    let done = write_new(&new, &real, content).and_then(|()| fs::rename(&new, &real));
+    if done.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    done
+}
+
+/// Writes all of `content` beside the file it will replace, so a full disk loses nothing.
+fn write_new(new: &Path, real: &Path, content: &str) -> std::io::Result<()> {
+    let mut options = fs::File::options();
+    options.write(true);
+    // A rename would replace a read-only file without asking.
+    let old = match options.open(real) {
+        Ok(file) => Some(file.metadata()?.permissions()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    options.create_new(true);
+    #[cfg(unix)]
+    if old.is_some() {
+        // Settings can hold a key, so nobody else may read the copy meanwhile.
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    }
+    let mut file = options.open(new)?;
+    file.write_all(content.as_bytes())?;
+    if let Some(old) = old {
+        file.set_permissions(old)?;
+    }
     #[cfg(unix)]
     if content.starts_with("#!") {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+        file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
     }
-    Ok(())
+    file.sync_all()
 }

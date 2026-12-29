@@ -264,6 +264,44 @@ fn a_failed_global_setup_puts_everything_back() {
 }
 
 #[test]
+fn a_failed_write_leaves_the_users_settings_whole() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let m = Machine::new();
+    let settings = format!("{{\n  \"model\": \"{}\"\n}}\n", "x".repeat(3000));
+    let real = m.in_home("dotfiles/claude.json", &settings);
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+    let link = m.home.join(USER_FILES[0]);
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    symlink("../dotfiles/claude.json", &link).unwrap();
+    let mode = || fs::metadata(&real).unwrap().permissions().mode() & 0o777;
+    let alone = || fs::read_dir(real.parent().unwrap()).unwrap().count() == 1;
+
+    // A limit on the file size stands in for a full disk.
+    let full = "trap '' XFSZ; ulimit -f 2; exec cz-rs setup --global --agent claude";
+    let failed = m.run("sh", &["-c", full]);
+    assert!(!failed.status.success());
+    assert!(!err(&failed).contains("put back"), "{}", err(&failed));
+    assert_eq!(read(&real), settings);
+    assert!(alone(), "a half-written file stayed");
+
+    m.ok(&["setup", "--global", "--agent", "claude"]);
+    assert!(read(&real).contains("cz-rs agent-hook"));
+    assert!(link.is_symlink() && mode() == 0o600 && alone());
+    m.ok(&["setup", "--global", "--undo"]);
+    assert_eq!(read(&real), settings);
+    assert!(link.is_symlink() && mode() == 0o600 && alone());
+
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o400)).unwrap();
+    let refused = m.cz(&["setup", "--global", "--agent", "claude"]);
+    assert!(!refused.status.success(), "a read-only file was replaced");
+    assert_eq!(read(&real), settings);
+
+    fs::remove_file(&real).unwrap();
+    m.ok(&["setup", "--global", "--agent", "claude"]);
+    assert!(link.is_symlink() && read(&real).contains("cz-rs agent-hook"));
+}
+
+#[test]
 fn an_agent_needs_a_person_to_change_or_remove_the_hooks() {
     let m = Machine::new();
     for command in [
