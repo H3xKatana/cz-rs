@@ -15,7 +15,7 @@ Jobs also bring a second problem: they are code from the repo that runs on the u
 - The copy is a small worktree with its own index and `HEAD`, which the repo does not list. Ignored files are linked into it, so installed packages work.
 - A fix goes into the commit. The user's edited file keeps its text, and the next commit fixes it again.
 - Hooks refuse while jobs are not accepted. A person accepts exact texts with `cz-rs approve`. They stay in `CZ_JOBS_TRUST` in the shared git folder until a job changes.
-- Jobs are named tables under `[jobs]`, so the layers of the configuration merge them. The personal layer is `.git/cz.toml`.
+- Jobs are named tables under `[jobs]`, so the layers of the configuration merge them. The personal layer is `.git/cz-rs.toml`.
 - A small `sh` process waits for the end of `cz-rs` and then stops the jobs, because the standard library cannot handle signals.
 
 - An existing lefthook runs behind our hook, from its own hook file. So its own program decides what runs, and we do not copy its rules.
@@ -26,9 +26,9 @@ Jobs also bring a second problem: they are code from the repo that runs on the u
 - **Hide the unstaged edits with a patch or a stash.** Fails as described above.
 - **Always use the copy.** Simpler, but a build tool would start cold for every commit.
 - **Merge the fix into the user's edited file.** Writes to a file with unstaged work, and can conflict.
-- **Skip jobs that nobody accepted, with a warning.** An agent could then turn checks off by editing `.git/cz.toml`.
+- **Skip jobs that nobody accepted, with a warning.** An agent could then turn checks off by editing `.git/cz-rs.toml`.
 - **A list of arguments instead of a line for `sh`.** Safer to read, but most existing commands are shell lines. File names stay safe because they are passed as arguments.
-- **`cz.local.toml` next to `cz.toml`.** Every repo would have to ignore it.
+- **`cz-rs.local.toml` next to `cz-rs.toml`.** Every repo would have to ignore it.
 - **Read `lefthook.yml` and run its jobs ourselves.** Needs a YAML crate, and every difference from lefthook would be a bug.
 - **Ask people to call `cz-rs` from `lefthook.yml`.** Still works, but the repo has to change before one person can use `cz-rs`.
 - **A key for the number of parallel jobs, an order, an environment, a working directory.** Few people use them, see the table in the spec.

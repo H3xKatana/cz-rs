@@ -178,7 +178,7 @@ pub fn news() -> Option<Version> {
     };
     let home = || dir("HOME").or_else(|| dir("USERPROFILE"));
     let cache = dir("XDG_CACHE_HOME").or_else(|| home().map(|h| h.join(".cache")))?;
-    let cache = cache.join("cz");
+    let cache = cache.join("cz-rs");
     fs::create_dir_all(&cache).ok()?;
     let answer = cache.join("newest");
     let found = fs::read_to_string(&answer).unwrap_or_default();

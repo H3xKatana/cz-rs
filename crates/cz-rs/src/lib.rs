@@ -85,7 +85,7 @@ enum Cmd {
         #[arg(long)]
         end: bool,
     },
-    /// Run the jobs from cz.toml, as the git hooks do
+    /// Run the jobs from cz-rs.toml, as the git hooks do
     Run(RunArgs),
     /// Print the jobs of a lefthook configuration in our format
     Import {
@@ -133,7 +133,7 @@ enum Cmd {
         /// Changes since this commit, or a range such as main..HEAD [default: this branch]
         since: Option<String>,
     },
-    /// Compare the branch rules in cz.toml with the server
+    /// Compare the branch rules in cz-rs.toml with the server
     ///
     /// Exit codes: 0 no difference, 1 error, 3 they differ, 5 needs a person.
     Protect {
@@ -194,7 +194,7 @@ enum StackCmd {
         /// Why the change is needed, for each new PR [default: the commit bodies]
         #[arg(long, allow_hyphen_values = true)]
         why: Option<String>,
-        /// Why a new PR is larger than the limit in `cz.toml`
+        /// Why a new PR is larger than the limit in `cz-rs.toml`
         #[arg(long, value_name = "REASON", allow_hyphen_values = true)]
         size_reason: Option<String>,
         /// Open new PRs as drafts
@@ -738,7 +738,7 @@ fn diagnose(repo: &Repo) -> i32 {
 fn check(repo: &Repo) -> Result<i32, Error> {
     let config = config::load(repo)?;
     if config::is_changed(repo) {
-        println!("cz.toml has changes, they are ignored until it is committed");
+        println!("cz-rs.toml has changes, they are ignored until it is committed");
     }
     let missing = scan::missing_ignores(repo)?;
     if !missing.is_empty() {
@@ -930,7 +930,7 @@ fn pause(repo: &Repo, seconds: u64, end: bool) -> Result<i32, Error> {
 fn run_by_hand(repo: &Repo, args: RunArgs) -> Result<i32, Error> {
     let config = config::load(repo)?;
     if config.jobs.is_empty() {
-        println!("ok no jobs. Add one to cz.toml, for example: [jobs.lint] run = \"<command>\"");
+        println!("ok no jobs. Add one to cz-rs.toml, for example: [jobs.lint] run = \"<command>\"");
         return Ok(0);
     }
     let names = match args.names.is_empty() {
@@ -1005,7 +1005,7 @@ fn import(repo: &Repo, file: Option<PathBuf>) -> Result<i32, Error> {
     for what in &found.left {
         eprintln!("not translated: {what}");
     }
-    eprintln!("next: put the jobs you want in cz.toml and commit it, remove the lefthook files, then run: lefthook uninstall; cz-rs setup; cz-rs approve");
+    eprintln!("next: put the jobs you want in cz-rs.toml and commit it, remove the lefthook files, then run: lefthook uninstall; cz-rs setup; cz-rs approve");
     Ok(0)
 }
 

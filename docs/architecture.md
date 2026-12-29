@@ -78,9 +78,9 @@ State lives in the repo's git folder, one file per worktree:
 | `CZ_APPROVAL.lock` | Empty. Held while `CZ_APPROVAL` changes |
 | `CZ_PAUSE` | Start and end of a pause of the guard |
 | `CZ_COMMIT_OUTPUT` | Output of a running commit |
-| `cz-jobs/` | Full output of each job that failed last |
+| `cz-rs-jobs/` | Full output of each job that failed last |
 
-Two files are shared by all worktrees: `CZ_JOBS_TRUST` with the jobs a person accepted, and `cz.toml` with their own changes to jobs.
+Two files are shared by all worktrees: `CZ_JOBS_TRUST` with the jobs a person accepted, and `cz-rs.toml` with their own changes to jobs.
 
 ## Trust boundary
 
@@ -103,8 +103,8 @@ An agent runs as you, on your machine. It can:
 
 - put git commands in a script file and run the script
 - edit the hooks, or the files in `.git`, including a stored approval or a pause
-- edit your own `~/.config/cz/config.toml`
-- add a `cz.toml` to a repo that has none, which applies at once
+- edit your own `~/.config/cz-rs/config.toml`
+- add a `cz-rs.toml` to a repo that has none, which applies at once
 
 What must never happen belongs on the server: branch protection, required checks, and a token that can do only what the agent needs. A token with admin rights can change those rules too. [ADR 0011](adr/0011-guardrail-not-security-boundary.md) records this decision.
 

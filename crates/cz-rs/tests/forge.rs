@@ -65,7 +65,7 @@ fn an_unknown_server_is_named_in_one_line_and_local_work_goes_on() {
 #[test]
 fn a_configured_server_gets_the_answer_of_its_own_program() {
     let c = Clone::new("git@git.example.com:a/b.git");
-    let config = c.0.path().join("cz.toml");
+    let config = c.0.path().join("cz-rs.toml");
     fs::write(&config, "[hosts]\n\"git.example.com\" = \"github\"\n").unwrap();
     assert_eq!(
         c.run("cz-rs", &["watch"]).1,
@@ -74,7 +74,7 @@ fn a_configured_server_gets_the_answer_of_its_own_program() {
     fs::write(&config, "[hosts]\n\"git.example.com\" = \"gitlab\"\n").unwrap();
     let (code, text) = c.run("cz-rs", &["watch"]);
     assert!(
-        code == 1 && text.contains("cz.toml") && text.contains("expected `github`"),
+        code == 1 && text.contains("cz-rs.toml") && text.contains("expected `github`"),
         "{text}"
     );
 }

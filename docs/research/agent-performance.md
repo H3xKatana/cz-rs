@@ -55,7 +55,7 @@ We found no study of whether clean git history helps an agent, whether worktrees
 ## What the evidence speaks against in cz-rs
 
 1. **Refusing `git commit` when its message is already good.** The git hooks apply the same rules, so the refusal costs a call. [ADR 0002](../adr/0002-hooks-refuse-instead-of-rewriting.md) does not weigh this.
-2. **A question for each commit** while `cz.toml` has an edit, and in strict mode. Both concern local work.
+2. **A question for each commit** while `cz-rs.toml` has an edit, and in strict mode. Both concern local work.
 3. **Two questions for one PR:** `git push`, then `cz-rs pr`.
 4. **`cz-rs brief` as a token saver.** Cut output can cause more calls. Measure whole sessions first.
 5. **The task-to-file map in our `AGENTS.md`**, a kind of overview.

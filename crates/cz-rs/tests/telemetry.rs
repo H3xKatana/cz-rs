@@ -40,11 +40,11 @@ impl Place {
         self.all.path().join(format!("{MARK}-repo"))
     }
     fn store(&self) -> PathBuf {
-        self.home().join(".local/state/cz/metrics")
+        self.home().join(".local/state/cz-rs/metrics")
     }
     fn settings(&self, text: &str) {
-        fs::create_dir_all(self.home().join(".config/cz")).unwrap();
-        fs::write(self.home().join(".config/cz/metrics.toml"), text).unwrap();
+        fs::create_dir_all(self.home().join(".config/cz-rs")).unwrap();
+        fs::write(self.home().join(".config/cz-rs/metrics.toml"), text).unwrap();
     }
     fn command(&self, program: &str, args: &[&str]) -> Command {
         let bin = Path::new(env!("CARGO_BIN_EXE_cz-rs")).parent().unwrap();
@@ -305,7 +305,7 @@ fn u7_a_repo_cannot_turn_anything_on() {
     p.settings("record = false");
     fs::write(p.repo().join("metrics.toml"), SHARING).unwrap();
     for text in ["[metrics]\nshare = true", "share = true\nrecord = true"] {
-        p.stage("cz.toml", text);
+        p.stage("cz-rs.toml", text);
         p.git(&["commit", "-qm", "x"]);
         assert!(err(&p.cz(&["check"])).contains("unknown field"));
         assert_eq!(p.count("command.check"), 0);
@@ -365,7 +365,7 @@ fn u10_a_store_that_fails_changes_nothing_else() {
         }),
         ("named pipe as settings", |p| {
             p.settings("");
-            let file = p.home().join(".config/cz/metrics.toml");
+            let file = p.home().join(".config/cz-rs/metrics.toml");
             fs::remove_file(&file).unwrap();
             p.command("mkfifo", &[file.to_str().unwrap()])
                 .output()
@@ -521,7 +521,7 @@ fn u4_newer_commands_and_rules_have_their_label() {
     p.git(&["switch", "-q", "main"]);
     p.git(&["push", "-q", "origin", "main"]);
     p.stage(
-        "cz.toml",
+        "cz-rs.toml",
         "[rules]\nbranch-name = \"block\"\n[protect.main]\npull_request = true\n",
     );
     p.git(&["commit", "-qm", "feat: y"]);
@@ -565,7 +565,7 @@ fn u4_a_plain_commit_counts_like_ours() {
 #[test]
 fn u4_a_failed_job_and_a_stuck_hook_are_counted() {
     let p = Place::new();
-    p.stage("cz.toml", "[jobs.lint]\nrun = \"false\"\n");
+    p.stage("cz-rs.toml", "[jobs.lint]\nrun = \"false\"\n");
     p.git(&["commit", "-qm", "feat: x"]);
     p.cz(&["setup", "--agent", "claude"]);
     let person = |program: &str, args: &[&str]| {

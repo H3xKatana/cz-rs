@@ -9,7 +9,7 @@
 | [`cz-rs scan`](#cz-rs-scan) | Look for secrets in the files or in the history |
 | [`cz-rs setup`](#cz-rs-setup) | Install or remove the hooks in this repo |
 | [`cz-rs owners`](#cz-rs-owners) | Show who owns the changed files |
-| [`cz-rs protect`](#cz-rs-protect) | Compare the branch rules in `cz.toml` with the server, or apply them |
+| [`cz-rs protect`](#cz-rs-protect) | Compare the branch rules in `cz-rs.toml` with the server, or apply them |
 | [`cz-rs approve`](#cz-rs-approve) | Allow what an agent asked to do, and the jobs of this repo |
 | [`cz-rs pause`](#cz-rs-pause) | Let agents work without the guard for a while |
 | [`cz-rs run`](#cz-rs-run) | Run the repo's jobs by hand or in CI |
@@ -152,7 +152,7 @@ You can run it again at any time. It keeps other settings and hooks, and never e
 
 A settings file is replaced in one step, so a full disk leaves the old one whole. `--undo` leaves a settings file alone when taking out our entry would drop a repeated key, or when the file is not valid JSON. It still does the rest, then names the file and exits 1.
 
-Setup keeps a copy of your settings from before, readable only by you, and `--undo` brings it back when nothing else changed the file since. If you edited the file, `--undo` removes only our entry. The copy is in `.git` for a repo and in `~/.config/cz` with `--global`, and goes away with `--undo`. If a repeated key exists only in the copy, `--undo` changes nothing in that file and tells you where the copy is.
+Setup keeps a copy of your settings from before, readable only by you, and `--undo` brings it back when nothing else changed the file since. If you edited the file, `--undo` removes only our entry. The copy is in `.git` for a repo and in `~/.config/cz-rs` with `--global`, and goes away with `--undo`. If a repeated key exists only in the copy, `--undo` changes nothing in that file and tells you where the copy is.
 
 With `--global`, a settings file that is not valid JSON does not stop the other agents. Setup names it at the end and exits 1.
 
@@ -262,7 +262,7 @@ It reads the first of `.github/CODEOWNERS`, `CODEOWNERS` and `docs/CODEOWNERS`, 
 
 ## `cz-rs protect`
 
-Compares [`[protect]`](configuration.md#protected-branches) in the repo's `cz.toml` with the rulesets on GitHub. It changes nothing.
+Compares [`[protect]`](configuration.md#protected-branches) in the repo's `cz-rs.toml` with the rulesets on GitHub. It changes nothing.
 
 | Option | Meaning |
 |---|---|
@@ -277,7 +277,7 @@ Compares [`[protect]`](configuration.md#protected-branches) in the repo's `cz.to
 
 ```console
 $ cz-rs protect
-acme/app differs from cz.toml:
+acme/app differs from cz-rs.toml:
 main:
   + no force push
   + no deletion
@@ -464,7 +464,7 @@ When the repo has new or changed [jobs](jobs.md), it shows them first and asks a
 
 ## `cz-rs run`
 
-Runs the [jobs](jobs.md) from `cz.toml`, as the git hooks do. Name jobs, or the hooks `pre-commit` and `pre-push`. Without a name it runs the `pre-commit` jobs. It looks at the staged files, and for `pre-push` jobs at the commits that no remote has.
+Runs the [jobs](jobs.md) from `cz-rs.toml`, as the git hooks do. Name jobs, or the hooks `pre-commit` and `pre-push`. Without a name it runs the `pre-commit` jobs. It looks at the staged files, and for `pre-push` jobs at the commits that no remote has.
 
 | Option | Meaning |
 |---|---|

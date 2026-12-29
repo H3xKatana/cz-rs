@@ -179,8 +179,8 @@ for name, config in CONFIGS.items():
     behind.run("cz-rs setup --undo; grep -q LEFTHOOK .git/hooks/pre-commit")
 
     moved = World(name, config)
-    moved.run("cz-rs import > cz.toml 2> ../left; git rm -q --cached lefthook.*; rm lefthook.*")
-    moved.run("git add cz.toml; git commit -qm 'chore: move the jobs'; cz-rs setup --agent claude")
+    moved.run("cz-rs import > cz-rs.toml 2> ../left; git rm -q --cached lefthook.*; rm lefthook.*")
+    moved.run("git add cz-rs.toml; git commit -qm 'chore: move the jobs'; cz-rs setup --agent claude")
     moved.write(".git/info/exclude", ".claude\n")
     moved.approve()
     imported = moved.use()
@@ -195,5 +195,5 @@ for name, config in CONFIGS.items():
         print(" behind  ", *chained, sep="\n   ")
         print(" imported", *imported, sep="\n   ")
         print(f" ours in front: {front}, left over: {stale}")
-        print((moved.repo / "cz.toml").read_text(), (moved.dir / "left").read_text())
+        print((moved.repo / "cz-rs.toml").read_text(), (moved.dir / "left").read_text())
 sys.exit(failed)

@@ -131,8 +131,8 @@ pub(crate) fn chose_us(repo: &Repo) -> bool {
     let Ok(root) = repo.root() else {
         return false;
     };
-    root.join("cz.toml").exists()
-        || repo.has_ref("HEAD:cz.toml")
+    root.join("cz-rs.toml").exists()
+        || repo.has_ref("HEAD:cz-rs.toml")
         || Agent::ALL.iter().any(|a| setup::is_ours(&a.file(&root)))
         || setup::GIT_HOOKS.iter().any(|(name, call)| {
             let hook = setup::plan_git_hook(repo, name, call, false);

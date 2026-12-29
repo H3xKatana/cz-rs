@@ -211,7 +211,7 @@ fn f2_the_base_can_be_configured() {
     w.git(&["push", "-q", "origin", "next"]);
     w.save(
         &w.app(),
-        "cz.toml",
+        "cz-rs.toml",
         "[branch]\nbase = 'next'\n",
         "chore: configure",
     );
@@ -1050,7 +1050,7 @@ fn f18_a_project_can_block_or_ignore_names() {
     let w = World::new();
     w.git(&["switch", "-q", "-c", "Bad"]);
     let config = "[types]\ntask = 'Work'\n[rules]\nbranch-name = 'block'\n";
-    w.save(&w.app(), "cz.toml", config, "chore: configure");
+    w.save(&w.app(), "cz-rs.toml", config, "chore: configure");
     // Also on a branch that has commits already.
     w.stage("a", "x");
     let task = ["commit", "--type", "task", "--subject", "add a"];
@@ -1059,7 +1059,7 @@ fn f18_a_project_can_block_or_ignore_names() {
     w.ok(&task);
     w.git(&["switch", "-q", "-c", "Quiet", "main"]);
     let config = "[rules]\nbranch-name = 'off'\n";
-    write(w.0.path().join("home/.config/cz/config.toml"), config);
+    write(w.0.path().join("home/.config/cz-rs/config.toml"), config);
     assert_eq!(w.commit_says(), "");
 }
 
@@ -1340,7 +1340,7 @@ fn l4_all_version_files_move_together_and_nothing_else_changes() {
         ("pyproject.toml", "[project]\nname = \"p\"\nversion = \"1.0.0\"\n"),
         ("uv.lock", "[[package]]\nname = \"p\"\nversion = \"1.0.0\"\nsource = { editable = \".\" }\n"),
         ("install.sh", "VERSION=v1.0.0\nOTHER=11.0.0\n"),
-        ("cz.toml", "[release]\nfiles = ['install.sh']\n"),
+        ("cz-rs.toml", "[release]\nfiles = ['install.sh']\n"),
     ];
     for (name, text) in files {
         write(w.app().join(name), text);
@@ -1356,7 +1356,7 @@ fn l4_all_version_files_move_together_and_nothing_else_changes() {
         "crates/core/Cargo.toml",
         "crates/own/Cargo.toml",
         "fixtures/x/Cargo.toml",
-        "cz.toml",
+        "cz-rs.toml",
     ];
     for (name, old) in files {
         let wanted = match name {
@@ -1533,7 +1533,7 @@ fn l5_a_release_branch_needs_approval_in_strict_mode() {
     let branch = "cz-rs release --version 0.2.0 --branch";
     assert_eq!(w.decide(&w.app(), branch), "");
     write(
-        w.0.path().join("home/.config/cz/config.toml"),
+        w.0.path().join("home/.config/cz-rs/config.toml"),
         "mode = 'strict'\n",
     );
     let answer = w.decide(&w.app(), branch);
@@ -1823,7 +1823,7 @@ fn f29_clean_removes_only_what_nobody_misses() {
 fn f30_ignored_files_come_along_only_when_named() {
     let w = World::new();
     let config = "[trees]\ncopy = ['.env', 'conf/local.ini', 'absent', 'base', '../outside', 'modules']\nlink = ['node_modules/']\n";
-    write(w.app().join("cz.toml"), config);
+    write(w.app().join("cz-rs.toml"), config);
     write(
         w.app().join(".gitignore"),
         ".env\n*.ini\nnode_modules\nmodules\nabsent\nother\n",

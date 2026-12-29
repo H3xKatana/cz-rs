@@ -8,7 +8,7 @@ use_image cz-rs-dev "$root/dev/sandbox"
 gitleaks="ghcr.io/gitleaks/gitleaks:v8.30.1"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/planted" "$work/home/.config/cz"
+mkdir -p "$work/planted" "$work/home/.config/cz-rs"
 
 in_box() { (in_docker 1g 120 --network none -v "$work:/work" -e HOME=/work/home "$@"); }
 

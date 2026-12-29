@@ -113,7 +113,7 @@ impl Machine {
         // Not with fs::copy: a program that another test thread starts meanwhile would inherit
         // the open file, and a file open for writing cannot run.
         m.sh(&format!(
-            "mkdir -p 'my bin' repo .config/cz && cp '{0}' 'my bin/cz-rs' && cp '{0}' 'my bin/cz'
+            "mkdir -p 'my bin' repo .config/cz-rs && cp '{0}' 'my bin/cz-rs' && cp '{0}' 'my bin/cz'
              cd repo && git init -q -b main && git config user.name T && git config user.email t@example.com",
             env!("CARGO_BIN_EXE_cz-rs")
         ));
@@ -128,7 +128,7 @@ impl Machine {
         self.root().join("my bin")
     }
     fn config(&self, text: &str) {
-        fs::write(self.root().join(".config/cz/config.toml"), text).unwrap();
+        fs::write(self.root().join(".config/cz-rs/config.toml"), text).unwrap();
     }
     fn command(&self, program: &str) -> Command {
         let mut command = Command::new(program);
@@ -239,7 +239,7 @@ impl Machine {
             shown.contains("ok nothing blocks") && !shown.contains("available"),
             "{shown}"
         );
-        let answer = self.root().join(".cache/cz/newest");
+        let answer = self.root().join(".cache/cz-rs/newest");
         wait_until(|| fs::read_to_string(&answer).is_ok_and(|t| !t.is_empty()));
     }
 }
@@ -438,7 +438,7 @@ fn u5_only_one_of_several_upgrades_runs() {
     // The kept program is still the one from before, not a copy of the new one.
     let kept = m.bin().join(".cz-rs-upgrade/old");
     assert_eq!(m.version(&kept.join("cz-rs")), format!("cz-rs {OWN}"));
-    assert_eq!(m.version(&kept.join("cz")), format!("cz-rs {OWN}"));
+    assert_eq!(m.version(&kept.join("cz-rs")), format!("cz-rs {OWN}"));
 }
 
 /// The second one looked before the first had finished, and gets the lock after it.
@@ -676,11 +676,14 @@ fn u10_u13_tells_a_person_once_a_day() {
     assert!(request.contains("User-Agent: curl/"), "{request}");
 
     // The next day one lookup starts, and yesterday's answer is shown.
-    m.sh("cd .cache/cz && for f in asked-* told-*; do mv $f ${f%-*}-1; done");
+    m.sh("cd .cache/cz-rs && for f in asked-* told-*; do mv $f ${f%-*}-1; done");
     let shown = m.screen(&["check"], &[]);
     assert!(shown.contains(&line), "{shown}");
     wait_until(|| m.lookups() == 2);
-    assert_eq!(fs::read_dir(m.root().join(".cache/cz")).unwrap().count(), 3);
+    assert_eq!(
+        fs::read_dir(m.root().join(".cache/cz-rs")).unwrap().count(),
+        3
+    );
 }
 
 #[test]
@@ -699,7 +702,7 @@ fn u11_u12_tells_nobody_else_and_does_not_ask() {
     let quiet = |shown: String| {
         assert!(!shown.contains("available"), "{shown}");
         assert!(
-            !m.root().join(".cache/cz").exists(),
+            !m.root().join(".cache/cz-rs").exists(),
             "a lookup started: {shown}"
         );
     };
@@ -731,7 +734,7 @@ fn u11_u12_tells_nobody_else_and_does_not_ask() {
             quiet(shown);
         }
     }
-    assert!(!m.root().join(".cache/cz").exists());
+    assert!(!m.root().join(".cache/cz-rs").exists());
     // A pipe on any side.
     let o = m.cz(&["check"]);
     quiet(out(&o) + &err(&o));
@@ -782,7 +785,7 @@ fn u14_only_the_users_own_file_turns_automatic_upgrades_on() {
     let m = Machine::new();
     let next = next_patch();
     m.release(&next);
-    m.sh("cd repo && echo \"upgrade = 'auto'\" > cz.toml && git add . && git commit -qm x");
+    m.sh("cd repo && echo \"upgrade = 'auto'\" > cz-rs.toml && git add . && git commit -qm x");
     m.ask();
     let shown = m.screen(&["check"], &[]);
     assert!(
@@ -830,7 +833,7 @@ fn u15_u16_upgrades_itself_within_the_same_minor_version() {
         .output()
         .unwrap();
     assert!(o.status.success(), "{}", err(&o));
-    m.sh("rm .cache/cz/told-*");
+    m.sh("rm .cache/cz-rs/told-*");
     let shown = m.screen(&["check"], &[]);
     assert!(
         shown.contains(&format!("cz-rs {next} is available")),

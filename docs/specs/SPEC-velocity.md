@@ -16,7 +16,7 @@ An agent with `cz-rs` works as fast and as well as one without it, and its git w
 | **V5** | Characters in one piece of good work, refusals included | 400 | 1,000 | 1,000 characters are at most 500 tokens, 3% of the 16,100 that Claude Code [sends first](https://arxiv.org/abs/2612.11850) |
 | **V6** | Refusals before a correct commit | 0 for good work, 1 otherwise | same | After one failed edit, the chance of a good one [fell from 90.5% to 57.2%](https://arxiv.org/abs/2405.15793) |
 | **V7** | Questions in one piece of work | 1 | 1 | People [accept 93%](https://www.anthropic.com/research/claude-code-auto-mode), so each extra question makes the others worth less |
-| **V8** | Questions about work that stays on this machine, in normal mode | 0 | 0 | Git can undo it. One exception: a commit that contains a changed `cz.toml`, because an agent must not loosen its own rules |
+| **V8** | Questions about work that stays on this machine, in normal mode | 0 | 0 | Git can undo it. One exception: a commit that contains a changed `cz-rs.toml`, because an agent must not loosen its own rules |
 
 Rules without a number:
 

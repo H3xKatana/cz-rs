@@ -2,9 +2,9 @@
 
 Each entry was reproduced with version 0.1.0 plus the unreleased safety features.
 
-## My change to `cz.toml` has no effect
+## My change to `cz-rs.toml` has no effect
 
-The committed version applies. Commit `cz.toml`, then the change counts. See [which value wins](configuration.md#which-value-wins).
+The committed version applies. Commit `cz-rs.toml`, then the change counts. See [which value wins](configuration.md#which-value-wins).
 
 ## The agent asks for approval again after I approved
 
@@ -23,7 +23,7 @@ The commits on the remote are no longer part of your branch, so a plain push can
 
 ## `this repo has new or changed jobs, and a person has to accept them once`
 
-`cz.toml` names commands to run on your machine. Read and accept them with `cz-rs approve`. See [Jobs](jobs.md#accept-jobs).
+`cz-rs.toml` names commands to run on your machine. Read and accept them with `cz-rs approve`. See [Jobs](jobs.md#accept-jobs).
 
 ## A job fails in the hook and passes by hand
 

@@ -18,7 +18,7 @@ Several agents and people work in one repository at the same time, each on a cle
 These names hide git aliases of the same name. `git <alias>` still runs them.
 
 ## Definitions
-- **Base:** the branch work starts from and returns to. `[branch] base` in `cz.toml` names it. Without it: the default branch of `upstream`, else of `origin`, else of the only remote, else a local `main`, `master` or `develop`.
+- **Base:** the branch work starts from and returns to. `[branch] base` in `cz-rs.toml` names it. Without it: the default branch of `upstream`, else of `origin`, else of the only remote, else a local `main`, `master` or `develop`.
 - **Published:** a remote-tracking branch contains the commit.
 - **Dirty:** staged, unstaged or untracked changes, or a merge, rebase, cherry-pick, revert or bisect in progress.
 

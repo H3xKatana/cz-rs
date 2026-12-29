@@ -21,9 +21,9 @@ Option 2, and gitleaks can run beside it for the rules that only it can apply.
 
 - A token is a prefix, a set of characters and a length. Formats are facts from the providers' documentation, compared with the names and lengths in the gitleaks rules. The source file credits gitleaks. No rule text was copied.
 - A value without a format counts when the name beside it says secret and the value looks random.
-- A person agrees to each exception: a mark in a line and a change to `.gitleaksignore` or `.gitleaks.toml` stop the commit until then, and a changed `cz.toml` already did. Accepted findings stay visible.
+- A person agrees to each exception: a mark in a line and a change to `.gitleaksignore` or `.gitleaks.toml` stop the commit until then, and a changed `cz-rs.toml` already did. Accepted findings stay visible.
 - A place is named `commit:path:line`. It needs no hash of the secret, so [ADR 0007](0007-findings-never-show-the-value.md) stays as it is.
-- `.gitleaksignore` and `.gitleaks.toml` are read as committed, like `cz.toml` ([ADR 0005](0005-committed-config-wins.md)). A path expression counts only when it means "starts with", "ends with" or "contains". Everything else is named in a warning, not guessed.
+- `.gitleaksignore` and `.gitleaks.toml` are read as committed, like `cz-rs.toml` ([ADR 0005](0005-committed-config-wins.md)). A path expression counts only when it means "starts with", "ends with" or "contains". Everything else is named in a warning, not guessed.
 - With `gitleaks = true` it runs with the committed files, and a place that both found is reported once.
 
 ## What the regex crate would cost

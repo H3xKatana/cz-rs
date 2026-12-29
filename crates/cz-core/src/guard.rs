@@ -210,9 +210,9 @@ pub(crate) struct Plan {
     /// Empty when an earlier step may change the branch or the folder: what they push is only
     /// known when git runs the hook.
     pub pushes: Vec<Push>,
-    /// Whether an edited `cz.toml` that is not staged yet can end up in the commit.
+    /// Whether an edited `cz-rs.toml` that is not staged yet can end up in the commit.
     pub takes_rules: bool,
-    /// Whether a step before a commit writes `cz.toml`. Reading it does not count.
+    /// Whether a step before a commit writes `cz-rs.toml`. Reading it does not count.
     pub edits_rules: bool,
     /// Where the text of each `QUERY` is: a file, or `None` when that is not known.
     pub queries: Vec<Option<String>>,
@@ -220,7 +220,7 @@ pub(crate) struct Plan {
     pub files: Vec<PathBuf>,
     /// Whether a step can switch the git hooks off.
     pub hooks_off: bool,
-    /// Whether a step so far may have changed the branch, or `cz.toml`.
+    /// Whether a step so far may have changed the branch, or `cz-rs.toml`.
     moved: bool,
     edited: bool,
     /// Whether it has more than one step.
@@ -309,7 +309,7 @@ fn read_plan(command: &str, start: Option<PathBuf>, depth: usize, plan: &mut Pla
         let known = !elsewhere && !wrappers.iter().any(moves);
         let dir = dirs[shell].clone().flatten().filter(|_| known);
         let given = piped.and_then(|c| c.heredoc.as_deref());
-        plan.edited |= writes(name, args, command, "cz.toml");
+        plan.edited |= writes(name, args, command, "cz-rs.toml");
         if name == "cat" && (command.piped || !command.top) {
             plan.name(dir.as_ref(), args.iter());
         }
@@ -562,9 +562,9 @@ fn is_plain_path(path: &str) -> bool {
     !path.is_empty() && !path.starts_with(['-', '~']) && !path.contains(['$', '*', '?', '[', '`'])
 }
 
-/// Whether a path given to git can stand for the `cz.toml` at the top.
+/// Whether a path given to git can stand for the `cz-rs.toml` at the top.
 fn may_hold_rules(path: &str) -> bool {
-    path.contains("cz.toml")
+    path.contains("cz-rs.toml")
         || !is_plain_path(path)
         || path.contains(':')
         || path.starts_with('/')
@@ -580,7 +580,7 @@ struct CommitArgs {
     stdin: bool,
     /// The message comes from somewhere else, such as a file or another commit.
     elsewhere: bool,
-    /// It commits more than what is staged, and that can include `cz.toml`.
+    /// It commits more than what is staged, and that can include `cz-rs.toml`.
     takes: bool,
 }
 
@@ -1879,7 +1879,7 @@ mod tests {
     }
 
     #[test]
-    fn knows_when_an_edited_cz_toml_can_be_committed() {
+    fn knows_when_an_edited_cz_rs_toml_can_be_committed() {
         let commit = "git commit -m 'fix: a b'";
         for c in [
             "git add . && git commit -m x",
@@ -1887,24 +1887,24 @@ mod tests {
             "git add src/.. && cz-rs commit -m x",
             "git add /repo && cz-rs commit -m x",
             "git add *.toml && cz-rs commit -m x",
-            "git add ./cz.toml; cz-rs commit -m x",
+            "git add ./cz-rs.toml; cz-rs commit -m x",
             "git stash pop && cz-rs commit -m x",
             "bash -c 'git add . && cz-rs commit -m x'",
             "git commit -am x",
             "git commit -m x --al",
             "git commit -m x .",
-            "git commit -m x -- cz.toml",
+            "git commit -m x -- cz-rs.toml",
             "cz-rs commit -am x",
             "cz-rs -a -m x",
             "cz-rs commit --retry",
             "cz-rs commit -m x -- -- .",
-            "cz-rs commit -m x -- --include cz.toml",
+            "cz-rs commit -m x -- --include cz-rs.toml",
         ] {
             assert!(plan(c).takes_rules, "{c}");
         }
         for c in [
             commit,
-            "cz-rs commit --type fix --subject 'read cz.toml'",
+            "cz-rs commit --type fix --subject 'read cz-rs.toml'",
             "git add src/lib.rs docs && cz-rs commit -m x",
             "cargo test && git add -- src && git commit -m x && git push",
             "git commit -m x -- src",
@@ -2581,18 +2581,18 @@ mod tests {
     }
 
     #[test]
-    fn knows_a_step_that_writes_cz_toml_from_one_that_reads_it() {
+    fn knows_a_step_that_writes_cz_rs_toml_from_one_that_reads_it() {
         for step in [
-            "echo x > cz.toml",
-            "echo x>>./cz.toml",
-            "cat <<EOF > cz.toml\nmode = 'normal'\nEOF\n",
-            "sed -i s/9/1/ cz.toml",
-            "echo commit; sed -i.bak s/9/1/ cz.toml",
-            "echo x | tee -a cz.toml",
-            "mv new.toml cz.toml",
-            "git checkout main -- cz.toml",
-            "python3 - <<'EOF'\nopen('cz.toml', 'w')\nEOF\n",
-            "bash -c 'echo x > cz.toml'",
+            "echo x > cz-rs.toml",
+            "echo x>>./cz-rs.toml",
+            "cat <<EOF > cz-rs.toml\nmode = 'normal'\nEOF\n",
+            "sed -i s/9/1/ cz-rs.toml",
+            "echo commit; sed -i.bak s/9/1/ cz-rs.toml",
+            "echo x | tee -a cz-rs.toml",
+            "mv new.toml cz-rs.toml",
+            "git checkout main -- cz-rs.toml",
+            "python3 - <<'EOF'\nopen('cz-rs.toml', 'w')\nEOF\n",
+            "bash -c 'echo x > cz-rs.toml'",
         ] {
             assert!(
                 plan(&format!("{step}; cz-rs commit -am x")).edits_rules,
@@ -2600,16 +2600,16 @@ mod tests {
             );
         }
         for step in [
-            "cat cz.toml",
-            "ls cz.toml",
-            "sed -n 1,5p cz.toml",
-            "grep mode cz.toml > out.txt",
-            "git diff -- . ':!cz.toml'",
-            "git add notes.md cz.toml",
-            "cz-rs commit -m 'docs: explain cz.toml'",
-            "echo cz.toml",
+            "cat cz-rs.toml",
+            "ls cz-rs.toml",
+            "sed -n 1,5p cz-rs.toml",
+            "grep mode cz-rs.toml > out.txt",
+            "git diff -- . ':!cz-rs.toml'",
+            "git add notes.md cz-rs.toml",
+            "cz-rs commit -m 'docs: explain cz-rs.toml'",
+            "echo cz-rs.toml",
         ] {
-            let command = format!("{step}; cz-rs commit -am x; echo x > cz.toml");
+            let command = format!("{step}; cz-rs commit -am x; echo x > cz-rs.toml");
             assert!(!plan(&command).edits_rules, "{step}");
         }
     }

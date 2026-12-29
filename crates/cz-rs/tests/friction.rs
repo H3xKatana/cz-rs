@@ -74,7 +74,7 @@ impl Repo {
         self.git(&["add", name]);
     }
     fn user_config(&self, text: &str) {
-        self.write(".git/no-home/.config/cz/config.toml", text);
+        self.write(".git/no-home/.config/cz-rs/config.toml", text);
     }
     fn message(&self) -> String {
         out(&self.git(&["log", "-1", "--format=%B"]))
@@ -436,11 +436,11 @@ fn a_chain_asks_once_and_names_every_action() {
     r.approve("y");
     assert_eq!(r.decide(chain, json!({})).0, "");
     // A push does not hide that the commit changes the rules.
-    r.write("cz.toml", "max_header = 90\n");
-    r.git(&["add", "cz.toml"]);
+    r.write("cz-rs.toml", "max_header = 90\n");
+    r.git(&["add", "cz-rs.toml"]);
     let (_, reason) = r.decide(chain, claude());
     assert!(
-        reason.contains("changes the rules in cz.toml, then pushes"),
+        reason.contains("changes the rules in cz-rs.toml, then pushes"),
         "{reason}"
     );
 }
@@ -502,8 +502,8 @@ fn a_subagent_leaves_publishing_to_the_main_agent() {
     let main = json!({"hook_event_name": "PreToolUse", "agent_type": "x"});
     assert_eq!(r.decide("git push", main).0, "ask");
     // A repo cannot switch this off, the user can.
-    r.write("cz.toml", "[rules]\nsubagent-publish = 'off'\n");
-    r.git(&["add", "cz.toml"]);
+    r.write("cz-rs.toml", "[rules]\nsubagent-publish = 'off'\n");
+    r.git(&["add", "cz-rs.toml"]);
     r.git(&["commit", "-qm", "chore: add rules"]);
     assert_eq!(r.decide("git push", claude.clone()).0, "deny");
     r.user_config("[rules]\nsubagent-publish = 'warn'\n");
@@ -619,8 +619,8 @@ fn a_plain_commit_needs_hooks_that_run() {
     r.write("sub/x", "");
     // It chose our rules and has no hooks.
     let unhooked = Repo::new();
-    unhooked.stage("cz.toml");
-    unhooked.write("cz.toml", "");
+    unhooked.stage("cz-rs.toml");
+    unhooked.write("cz-rs.toml", "");
     let bare = unhooked.path().display();
     for command in [good, &format!("cd sub && {good}")] {
         assert!(r.agent(command).unwrap().status.success(), "{command}");
@@ -663,9 +663,9 @@ fn a_plain_commit_still_needs_a_person_where_cz_rs_commit_does() {
 }
 
 #[test]
-fn an_edited_cz_toml_asks_only_where_it_is_committed() {
+fn an_edited_cz_rs_toml_asks_only_where_it_is_committed() {
     let r = Repo::hooked();
-    r.write("cz.toml", "max_header = 90\n");
+    r.write("cz-rs.toml", "max_header = 90\n");
     r.write("src/a", "a");
     for command in [
         "git add src && git commit -m 'fix: a b'",
@@ -675,22 +675,22 @@ fn an_edited_cz_toml_asks_only_where_it_is_committed() {
     }
     for command in [
         "git add . && git commit -m 'fix: a b'",
-        "git add cz.toml && cz-rs commit -m 'fix: a b'",
+        "git add cz-rs.toml && cz-rs commit -m 'fix: a b'",
         "cz-rs commit -am 'fix: a b'",
         "cz-rs commit --retry",
     ] {
         let (decision, reason) = r.decide(command, claude());
         assert!(
-            decision == "ask" && reason.contains("rules in cz.toml"),
+            decision == "ask" && reason.contains("rules in cz-rs.toml"),
             "{command}: {reason}"
         );
     }
-    r.git(&["add", "cz.toml"]);
+    r.git(&["add", "cz-rs.toml"]);
     assert_eq!(r.decide("cz-rs commit -m 'fix: a b'", claude()).0, "ask");
     r.git(&["commit", "-qm", "chore: add rules"]);
-    r.write("cz.toml", "max_header = 80\n");
+    r.write("cz-rs.toml", "max_header = 80\n");
     assert_eq!(r.decide("git commit -m 'fix: a b'", claude()).0, "");
-    r.git(&["add", "cz.toml"]);
+    r.git(&["add", "cz-rs.toml"]);
     assert_eq!(r.decide("git commit -m 'fix: a b'", claude()).0, "ask");
 }
 
@@ -784,19 +784,24 @@ fn a_person_can_pause_the_guard_and_an_agent_cannot() {
 }
 
 #[test]
-fn reading_cz_toml_asks_nothing_and_writing_it_does() {
+fn reading_cz_rs_toml_asks_nothing_and_writing_it_does() {
     let r = Repo::hooked();
-    r.write("cz.toml", "max_header = 90\n");
+    r.write("cz-rs.toml", "max_header = 90\n");
     r.git(&["add", "-A"]);
     r.git(&["commit", "-qm", "chore: add rules"]);
-    for step in ["cat cz.toml", "ls cz.toml", "git diff -- . ':!cz.toml'"] {
+    for step in [
+        "cat cz-rs.toml",
+        "ls cz-rs.toml",
+        "git diff -- . ':!cz-rs.toml'",
+    ] {
         let command = format!("{step}; git add -A; cz-rs commit -m 'fix: a b'");
         assert_eq!(r.decide(&command, claude()).0, "", "{command}");
     }
-    let edit = "echo commit; sed -i s/9/1/ cz.toml; git add cz.toml; cz-rs commit -m 'fix: a b'";
+    let edit =
+        "echo commit; sed -i s/9/1/ cz-rs.toml; git add cz-rs.toml; cz-rs commit -m 'fix: a b'";
     let (decision, reason) = r.decide(edit, claude());
     assert!(
-        decision == "ask" && reason.contains("rules in cz.toml"),
+        decision == "ask" && reason.contains("rules in cz-rs.toml"),
         "{reason}"
     );
 }
@@ -872,12 +877,12 @@ fn entering(dir: &Path, program: &str, rest: &str) -> [String; 3] {
 fn a_command_is_judged_by_the_repo_it_enters() {
     let (here, there) = (Repo::new(), Repo::new());
     let commit = "commit --type fix --subject 'add a thing'";
-    there.write("cz.toml", "mode = 'strict'\n");
+    there.write("cz-rs.toml", "mode = 'strict'\n");
     there.git(&["add", "-A"]);
     for command in entering(there.path(), "cz-rs", commit) {
         let (decision, reason) = here.decide(&command, claude());
         assert!(
-            decision == "ask" && reason.contains("rules in cz.toml"),
+            decision == "ask" && reason.contains("rules in cz-rs.toml"),
             "{command}: {reason}"
         );
     }

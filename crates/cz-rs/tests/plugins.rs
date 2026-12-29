@@ -353,7 +353,7 @@ fn undo_ignores_a_broken_file_without_our_hook() {
 
 /// The files in the user's own configuration folder, where global setup keeps its copies.
 fn copies(m: &Machine) -> Vec<PathBuf> {
-    let files = fs::read_dir(m.home.join(".config/cz"));
+    let files = fs::read_dir(m.home.join(".config/cz-rs"));
     let files = files.into_iter().flatten();
     files.map(|f| f.unwrap().path()).collect()
 }
@@ -485,7 +485,7 @@ fn repos_that_never_chose_cz_rs_keep_their_commit_format() {
     );
     // Also when the agent starts in another folder, with or without a repo of its own.
     let ruled = Machine::new();
-    fs::write(ruled.repo.join("cz.toml"), "").unwrap();
+    fs::write(ruled.repo.join("cz-rs.toml"), "").unwrap();
     let outside = m.repo.parent().unwrap();
     for start in [outside, &ruled.repo] {
         for command in [
@@ -500,11 +500,11 @@ fn repos_that_never_chose_cz_rs_keep_their_commit_format() {
         assert_eq!(m.ask(&back).0, "deny");
     }
     // Any one sign that the repo uses cz-rs brings the message rules back.
-    for file in ["cz.toml", ".codex/hooks.json"] {
+    for file in ["cz-rs.toml", ".codex/hooks.json"] {
         let path = m.in_repo(file, "# cz-rs agent-hook\n");
         fs::write(
             &path,
-            if file == "cz.toml" {
+            if file == "cz-rs.toml" {
                 ""
             } else {
                 "cz-rs agent-hook"

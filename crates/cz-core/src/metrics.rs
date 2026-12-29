@@ -326,10 +326,10 @@ fn folder(variable: &str, fallback: &str) -> Option<PathBuf> {
         home.is_dir().then(|| home.join(fallback))
     })?;
     // A relative path would put the counts inside a repo.
-    dir.is_absolute().then(|| dir.join("cz"))
+    dir.is_absolute().then(|| dir.join("cz-rs"))
 }
 
-/// The user's choices. A repo has no say: its `cz.toml` has no such setting.
+/// The user's choices. A repo has no say: its `cz-rs.toml` has no such setting.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {

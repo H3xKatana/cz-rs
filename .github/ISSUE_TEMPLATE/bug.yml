@@ -36,6 +36,6 @@ body:
   - type: textarea
     id: config
     attributes:
-      label: cz.toml
+      label: cz-rs.toml
       description: Only if you have one.
       render: toml

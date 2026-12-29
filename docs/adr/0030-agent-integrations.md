@@ -62,7 +62,7 @@ Claude Code has `onFailure: "block"` since 2.1.295. We do not use it, for the sa
 
 **Global setup** is off by default. `cz-rs setup` writes only inside the repo, and `cz-rs setup --global` writes only to the user's own agent settings. An agent needs a person's approval for `setup --global` and `setup --undo`.
 
-A repo that never chose `cz-rs` still gets the guard for destructive commands, `--no-verify` and publishing, but its raw `git commit` is allowed. What protects the person follows the person. The commit format belongs to the repo. A repo has chosen `cz-rs` when it has a `cz.toml`, our agent file, or a git hook that calls `cz-rs`.
+A repo that never chose `cz-rs` still gets the guard for destructive commands, `--no-verify` and publishing, but its raw `git commit` is allowed. What protects the person follows the person. The commit format belongs to the repo. A repo has chosen `cz-rs` when it has a `cz-rs.toml`, our agent file, or a git hook that calls `cz-rs`.
 
 **Both installed at once.** There is one answer:
 

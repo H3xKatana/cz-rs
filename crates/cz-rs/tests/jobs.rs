@@ -31,7 +31,7 @@ fn wait_for(what: &str, ready: impl Fn() -> bool) {
 }
 
 impl World {
-    /// A repo with the hooks installed and one commit that holds this `cz.toml`.
+    /// A repo with the hooks installed and one commit that holds this `cz-rs.toml`.
     fn new(config: &str) -> Self {
         let w = World(TempDir::new().unwrap());
         fs::create_dir_all(w.app()).unwrap();
@@ -39,7 +39,7 @@ impl World {
         w.git(&["init", "-q", "-b", "main"]);
         w.git(&["config", "user.name", "T"]);
         w.git(&["config", "user.email", "t@example.com"]);
-        w.write("cz.toml", config);
+        w.write("cz-rs.toml", config);
         w.write(".gitignore", "node_modules/\n");
         w.git(&["add", "."]);
         w.git(&["commit", "-qm", "chore: start"]);
@@ -432,7 +432,7 @@ fn j7_nothing_runs_before_a_person_accepted_it() {
     assert!(o.status.success() && ran.exists(), "{}", all(&o));
     fs::remove_file(&ran).unwrap();
     w.stage(
-        "cz.toml",
+        "cz-rs.toml",
         "[jobs.touch]\nrun = 'touch \"$TMPDIR/ran\"; :'\n",
     );
     w.git(&["commit", "-qnm", "chore: change the job"]);
@@ -446,11 +446,11 @@ fn j7_nothing_runs_before_a_person_accepted_it() {
 #[test]
 fn j7_your_own_jobs_need_no_question_and_run_in_every_repo() {
     let w = World::new("");
-    w.write("../home/.config/cz/config.toml", NO_BAD);
+    w.write("../home/.config/cz-rs/config.toml", NO_BAD);
     w.stage("a.txt", "BAD\n");
     assert!(all(&w.commit()).contains("1:BAD"));
     // The repo's job of that name is another job.
-    w.stage("cz.toml", &NO_BAD.replace("BAD", "WORSE"));
+    w.stage("cz-rs.toml", &NO_BAD.replace("BAD", "WORSE"));
     w.git(&["commit", "-qnm", "chore: add a job"]);
     w.stage("a.txt", "x\n");
     assert!(all(&w.commit()).contains("cz-rs approve"));
@@ -474,12 +474,12 @@ fn j7_setup_and_doctor_mention_waiting_jobs() {
 fn j8_a_personal_file_changes_jobs_and_nothing_else() {
     let w = World::accepted(NO_BAD);
     w.stage("a.txt", "BAD\n");
-    w.write(".git/cz.toml", "[jobs.no-bad]\nskip = ['always']\n");
+    w.write(".git/cz-rs.toml", "[jobs.no-bad]\nskip = ['always']\n");
     // An agent can write this file, so the change is a question too.
     assert!(all(&w.commit()).contains("cz-rs approve"));
     w.accept("y");
     assert!(w.ok(&["run"]).contains("skipped no-bad: turned off"));
-    w.write(".git/cz.toml", "[rules]\nsecret = 'off'\n");
+    w.write(".git/cz-rs.toml", "[rules]\nsecret = 'off'\n");
     assert!(w.no(&["run"]).contains("`rules` does not belong here"));
 }
 
@@ -517,7 +517,7 @@ fn j10_time_and_output_are_limited() {
         "{text}"
     );
     assert!(text.lines().count() < 60, "{text}");
-    assert_eq!(w.read(".git/cz-jobs/loud.log").lines().count(), 1000);
+    assert_eq!(w.read(".git/cz-rs-jobs/loud.log").lines().count(), 1000);
     std::thread::sleep(Duration::from_secs(3));
     assert!(!w.temp().join("late").exists());
 }
@@ -705,7 +705,7 @@ fn j15_a_job_that_could_never_work_is_refused() {
         ),
     ] {
         let w = World::new("");
-        w.write("../home/.config/cz/config.toml", job);
+        w.write("../home/.config/cz-rs/config.toml", job);
         let text = w.no(&["run"]);
         assert!(text.contains(why) && text.contains("config.toml"), "{text}");
     }
@@ -726,7 +726,7 @@ fn j6_files_can_stand_wherever_the_shell_hands_them_on() {
     ] {
         let w = World::new("");
         let job = format!("[jobs.a]\nrun = '''\nexport OUT=../seen\n{run}'''\n");
-        w.write("../home/.config/cz/config.toml", &job);
+        w.write("../home/.config/cz-rs/config.toml", &job);
         w.stage("a b.txt", "text\n");
         w.ok(&["run"]);
         assert_eq!(w.read("../seen"), "text\n", "{run}");
@@ -964,7 +964,7 @@ cd 'web' && pwd > "$TMPDIR/$A"""""#;
     assert_eq!(left.matches("not translated").count(), 11, "{left}");
     // What it prints is a working configuration.
     w.write(".lefthook/commit-msg/check.sh", "true\n");
-    w.stage("cz.toml", &jobs);
+    w.stage("cz-rs.toml", &jobs);
     w.stage("web/a.js", "x\n");
     w.git(&["rm", "-qf", "--cached", "lefthook.yml"]);
     fs::remove_file(w.app().join("lefthook.yml")).unwrap();

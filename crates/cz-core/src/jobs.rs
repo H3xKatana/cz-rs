@@ -702,7 +702,7 @@ impl Tree {
 
     /// Fails with what went wrong and the end of the output.
     fn execute(&self, name: &str, job: &Job, files: &[OsString]) -> Result<(), String> {
-        let logs = self.git_dir.join("cz-jobs");
+        let logs = self.git_dir.join("cz-rs-jobs");
         fs::create_dir_all(&logs).map_err(|e| at(&logs, e))?;
         let log = logs.join(format!("{name}.log"));
         let end = Instant::now() + Duration::from_secs(job.timeout);
@@ -857,7 +857,7 @@ impl Copy {
         let unique = now.map_or(0, |d| d.as_nanos());
         let temp = env::temp_dir();
         let temp = fs::canonicalize(&temp).map_err(|e| at(&temp, e))?;
-        let base = temp.join(format!("cz-jobs-{}-{unique}", process::id()));
+        let base = temp.join(format!("cz-rs-jobs-{}-{unique}", process::id()));
         private_dir(&base).map_err(|e| at(&base, e))?;
         let copy = Self {
             tree: Tree {

@@ -2,13 +2,13 @@
 
 `cz-rs` works without a configuration file. To change something, write a TOML file:
 
-- `cz.toml` at the top of the repo, for everyone who works there
-- `cz.toml` inside the git folder, for your own changes to [jobs](jobs.md#change-jobs-for-yourself) and nothing else
-- `~/.config/cz/config.toml` for yourself, or `$XDG_CONFIG_HOME/cz/config.toml` when that variable is set
+- `cz-rs.toml` at the top of the repo, for everyone who works there
+- `cz-rs.toml` inside the git folder, for your own changes to [jobs](jobs.md#change-jobs-for-yourself) and nothing else
+- `~/.config/cz-rs/config.toml` for yourself, or `$XDG_CONFIG_HOME/cz-rs/config.toml` when that variable is set
 
 A misspelled key or a wrong value stops the command, and the error names the file.
 
-[Usage counts](telemetry.md#where-it-is) have a file of their own, `~/.config/cz/metrics.toml`, which no repo can override.
+[Usage counts](telemetry.md#where-it-is) have a file of their own, `~/.config/cz-rs/metrics.toml`, which no repo can override.
 
 ## Which value wins
 
@@ -16,12 +16,12 @@ Later layers win over earlier ones:
 
 1. The built-in defaults
 2. Your own file
-3. The repo's `cz.toml`
-4. The jobs in `.git/cz.toml`
+3. The repo's `cz-rs.toml`
+4. The jobs in `.git/cz-rs.toml`
 
 Tables merge key by key, so a file that sets one rule keeps the others. `[types]` is the exception: a later file replaces the whole table. Lists such as `scopes` are replaced too.
 
-**The committed `cz.toml` applies, not your edit.** Once `HEAD` contains `cz.toml`, changes to it take effect after you commit them. An agent needs approval for a commit that contains a changed `cz.toml`. If `HEAD` has no `cz.toml`, a new file applies at once.
+**The committed `cz-rs.toml` applies, not your edit.** Once `HEAD` contains `cz-rs.toml`, changes to it take effect after you commit them. An agent needs approval for a commit that contains a changed `cz-rs.toml`. If `HEAD` has no `cz-rs.toml`, a new file applies at once.
 
 These settings do not follow the order above:
 
@@ -173,7 +173,7 @@ Says what runs on your own git server. The key is the server name in the remote 
 
 ### Upgrades
 
-What `cz-rs` does about a newer release of itself. Only `~/.config/cz/config.toml` sets it.
+What `cz-rs` does about a newer release of itself. Only `~/.config/cz-rs/config.toml` sets it.
 
 | Value | Meaning |
 |---|---|
@@ -207,7 +207,7 @@ First make sure that the value is not a real secret. Then take the narrowest way
 | `allow_words`, `allow_kinds` | Every secret with that word, or of that kind |
 | `allow_paths` | A file or a folder |
 
-An agent cannot accept a finding by itself. A commit that adds `cz:allow` stops until a person agrees, in the terminal or with [`cz-rs approve`](commands.md#cz-rs-approve), and so does a commit that changes `cz.toml` when an agent makes it. The yes is for the file as it is then: any later change to that file needs another. In a commit message, the yes is for the marked lines. Accepted findings are still shown as warnings.
+An agent cannot accept a finding by itself. A commit that adds `cz:allow` stops until a person agrees, in the terminal or with [`cz-rs approve`](commands.md#cz-rs-approve), and so does a commit that changes `cz-rs.toml` when an agent makes it. The yes is for the file as it is then: any later change to that file needs another. In a commit message, the yes is for the marked lines. Accepted findings are still shown as warnings.
 
 ### Your own token formats
 
@@ -220,9 +220,9 @@ This finds `acme_live_` followed by 32 or more letters, digits, `_`, `-` or `.`.
 
 ### Coming from gitleaks
 
-Nothing has to be converted. `cz-rs` reads the committed `.gitleaks.toml` and `.gitleaksignore` at the top of the repo. You can write the same in `cz.toml` and delete them:
+Nothing has to be converted. `cz-rs` reads the committed `.gitleaks.toml` and `.gitleaksignore` at the top of the repo. You can write the same in `cz-rs.toml` and delete them:
 
-| gitleaks | `cz.toml` | Read from the gitleaks file |
+| gitleaks | `cz-rs.toml` | Read from the gitleaks file |
 |---|---|---|
 | `gitleaks:allow` in a line | `cz:allow` | yes, with approval for a new one |
 | line in `.gitleaksignore` with a commit | `scan.accept`, without the rule name | yes |
@@ -247,7 +247,7 @@ A commit that changes one of the two files, or adds `gitleaks:allow`, needs a pe
 
 ### Protected branches
 
-Off by default, also in strict mode. These two lines in `cz.toml` turn it on for `main`, so that it changes only through a pull request:
+Off by default, also in strict mode. These two lines in `cz-rs.toml` turn it on for `main`, so that it changes only through a pull request:
 
 ```toml
 [protect.main]
@@ -280,7 +280,7 @@ A key that you leave out says nothing: `cz-rs` does not change it on the server.
 
 A push that creates a branch is allowed, also with `pull_request = true`.
 
-The check on your machine needs the `pre-push` hook, which `cz-rs setup` installs once `cz.toml` has such a table, or an agent whose commands go through the guard. It catches mistakes early, and `git push --no-verify` skips the hook. Only the server can enforce a rule. [`cz-rs protect`](commands.md#cz-rs-protect) compares the two and brings the server up to date. It uses the repo's `cz.toml` only, never your own file.
+The check on your machine needs the `pre-push` hook, which `cz-rs setup` installs once `cz-rs.toml` has such a table, or an agent whose commands go through the guard. It catches mistakes early, and `git push --no-verify` skips the hook. Only the server can enforce a rule. [`cz-rs protect`](commands.md#cz-rs-protect) compares the two and brings the server up to date. It uses the repo's `cz-rs.toml` only, never your own file.
 
 ### Worktrees
 
@@ -299,7 +299,7 @@ link = ["node_modules"]
 Strict mode is for work where a mistake is public, such as a contribution to someone else's project. It is on when one of these is true:
 
 - your own file says `mode = "strict"`
-- the repo's `cz.toml` says it
+- the repo's `cz-rs.toml` says it
 - the repo has a remote named `upstream`
 
 It changes three things:

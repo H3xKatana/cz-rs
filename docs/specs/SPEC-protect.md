@@ -1,13 +1,13 @@
 # Spec: code owners and branch protection (stage 2)
 
 ## Objective
-A repo says in `cz.toml` which branches are protected and how. `cz-rs` refuses a push that breaks this before it leaves the machine, shows where GitHub differs, and applies the difference when a person agrees. It also shows who owns the changed files. Without configuration nothing changes.
+A repo says in `cz-rs.toml` which branches are protected and how. `cz-rs` refuses a push that breaks this before it leaves the machine, shows where GitHub differs, and applies the difference when a person agrees. It also shows who owns the changed files. Without configuration nothing changes.
 
 ## Data flow and trust
 
 ```mermaid
 flowchart LR
-  F[cz.toml at HEAD] --> P[protect.rs]
+  F[cz-rs.toml at HEAD] --> P[protect.rs]
   U[user's own config] -->|can only tighten| P
   C[CODEOWNERS at the remote commit] --> O[owners.rs] --> P
   A[agent command] --> G[guard] --> P

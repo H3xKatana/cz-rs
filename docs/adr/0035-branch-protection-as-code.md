@@ -1,4 +1,4 @@
-# 0035. Keep branch protection in `cz.toml` and only ever add to the server
+# 0035. Keep branch protection in `cz-rs.toml` and only ever add to the server
 
 - Status: accepted
 - Recorded: 2026-12-28
@@ -11,7 +11,7 @@ GitHub has two systems. Classic branch protection has one rule per branch, exemp
 
 ## Decision
 
-- `[protect]` in `cz.toml` names branches and a small set of rules. The same table feeds the local push check and the server.
+- `[protect]` in `cz-rs.toml` names branches and a small set of rules. The same table feeds the local push check and the server.
 - On GitHub we write rulesets, one for each pattern, named `cz-rs: <pattern>`. All other rulesets count when we compare, and we never write to them.
 - A key that is absent means "not mentioned", so it is never lowered. A key that is present is applied, and a lower value is shown as weaker.
 - Applying always asks a person, also when the `approval` rule is off, and reads the result back.

@@ -230,7 +230,7 @@ fn review(repo: &Repo, event: &serde_json::Value, refused: &mut Option<Rule>) ->
         };
         let strict = |repo: &Repo| config::load(repo).is_ok_and(|c| c.mode == Mode::Strict);
         if places.iter().any(changes_rules) {
-            asks.insert(0, "changes the rules in cz.toml");
+            asks.insert(0, "changes the rules in cz-rs.toml");
         } else if config.mode == Mode::Strict || places.iter().any(strict) {
             asks.insert(0, "commits, and this repo is in strict mode");
         } else if !asks.is_empty() {

@@ -71,7 +71,7 @@ impl Base {
         }
         if branch.is_empty() {
             return Err(
-                "no base branch found. Name it in cz.toml: [branch] base = \"<name>\"".into(),
+                "no base branch found. Name it in cz-rs.toml: [branch] base = \"<name>\"".into(),
             );
         }
         Ok(Self {

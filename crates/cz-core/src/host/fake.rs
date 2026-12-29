@@ -162,7 +162,7 @@ fn clone() -> (TempDir, Repo) {
     let work = dir.path().join("work");
     fs::create_dir_all(work.join(".forge/change_templates")).unwrap();
     fs::create_dir_all(work.join(".forge/issue_templates")).unwrap();
-    fs::write(work.join("cz.toml"), "[hosts]\n'forge.test' = 'fake'\n").unwrap();
+    fs::write(work.join("cz-rs.toml"), "[hosts]\n'forge.test' = 'fake'\n").unwrap();
     let template = "## Reason\n\n## Tests\n";
     fs::write(work.join(".forge/change_templates/Default.md"), template).unwrap();
     fs::write(
@@ -384,9 +384,9 @@ fn a_host_without_branch_rules_or_known_owner_patterns_says_so() {
     let error = crate::owners::report(&repo, None).err().unwrap();
     assert_eq!(error.to_string(), "cz-rs cannot read code owners on Forge");
     let config = "[hosts]\n'forge.test' = 'fake'\n[protect.main]\n";
-    fs::write(dir.path().join("work/cz.toml"), config).unwrap();
-    repo.output(&["add", "cz.toml"]).unwrap();
-    repo.output(&["commit", "-qm", "x", "--", "cz.toml"])
+    fs::write(dir.path().join("work/cz-rs.toml"), config).unwrap();
+    repo.output(&["add", "cz-rs.toml"]).unwrap();
+    repo.output(&["commit", "-qm", "x", "--", "cz-rs.toml"])
         .unwrap();
     let error = crate::protect::compare(&repo).err().unwrap();
     assert_eq!(error.to_string(), "cz-rs cannot read branch rules on Forge");

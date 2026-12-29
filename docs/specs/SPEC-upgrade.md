@@ -31,7 +31,7 @@ A person learns that a newer release exists, and installs it with one command. T
 - **U13** There is at most one lookup a day. It runs in the background with a limit of five seconds, so its answer appears after a later command. It is a plain request for the public releases page. It carries no version, name, repository or identifier.
 
 ## Automatic upgrades
-- **U14** They are off by default. Only the user's own file turns them on. A repo's `cz.toml` cannot change this setting.
+- **U14** They are off by default. Only the user's own file turns them on. A repo's `cz-rs.toml` cannot change this setting.
 - **U15** They follow U1 to U7 and U11 to U13, run after the command has finished, at most once a day, and say in one line what they did or why they failed.
 - **U16** They skip a new major version, and before 1.0 a new minor version. The user gets the notice instead and can run `cz-rs upgrade`. They also skip a version that the user rolled back.
 - **U17** They do not run while a merge, rebase, cherry-pick or revert is open in the repo.

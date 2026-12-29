@@ -33,7 +33,7 @@ What European rules expect:
 - **Count locally by default, with a notice in `cz-rs setup`.** Share only after a person agrees at a terminal, as in Go.
 - **Make private data impossible, not filtered.** `metrics::Count` is a closed list of labels. Output is built from that list, never from file names or contents.
 - **One file per label and week, one byte per event.** The length is the count. Appending one byte needs no lock, works between processes, and stores neither order nor time. The file system does keep the time of the last change of each file.
-- **Settings in `~/.config/cz/metrics.toml`**, apart from `config.toml` and `cz.toml`. A repo has no key to set, and the commands can write the file without losing comments in the main one. A file that cannot be read means off.
+- **Settings in `~/.config/cz-rs/metrics.toml`**, apart from `config.toml` and `cz-rs.toml`. A repo has no key to set, and the commands can write the file without losing comments in the main one. A file that cannot be read means off.
 - **`DO_NOT_TRACK` and CI switch off local counts too.** Someone who sets it should not have to learn our definition of tracking.
 - **Round shared numbers and drop those below 5.** An exact set of numbers can work like a fingerprint, and a rare rule can point to one person.
 - **Send with the installed `curl`, only on command.** No HTTP library, and no address in the code.
@@ -45,7 +45,7 @@ What European rules expect:
 - **No sharing at all.** The safest choice, but then the maintainer learns only from issues.
 - **An event log.** One append for each command, but it holds an ordered trace of someone's work and needs compaction.
 - **One file with all counts.** Needs a lock. A process that stops while it holds the lock makes every hook wait.
-- **A `[metrics]` table in `config.toml`.** The same parser reads a repo's `cz.toml`, so each key would need a rule that ignores the repo.
+- **A `[metrics]` table in `config.toml`.** The same parser reads a repo's `cz-rs.toml`, so each key would need a rule that ignores the repo.
 - **Weekly sending in the background.** Possible later. Without a server there is nothing to test it against, and a tool that opens connections by itself needs its own decision.
 
 ## Open: where shared counts go

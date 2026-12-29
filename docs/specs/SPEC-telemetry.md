@@ -14,7 +14,7 @@ Each test in `crates/cz-rs/tests/telemetry.rs`, and in `metrics.rs`, starts with
 
 ## Who decides
 - **U6** `DO_NOT_TRACK` and CI switch off counting and sharing, whatever the settings say. `0`, `false` and an empty value do not count as set.
-- **U7** A repo cannot turn on counting or sharing. The settings are not part of `cz.toml`.
+- **U7** A repo cannot turn on counting or sharing. The settings are not part of `cz-rs.toml`.
 
 ## Limits
 - **U8** Many processes can count at the same time, also from several worktrees, without losing an event.

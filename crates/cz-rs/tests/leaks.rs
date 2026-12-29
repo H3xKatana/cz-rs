@@ -76,7 +76,7 @@ impl Repo {
         out(&self.git(&["rev-parse", "HEAD"]))
     }
     fn user_config(&self, text: &str) {
-        self.write(".git/no-home/.config/cz/config.toml", text);
+        self.write(".git/no-home/.config/cz-rs/config.toml", text);
     }
     /// Puts a `gitleaks` on the path that prints this report.
     #[cfg(unix)]
@@ -430,7 +430,7 @@ fn l6_the_config_accepts_one_finding_in_one_commit() {
     let r = Repo::new();
     let bad = r.commit("a", &token());
     let place = format!("{}:a:1", &bad[..12]);
-    r.commit("cz.toml", &format!("[scan]\naccept = [\"{place}\"]\n"));
+    r.commit("cz-rs.toml", &format!("[scan]\naccept = [\"{place}\"]\n"));
     let shown = r.passes(&["scan", "--history"]);
     assert!(shown.contains(&format!("accepted in the config: {place}")));
     r.commit("a", &format!("{0}\n{0}\n", token()));
@@ -451,14 +451,14 @@ fn l6_words_kinds_and_paths_of_the_config() {
         format!("allow_words = [\"{stop}\"]"),
     ] {
         r.commit(
-            "cz.toml",
+            "cz-rs.toml",
             &format!("[scan]\n{config}\nallow_paths = [\"fixtures/\"]\n"),
         );
         let shown = r.passes(&["scan"]);
         assert!(shown.contains("accepted in the config: b:1"), "{shown}");
         assert!(shown.contains("not scanned: fixtures/"), "{shown}");
     }
-    r.commit("cz.toml", "[scan]\nallow_kinds = [\"gitlab-pat\"]\n");
+    r.commit("cz-rs.toml", "[scan]\nallow_kinds = [\"gitlab-pat\"]\n");
     r.fails(&["scan"], 1, "b:1");
     r.user_config("[scan]\nallow_words = [\"\"]");
     r.fails(&["scan"], 1, "allow_words needs 3 characters");
@@ -486,7 +486,7 @@ fn l6_a_repo_does_not_loosen_what_the_user_set() {
         (strict.clone(), &words),
     ] {
         let r = Repo::new();
-        r.commit("cz.toml", repo);
+        r.commit("cz-rs.toml", repo);
         r.add("x.py", &token());
         // What the user did not decide, the repo decides.
         r.passes(&["check"]);
@@ -503,7 +503,7 @@ fn l6_a_repo_does_not_loosen_what_the_user_set() {
     // More care than the user asks for is fine.
     let r = Repo::new();
     r.user_config("[rules]\nsecret = \"warn\"\n");
-    r.commit("cz.toml", "[rules]\nsecret = \"block\"\n");
+    r.commit("cz-rs.toml", "[rules]\nsecret = \"block\"\n");
     r.add("x.py", &token());
     r.fails(&["check"], 1, found);
 }
@@ -511,7 +511,7 @@ fn l6_a_repo_does_not_loosen_what_the_user_set() {
 #[test]
 fn l6_says_which_changes_the_config_skips() {
     let r = Repo::new();
-    r.commit("cz.toml", "[scan]\nallow_paths = [\"keys/\"]\n");
+    r.commit("cz-rs.toml", "[scan]\nallow_paths = [\"keys/\"]\n");
     for n in 0..7 {
         r.add(&format!("keys/{n}"), &token());
     }
@@ -531,7 +531,7 @@ fn l7_your_own_token_formats() {
     r.fails(&["check"], 1, "a:1: Acme key");
     // A repo adds formats and cannot weaken the user's.
     let repo = "\"acme_\" = { name = \"x\", length = 99 }\n\"corp_\" = { name = \"Corp key\", length = 20 }";
-    r.commit("cz.toml", &format!("[scan.tokens]\n{repo}\n"));
+    r.commit("cz-rs.toml", &format!("[scan.tokens]\n{repo}\n"));
     r.fails(&["scan"], 1, "a:1: Acme key");
     r.write("b", &format!("corp_{BODY}"));
     r.fails(&["scan"], 1, "b:1: Corp key");
@@ -648,7 +648,7 @@ fn l9_runs_gitleaks_for_its_own_rules_without_reporting_twice() {
         "{calls}"
     );
     // A repo cannot switch it off for the user.
-    r.commit("cz.toml", "[scan]\ngitleaks = false\n");
+    r.commit("cz-rs.toml", "[scan]\ngitleaks = false\n");
     r.fails(&["scan"], 1, "a:2: acme-key (gitleaks)");
     r.fake_gitleaks("echo 'FTL bad rule' >&2; exit 1");
     r.fails(&["check"], 1, "gitleaks failed: FTL bad rule");

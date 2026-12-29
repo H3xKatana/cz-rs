@@ -1,6 +1,6 @@
 # Jobs
 
-A job is a command that your repo runs at a git hook: a linter, a formatter, a test. Jobs live in `cz.toml` next to the other rules, so you do not need lefthook, husky with lint-staged, or pre-commit.
+A job is a command that your repo runs at a git hook: a linter, a formatter, a test. Jobs live in `cz-rs.toml` next to the other rules, so you do not need lefthook, husky with lint-staged, or pre-commit.
 
 ```toml
 [jobs.fmt]
@@ -17,7 +17,7 @@ run = "npm test"
 on = "pre-push"
 ```
 
-Commit `cz.toml`, then run `cz-rs setup` and `cz-rs approve` once in each clone. Git does not install hooks after a clone. In a Node project, `"prepare": "cz-rs setup || true"` in `package.json` does the first step.
+Commit `cz-rs.toml`, then run `cz-rs setup` and `cz-rs approve` once in each clone. Git does not install hooks after a clone. In a Node project, `"prepare": "cz-rs setup || true"` in `package.json` does the first step.
 
 ## Settings
 
@@ -46,11 +46,11 @@ Jobs with `fix` run first, one by one, in the order of their names. The others r
 
 Jobs are code from the repo on your machine, so none runs before you agreed. `cz-rs approve` shows them and asks. After that they run until one is added or changed. An agent cannot answer for you. The question covers the command, not the scripts that it calls.
 
-Jobs in your own `~/.config/cz/config.toml` run in every repo where you ran `cz-rs setup`, without a question.
+Jobs in your own `~/.config/cz-rs/config.toml` run in every repo where you ran `cz-rs setup`, without a question.
 
 ## Change jobs for yourself
 
-Write to `cz.toml` inside the git folder, usually `.git/cz.toml`. It cannot be committed, applies to all worktrees of this clone, and holds only jobs:
+Write to `cz-rs.toml` inside the git folder, usually `.git/cz-rs.toml`. It cannot be committed, applies to all worktrees of this clone, and holds only jobs:
 
 ```toml
 [jobs.test]
@@ -88,7 +88,7 @@ If `lefthook.yml` calls `cz-rs pre-commit`, `cz-rs commit-msg {1}` or `cz-rs pre
 cz-rs import > jobs.toml
 ```
 
-This prints the jobs of your lefthook configuration in our format, and one `not translated:` line for each option that has no counterpart. It changes nothing. Put the jobs that you want in `cz.toml` and commit it. Delete the lefthook files, then run `lefthook uninstall`, `cz-rs setup` and `cz-rs approve`.
+This prints the jobs of your lefthook configuration in our format, and one `not translated:` line for each option that has no counterpart. It changes nothing. Put the jobs that you want in `cz-rs.toml` and commit it. Delete the lefthook files, then run `lefthook uninstall`, `cz-rs setup` and `cz-rs approve`.
 
 lefthook itself reads the configuration, with `lefthook dump`. It comes from your `PATH` or `LEFTHOOK_BIN`. The one in the repo's `node_modules` is used only after you accepted lefthook with `cz-rs approve`. Without lefthook, `cz-rs import` can read only a single TOML or JSON file. For YAML, save the output of `lefthook dump --format json` to a file and name it: `cz-rs import <file>`.
 
@@ -117,7 +117,7 @@ lefthook itself reads the configuration, with `lefthook dump`. It comes from you
 | `interactive`, `use_stdin`, `follow`, `fail_text`, `output`, `colors`, `rc` | not supported |
 | `fail_on_changes` | not a setting. A job without `fix` always fails when it changes files being committed |
 | `extends`, `remotes` | their jobs, from `lefthook dump`. Not supported for a file |
-| `lefthook-local.yml` | `.git/cz.toml`. `import` prints both files as one |
+| `lefthook-local.yml` | `.git/cz-rs.toml`. `import` prints both files as one |
 | every other hook | not supported |
 | every other option | not supported, `import` names it |
 

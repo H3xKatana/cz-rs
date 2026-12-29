@@ -50,8 +50,8 @@ Only the labels in this table. Each one has a number per week, and nothing else.
 
 | File | Content |
 |---|---|
-| `~/.local/state/cz/metrics/<Monday>/<group>.<label>` | One dot for each event. `XDG_STATE_HOME` moves it |
-| `~/.config/cz/metrics.toml` | Your choices. It exists after you change one. `XDG_CONFIG_HOME` moves it |
+| `~/.local/state/cz-rs/metrics/<Monday>/<group>.<label>` | One dot for each event. `XDG_STATE_HOME` moves it |
+| `~/.config/cz-rs/metrics.toml` | Your choices. It exists after you change one. `XDG_CONFIG_HOME` moves it |
 | `CZ_REFUSED` in the repo's git folder | An empty file after a failed commit, to recognise the retry |
 
 Weeks start on Monday, in UTC. Counts older than 13 weeks are deleted. Your file system also keeps the time of the last event of each label.
@@ -59,7 +59,7 @@ Weeks start on Monday, in UTC. Counts older than 13 weeks are deleted. Your file
 When the home folder cannot be written, for example in an agent's sandbox, `cz-rs` works as usual and counts nothing.
 
 ```toml
-# ~/.config/cz/metrics.toml, with the defaults
+# ~/.config/cz-rs/metrics.toml, with the defaults
 record = true
 share = false
 address = ""

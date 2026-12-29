@@ -254,13 +254,15 @@ fn added<'a>(
     ];
     let names = repo.output(&[&list[..], &against].concat())?;
     let paths: Vec<&str> = names.split('\0').filter(|p| !p.is_empty()).collect();
-    if paths.contains(&"cz.toml") {
+    if paths.contains(&"cz-rs.toml") {
         // Once committed, a file with a mistake would stop every later commit.
         let text = match all {
-            true => fs::read_to_string(repo.root()?.join("cz.toml")).map_err(|e| e.to_string())?,
-            false => repo.output(&["show", ":cz.toml"])?,
+            true => {
+                fs::read_to_string(repo.root()?.join("cz-rs.toml")).map_err(|e| e.to_string())?
+            }
+            false => repo.output(&["show", ":cz-rs.toml"])?,
         };
-        crate::config::from_layers(&[("cz.toml".into(), text)])?;
+        crate::config::from_layers(&[("cz-rs.toml".into(), text)])?;
     }
     let mut report = Report::with_gitleaks(repo, config)?;
     if repo.has_ref("MERGE_HEAD") {
@@ -478,7 +480,7 @@ impl<'a> Report<'a> {
         let mut next = "";
         if !own.rules.is_empty() && !config.scan.gitleaks {
             missed.push(format!("the rules {}", own.rules.join(", ")));
-            next = ". To apply rules, install gitleaks and set `gitleaks = true` under [scan] in cz.toml";
+            next = ". To apply rules, install gitleaks and set `gitleaks = true` under [scan] in cz-rs.toml";
         }
         if !missed.is_empty() {
             let text = format!(

@@ -18,7 +18,7 @@ The guard lets a plain `git commit` run and leaves the check to the git hooks. I
 2. it would open an editor.
 3. the `pre-commit` and `commit-msg` hooks of `cz-rs` are not active there, or a step in the command line can switch them off.
 
-A repo chose our rules when it has a `cz.toml`, our agent file or our git hooks. The repo that the agent works in also counts when only a hook of its own brought us there. In every other repo, such as a test fixture, any message is fine.
+A repo chose our rules when it has a `cz-rs.toml`, our agent file or our git hooks. The repo that the agent works in also counts when only a hook of its own brought us there. In every other repo, such as a test fixture, any message is fine.
 
 The guard follows `cd`, `pushd` and `git -C` with a fixed path, or with a variable that the same line sets to one. When it cannot tell the folder, the commit runs, because the hooks there check it. Strict mode asks a person, as it does for `cz-rs commit`.
 

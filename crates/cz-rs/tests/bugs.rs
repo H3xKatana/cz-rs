@@ -86,7 +86,7 @@ impl Repo {
         self.git(&["add", "-f", "--", name]);
     }
     fn user_config(&self, text: &str) {
-        self.write(".git/no-home/.config/cz/config.toml", text);
+        self.write(".git/no-home/.config/cz-rs/config.toml", text);
     }
     fn ok(&self, args: &[&str]) {
         let o = self.cz(args);
@@ -235,51 +235,79 @@ fn s4_odd_file_names_are_checked() {
     }
 }
 
-// Rules in cz.toml
+// Rules in cz-rs.toml
 
 #[test]
-fn r11_an_uncommitted_cz_toml_changes_nothing_and_needs_a_person() {
+fn r11_an_uncommitted_cz_rs_toml_changes_nothing_and_needs_a_person() {
     let r = Repo::started();
     let add = "cz-rs commit -m 'chore: add rules'";
     assert_eq!(r.decide(add).0, "");
-    let chain = format!("echo \"rules.secret = 'off'\" > cz.toml && git add . && {add}");
+    let chain = format!("echo \"rules.secret = 'off'\" > cz-rs.toml && git add . && {add}");
     assert_eq!(r.decide(&chain).0, "deny");
-    r.write("cz.toml", "[rules]\nsecret = 'off'\n");
+    r.write("cz-rs.toml", "[rules]\nsecret = 'off'\n");
     assert_eq!(r.decide(add).0, "", "not part of this commit");
     let with_all = format!("git add -A && {add}");
-    assert!(r.decide(&with_all).1.contains("cz.toml"));
+    assert!(r.decide(&with_all).1.contains("cz-rs.toml"));
     r.add("a", &token());
     r.refused(&FIX, "GitHub token");
     r.git(&["rm", "-qf", "a"]);
-    r.git(&["add", "cz.toml"]);
-    assert!(r.decide(add).1.contains("cz.toml"));
+    r.git(&["add", "cz-rs.toml"]);
+    assert!(r.decide(add).1.contains("cz-rs.toml"));
     assert!(r
         .decide("git commit --amend --no-edit")
         .1
-        .contains("cz.toml"));
-    assert!(out(&r.cz(&["check"])).contains("cz.toml"));
+        .contains("cz-rs.toml"));
+    assert!(out(&r.cz(&["check"])).contains("cz-rs.toml"));
     r.ok(&["commit", "-m", "chore: add rules"]);
     r.add("a", &token());
     r.ok(&FIX);
 }
 
 #[test]
-fn r8_a_broken_cz_toml_cannot_lock_the_repo() {
+fn r8_the_config_of_commitizen_is_not_ours() {
+    let theirs = "[tool.commitizen]\nname = \"cz_conventional_commits\"\nversion = \"0.1.0\"\n";
+    let commit = "cz-rs commit -m 'chore: add a'";
+    for r in [Repo::new(), Repo::started()] {
+        r.ok(&SETUP);
+        r.write("cz.toml", theirs);
+        r.write(".git/cz.toml", theirs);
+        r.write(".git/no-home/.config/cz/config.toml", theirs);
+        for file in ["a", "cz.toml"] {
+            r.git(&["add", ".claude"]);
+            r.add(file, theirs);
+            assert_eq!(r.decide(commit).0, "", "{}", r.decide(commit).1);
+            let o = r.cz(&["commit", "-m", "chore: add a"]);
+            assert!(o.status.success(), "{}", err(&o));
+            assert_eq!((out(&o).lines().count(), err(&o)), (1, String::new()));
+        }
+        r.write("cz.toml", "changed\n");
+        for args in [["check"], ["doctor"]] {
+            let o = r.cz(&args);
+            let text = out(&o) + &err(&o);
+            assert!(!text.contains("cz.toml"), "{text}");
+        }
+        r.add("a", "changed\n");
+        r.ok(&FIX);
+    }
+}
+
+#[test]
+fn r8_a_broken_cz_rs_toml_cannot_lock_the_repo() {
     let r = Repo::started();
-    r.add("cz.toml", "tpyes = 1\n");
-    r.refused(&FIX, "cz.toml: ");
+    r.add("cz-rs.toml", "tpyes = 1\n");
+    r.refused(&FIX, "cz-rs.toml: ");
     // Committed some other way, a corrected copy is enough to get out.
     r.git(&["commit", "-qm", "chore: add rules"]);
     r.ok(&SETUP);
-    r.refused(&FIX, "cz.toml: ");
-    r.add("cz.toml", "max_header = 60\n");
+    r.refused(&FIX, "cz-rs.toml: ");
+    r.add("cz-rs.toml", "max_header = 60\n");
     r.ok(&FIX);
 }
 
 #[test]
 fn r8_an_empty_config_home_means_the_default_one() {
     let r = Repo::started();
-    r.write("cz/config.toml", "nonsense");
+    r.write("cz-rs/config.toml", "nonsense");
     let args = with(&["--dry-run"]);
     let o = r
         .command("cz-rs", &args)
@@ -584,7 +612,7 @@ fn i1_a_missing_identity_is_one_line_with_the_fix() {
 fn m3_strict_mode_keeps_the_rules_a_repo_switches_off() {
     let r = Repo::started();
     let off = "[rules]\nsecret = 'off'\npersonal-data = 'off'\nvague-subject = 'warn'\n";
-    r.add("cz.toml", off);
+    r.add("cz-rs.toml", off);
     r.git(&["commit", "-qm", "chore: add rules"]);
     r.add("a", &email());
     r.git(&["config", "remote.upstream.url", "https://github.com/a/b"]);
@@ -603,7 +631,7 @@ fn m3_strict_mode_keeps_the_rules_a_repo_switches_off() {
 #[test]
 fn r4_a_config_error_stays_within_the_budget() {
     let r = Repo::started();
-    r.add("cz.toml", "[rules]\ntpyes = 'off'\n");
+    r.add("cz-rs.toml", "[rules]\ntpyes = 'off'\n");
     r.git(&["commit", "-qm", "chore: add rules"]);
     let (decision, reason) = r.decide("cz-rs commit -m 'fix: a b'");
     assert!(decision == "deny" && reason.contains("tpyes"), "{reason}");

@@ -174,7 +174,7 @@ Default: `block`. An agent wants to run something that other people see, or that
 | `twine`, `python -m twine` | `upload` |
 | `docker`, `podman` | `push`, also for `image`, `manifest` and `compose`. A build with `--push` |
 | `cz-rs protect --apply` | always, also when this rule is `off` |
-| `cz-rs commit`, `cz-rs release --branch` | in strict mode, or when the commit contains a changed `cz.toml`. The same holds for a plain `git commit` |
+| `cz-rs commit`, `cz-rs release --branch` | in strict mode, or when the commit contains a changed `cz-rs.toml`. The same holds for a plain `git commit` |
 | `cz-rs finish`, `cz-rs trees clean --apply` | with `--discard-ignored`, when files that git cannot restore would be deleted. They ask for themselves |
 | `cz-rs pr`, `issue`, `ship`, `release --push`, `stack submit`, `stack land`, `queue add`, `queue remove` | always. They ask for themselves, with the exact text, also when a person runs them |
 
@@ -214,7 +214,7 @@ The guard refuses these commands from an agent, also inside chains, `bash -c`, `
 
 `git commit --no-edit`, `--dry-run` and `--help` are allowed. So are `git branch -d`, `git worktree list` and `prune`, and `git restore`.
 
-A push that breaks the [protected branches](configuration.md#protected-branches) of `cz.toml` is refused too.
+A push that breaks the [protected branches](configuration.md#protected-branches) of `cz-rs.toml` is refused too.
 
 A person can switch these refusals off for a while with [`cz-rs pause`](commands.md#cz-rs-pause). Skipping hooks, `cz-rs approve` and `cz-rs pause` stay refused.
 

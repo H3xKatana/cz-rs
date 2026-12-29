@@ -25,7 +25,7 @@ pub(super) struct Gitleaks {
     pub unread: Vec<String>,
 }
 
-/// `None` in a repo that has neither file. Like `cz.toml`, they count once they are committed.
+/// `None` in a repo that has neither file. Like `cz-rs.toml`, they count once they are committed.
 pub(super) fn load(repo: &Repo) -> Result<Option<Gitleaks>, String> {
     let list = [
         &["ls-tree", "--full-tree", "--name-only", "HEAD"],

@@ -24,7 +24,7 @@ pub fn protect(repo: &Repo, apply: bool) -> Result<i32, Error> {
         return Ok(0);
     }
     let Some(drift) = protect::compare(repo)? else {
-        println!("ok cz.toml protects no branch. To start, add [protect.main]");
+        println!("ok cz-rs.toml protects no branch. To start, add [protect.main]");
         return Ok(0);
     };
     for note in &drift.notes {
@@ -33,12 +33,12 @@ pub fn protect(repo: &Repo, apply: bool) -> Result<i32, Error> {
     let branches = drift.branches.join(", ");
     if drift.text.is_empty() {
         println!(
-            "ok {} has the rules from cz.toml for {branches}",
+            "ok {} has the rules from cz-rs.toml for {branches}",
             drift.slug
         );
         return Ok(0);
     }
-    print!("{} differs from cz.toml:\n{}", drift.slug, drift.text);
+    print!("{} differs from cz-rs.toml:\n{}", drift.slug, drift.text);
     for warning in &drift.warnings {
         eprintln!("warning: {warning}");
     }

@@ -127,9 +127,9 @@ impl World {
         fs::read_to_string(self.at("gh").join(format!("{call}.body"))).unwrap_or_default()
     }
     fn no_approval(&self) {
-        fs::create_dir_all(self.at("home/.config/cz")).unwrap();
+        fs::create_dir_all(self.at("home/.config/cz-rs")).unwrap();
         fs::write(
-            self.at("home/.config/cz/config.toml"),
+            self.at("home/.config/cz-rs/config.toml"),
             "[rules]\napproval = 'off'\n",
         )
         .unwrap();
@@ -263,7 +263,11 @@ fn p4_generated_files_do_not_count_and_a_reason_is_shown() {
     );
     let args = with(&PR, &["--title", "feat(api): add login"]);
     assert_eq!(w.cz(&args).0, 0);
-    w.commit("cz.toml", "[pr]\nmax_lines = 1\n", "chore: limit the size");
+    w.commit(
+        "cz-rs.toml",
+        "[pr]\nmax_lines = 1\n",
+        "chore: limit the size",
+    );
     assert!(w.cz(&args).1.contains("the limit is 1"));
     let (code, text) = w.cz(&with(&args, &["--size-reason", "One table, no logic"]));
     assert_eq!(code, 0, "{text}");

@@ -227,9 +227,9 @@ fn d5_hooks_in_the_users_own_config_count() {
 fn d7_config_and_author() {
     let m = Machine::new();
     m.setup("claude");
-    m.write("cz.toml", "max_haeder = 9");
-    has(&m.problem(), &["cz.toml", "max_haeder"]);
-    fs::remove_file(m.repo().join("cz.toml")).unwrap();
+    m.write("cz-rs.toml", "max_haeder = 9");
+    has(&m.problem(), &["cz-rs.toml", "max_haeder"]);
+    fs::remove_file(m.repo().join("cz-rs.toml")).unwrap();
     m.git(&["config", "user.name", "Claude Code"]);
     has(&m.problem(), &["is a coding agent", "git config user.name"]);
     m.git(&["config", "--unset", "user.name"]);

@@ -164,7 +164,7 @@ pub fn run(
 
 /// What became of a lefthook configuration.
 pub struct Import {
-    /// Jobs for `cz.toml`.
+    /// Jobs for `cz-rs.toml`.
     pub jobs: String,
     /// Where something was left out, and what.
     pub left: Vec<String>,

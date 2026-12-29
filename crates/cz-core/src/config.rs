@@ -391,7 +391,7 @@ pub(crate) fn user_dir() -> Option<PathBuf> {
     };
     let home = || dir("HOME").or_else(|| dir("USERPROFILE"));
     let base = dir("XDG_CONFIG_HOME").or_else(|| home().map(|h| h.join(".config")));
-    base.map(|d| d.join("cz"))
+    base.map(|d| d.join("cz-rs"))
 }
 
 /// The user's file, if there is one.
@@ -408,9 +408,9 @@ pub fn own() -> Result<Config, String> {
     from_layers(&own_layers()?)
 }
 
-/// Defaults, then the user's file, then the repo's `cz.toml`, then the jobs in `.git/cz.toml`.
+/// Defaults, then the user's file, then the repo's `cz-rs.toml`, then the jobs in `.git/cz-rs.toml`.
 ///
-/// A new or edited `cz.toml` applies once it is committed. Committing it needs approval, so an
+/// A new or edited `cz-rs.toml` applies once it is committed. Committing it needs approval, so an
 /// agent cannot loosen the rules it works under. Only before the first commit, or when the
 /// committed file cannot be read, does the one in the working tree count.
 pub fn load(repo: &Repo) -> Result<Config, String> {
@@ -444,39 +444,39 @@ pub fn load(repo: &Repo) -> Result<Config, String> {
     Ok(config)
 }
 
-/// The repo's `cz.toml` on its own, without what the user prefers.
+/// The repo's `cz-rs.toml` on its own, without what the user prefers.
 pub(crate) fn of_repo(repo: &Repo) -> Result<Config, String> {
     from_layers(&Vec::from_iter(repo_layer(repo)?))
 }
 
 fn repo_layer(repo: &Repo) -> Result<Option<(String, String)>, String> {
-    let valid = |text: &String| from_layers(&[("cz.toml".into(), text.clone())]).is_ok();
-    let mut rules = repo.output(&["show", "HEAD:cz.toml"]).ok();
+    let valid = |text: &String| from_layers(&[("cz-rs.toml".into(), text.clone())]).is_ok();
+    let mut rules = repo.output(&["show", "HEAD:cz-rs.toml"]).ok();
     let copy_counts = match &rules {
         Some(text) => !valid(text),
         None => !repo.has_ref("HEAD"),
     };
     if let (true, Ok(root)) = (copy_counts, repo.root()) {
-        let copy = read(&root.join("cz.toml"))?;
+        let copy = read(&root.join("cz-rs.toml"))?;
         let copy = copy.filter(|text| rules.is_none() || valid(text));
         rules = copy.or(rules);
     }
-    Ok(rules.map(|text| ("cz.toml".into(), text)))
+    Ok(rules.map(|text| ("cz-rs.toml".into(), text)))
 }
 
-/// Whether `cz.toml` differs from the committed one, or is new.
+/// Whether `cz-rs.toml` differs from the committed one, or is new.
 pub fn is_changed(repo: &Repo) -> bool {
     change(repo).is_some()
 }
 
-/// Whether a changed `cz.toml` is staged. `None` without a change.
+/// Whether a changed `cz-rs.toml` is staged. `None` without a change.
 pub(crate) fn change(repo: &Repo) -> Option<bool> {
     let status = [
         "status",
         "--porcelain",
         "--untracked-files=all",
         "--",
-        ":/cz.toml",
+        ":/cz-rs.toml",
     ];
     let status = repo.output(&status).ok().filter(|s| !s.is_empty())?;
     // `XY path`: X is the state of the index.
@@ -490,7 +490,7 @@ fn personal(repo: &Repo) -> Result<Option<(String, String)>, String> {
     let Ok(dir) = common_dir(repo) else {
         return Ok(None);
     };
-    let path = dir.join("cz.toml");
+    let path = dir.join("cz-rs.toml");
     let Some(text) = read(&path)? else {
         return Ok(None);
     };

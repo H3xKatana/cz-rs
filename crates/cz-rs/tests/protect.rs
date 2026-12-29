@@ -66,7 +66,7 @@ impl World {
         w.git(&["config", "user.email", "ann@example.com"]);
         w.git(&["remote", "add", "origin", "../acme/app.git"]);
         if !config.is_empty() {
-            w.commit("cz.toml", config);
+            w.commit("cz-rs.toml", config);
         }
         if !owners.is_empty() {
             w.commit(".github/CODEOWNERS", owners);
@@ -221,9 +221,9 @@ fn l1_c1_both_checks_are_off_until_someone_turns_them_on() {
         let before = w.agent("git push origin main");
         match strict {
             "user" => {
-                fs::create_dir_all(w.at("home/.config/cz")).unwrap();
+                fs::create_dir_all(w.at("home/.config/cz-rs")).unwrap();
                 let own = "mode = 'strict'\n";
-                fs::write(w.at("home/.config/cz/config.toml"), own).unwrap();
+                fs::write(w.at("home/.config/cz-rs/config.toml"), own).unwrap();
             }
             "upstream" => drop(w.git(&["remote", "add", "upstream", "../acme/app.git"])),
             _ => {}
@@ -334,9 +334,9 @@ fn l6_the_line_for_someone_elses_hook_leaves_it_its_input() {
 fn l3_the_users_own_file_cannot_be_loosened_by_a_repo() {
     let w = World::new("[protect.main]\npull_request = false\n", "");
     w.commit("a", "a");
-    fs::create_dir_all(w.at("home/.config/cz")).unwrap();
+    fs::create_dir_all(w.at("home/.config/cz-rs")).unwrap();
     let own = "[rules]\ncode-owner = 'block'\n[protect.main]\npull_request = true\n";
-    fs::write(w.at("home/.config/cz/config.toml"), own).unwrap();
+    fs::write(w.at("home/.config/cz-rs/config.toml"), own).unwrap();
     let (code, text) = w.try_git(&["push", "origin", "main"]);
     assert_ne!(code, 0);
     has(&text, &["only through a pull request"]);
@@ -509,9 +509,9 @@ fn r3_apply_needs_a_person_and_reads_back() {
         "",
     );
     // Turning approval off does not cover the server's safety settings.
-    fs::create_dir_all(w.at("home/.config/cz")).unwrap();
+    fs::create_dir_all(w.at("home/.config/cz-rs")).unwrap();
     fs::write(
-        w.at("home/.config/cz/config.toml"),
+        w.at("home/.config/cz-rs/config.toml"),
         "[rules]\napproval = 'off'\n",
     )
     .unwrap();
@@ -542,7 +542,7 @@ fn r3_apply_needs_a_person_and_reads_back() {
     assert_eq!(code, 0, "{text}");
     has(
         &text,
-        &["ok acme/app has the rules from cz.toml for main, release/*"],
+        &["ok acme/app has the rules from cz-rs.toml for main, release/*"],
     );
 }
 

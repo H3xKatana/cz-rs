@@ -191,7 +191,7 @@ fn r5_r7_git_hook_cleans_and_checks_direct_commits() {
 fn r8_repo_config_applies_and_typos_name_the_file() {
     let r = Repo::new();
     r.stage("a");
-    fs::write(r.path().join("cz.toml"), "[types]\nops = 'Operations'\n").unwrap();
+    fs::write(r.path().join("cz-rs.toml"), "[types]\nops = 'Operations'\n").unwrap();
     let args = [
         "commit",
         "--type",
@@ -201,8 +201,8 @@ fn r8_repo_config_applies_and_typos_name_the_file() {
         "--dry-run",
     ];
     assert_eq!(out(&r.cz(&args)), "ops: rotate logs");
-    fs::write(r.path().join("cz.toml"), "tpyes = 1\n").unwrap();
-    assert!(err(&r.cz(&args)).contains("cz.toml"));
+    fs::write(r.path().join("cz-rs.toml"), "tpyes = 1\n").unwrap();
+    assert!(err(&r.cz(&args)).contains("cz-rs.toml"));
 }
 
 #[test]
@@ -659,7 +659,7 @@ fn r9_undo_says_which_edited_plugin_it_kept() {
 #[test]
 fn r6_agent_hook_stays_small_on_long_commands() {
     let r = Repo::new();
-    r.write("cz.toml", "[protect.main]\npull_request = true\n");
+    r.write("cz-rs.toml", "[protect.main]\npull_request = true\n");
     for part in [
         "find -exec ",
         "sudo ",
@@ -692,7 +692,7 @@ fn r6_agent_hook_stays_small_on_long_commands() {
         "git -C a push; git -C b push; ",
         "gh api graphql -F query=@a; ",
         "echo > a; gh api graphql -F query=@a; ",
-        "sed -i x cz.toml; cz commit -a; ",
+        "sed -i x cz-rs.toml; cz commit -a; ",
         "echo a | bash; ",
         "eval git push; ",
         "echo 'echo a | bash' | bash; ",
@@ -752,7 +752,7 @@ impl Repo {
         common::answer(command, &["approve"], "Allow this once?", key)
     }
     fn user_config(&self, text: &str) {
-        self.write("no-home/.config/cz/config.toml", text);
+        self.write("no-home/.config/cz-rs/config.toml", text);
     }
 }
 
@@ -827,7 +827,7 @@ fn s4_risky_junk_and_large_files_block() {
 #[test]
 fn s6_allowed_paths_are_not_scanned() {
     let r = Repo::new();
-    r.add("cz.toml", "[scan]\nallow_paths = ['fixtures/']\n");
+    r.add("cz-rs.toml", "[scan]\nallow_paths = ['fixtures/']\n");
     r.add("fixtures/a.env", &token());
     let o = r.cz(&FIX);
     assert!(o.status.success(), "{}", err(&o));
@@ -940,18 +940,21 @@ fn m1_m2_contributing_upstream_is_strict() {
 fn m3_r11_a_repo_cannot_loosen_the_rules() {
     let r = Repo::new();
     r.user_config("mode = 'strict'\n");
-    r.add("cz.toml", "mode = 'normal'\n[rules]\napproval = 'off'\n");
+    r.add("cz-rs.toml", "mode = 'normal'\n[rules]\napproval = 'off'\n");
     let none = serde_json::json!({});
     assert_eq!(r.decide("git push", none.clone()).0, "deny");
     r.user_config("");
     assert_eq!(r.decide("git push", none.clone()).0, "deny");
     assert!(r.cz(&FIX).status.success());
     // An edit does nothing until it is committed, and committing it needs a person.
-    r.write("cz.toml", "[rules]\nvague-subject = 'off'\n");
+    r.write("cz-rs.toml", "[rules]\nvague-subject = 'off'\n");
     r.stage("a");
     assert!(!r.cz(&["commit", "-m", "fix: wip"]).status.success());
     let (decision, reason) = r.decide("cz-rs commit -am 'fix: tune rules'", none);
-    assert!(decision == "deny" && reason.contains("cz.toml"), "{reason}");
+    assert!(
+        decision == "deny" && reason.contains("cz-rs.toml"),
+        "{reason}"
+    );
 }
 
 #[test]

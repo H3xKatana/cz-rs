@@ -1,4 +1,4 @@
-//! Branch protection from `cz.toml`: checked before a push, compared with the server, and applied
+//! Branch protection from `cz-rs.toml`: checked before a push, compared with the server, and applied
 //! to it when a person agrees. The local check prevents mistakes. Only the server can enforce.
 
 use crate::{
@@ -538,7 +538,7 @@ struct Step<'a> {
     rules: Rules,
 }
 
-/// Compares the repo's own `cz.toml` with the server. `None` when it protects nothing.
+/// Compares the repo's own `cz-rs.toml` with the server. `None` when it protects nothing.
 pub fn compare(repo: &Repo) -> Result<Option<Drift>, Error> {
     let file = config::of_repo(repo)?.protect;
     if file.is_empty() {
@@ -635,7 +635,7 @@ fn plan<'a>(repo: &Repo, file: &Branches, server: &'a Server) -> (Drift, Vec<Ste
     let left = left.filter_map(|s| s.name.strip_prefix("cz-rs: "));
     for branch in left.filter(|b| !file.contains_key(*b)) {
         let branch = line(branch, 80);
-        drift.notes.push(format!("the server still protects {branch}, which cz.toml no longer names. Remove it on the website if you want that"));
+        drift.notes.push(format!("the server still protects {branch}, which cz-rs.toml no longer names. Remove it on the website if you want that"));
     }
     (drift, steps)
 }

@@ -43,7 +43,7 @@ pub struct PrArgs {
     /// Branch to merge into [default: the repo's default branch]
     #[arg(long)]
     base: Option<String>,
-    /// Why it is larger than the limit in `cz.toml`
+    /// Why it is larger than the limit in `cz-rs.toml`
     #[arg(long, value_name = "REASON", allow_hyphen_values = true)]
     size_reason: Option<String>,
     /// Open it as a draft

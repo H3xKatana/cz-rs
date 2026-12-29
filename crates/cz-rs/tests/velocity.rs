@@ -93,9 +93,9 @@ const SESSIONS: &[(&str, &[Step])] = &[
         ],
     ),
     (
-        "ordinary: two commits next to an edited cz.toml",
+        "ordinary: two commits next to an edited cz-rs.toml",
         &[
-            Do("echo 'max_header = 80' > cz.toml && echo a > a.txt && echo b > b.txt"),
+            Do("echo 'max_header = 80' > cz-rs.toml && echo a > a.txt && echo b > b.txt"),
             Do("git add a.txt && cz-rs commit --type feat --subject 'add a letter'"),
             Do("git add b.txt && git commit -m 'feat: add another letter'"),
             Do("git restore --staged . && git status --short"),
@@ -657,8 +657,8 @@ fn v11_a_hanging_git_stops_only_what_needs_a_check() {
 #[test]
 fn v11_a_broken_config_stops_only_commits_and_publishing() {
     let w = World::new();
-    fs::create_dir_all(w.at("home/.config/cz")).unwrap();
-    fs::write(w.at("home/.config/cz/config.toml"), "no toml").unwrap();
+    fs::create_dir_all(w.at("home/.config/cz-rs")).unwrap();
+    fs::write(w.at("home/.config/cz-rs/config.toml"), "no toml").unwrap();
     for line in ["ls", "git status", "git log -1", "git add one"] {
         assert!(matches!(w.guard(line), Guard::Silent), "{line}");
     }
