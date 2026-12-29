@@ -315,6 +315,8 @@ A new worktree gets the agent hooks that the other folders have, and the files f
 
 Merges the base into the current branch. It never rebases. On a conflict it exits 1, names the files, and prints the command to go on and the one to go back.
 
+Like `git merge`, it replaces an ignored file here when the base has started to track a file of that name. Git keeps no copy of yours.
+
 | Option | Meaning |
 |---|---|
 | `--offline` | Do not fetch. Use the last known state of the remote |
