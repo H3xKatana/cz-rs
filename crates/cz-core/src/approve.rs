@@ -3,7 +3,9 @@
 use crate::{git::at, scan, Config, Error, Finding, Level, Repo};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::hash_map::DefaultHasher,
     fs::{self, File},
+    hash::{Hash, Hasher},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -120,11 +122,14 @@ pub fn ask(repo: &Repo, command: &str) -> Result<(), Error> {
 }
 
 /// What a command depends on besides the commit and its own text: where the remotes lead, what is
-/// in the files it names, and the commit in each folder when it enters several.
+/// in the files it names, the refs it pushes besides `HEAD`, and the commit in each folder when it
+/// enters several.
 pub(crate) fn subject(
     base: &Repo,
     places: &[Repo],
     pushes: bool,
+    tags: bool,
+    sent: &[(String, String)],
     files: &[PathBuf],
 ) -> Vec<String> {
     let mut about = Vec::new();
@@ -152,6 +157,26 @@ pub(crate) fn subject(
             }
         }
     }
+    for (name, commit) in sent {
+        about.push(format!("{PUSHES}{commit} as {name}"));
+    }
+    for place in places.iter().filter(|_| tags) {
+        let list = [
+            "for-each-ref",
+            "--format=%(objectname) %(refname:short)",
+            "refs/tags",
+        ];
+        let list = place.output(&list).unwrap_or_default();
+        // More would not be read.
+        about.extend(list.lines().take(20).map(|tag| format!("tag {tag}")));
+        let mut state = DefaultHasher::new();
+        list.hash(&mut state);
+        about.push(format!(
+            "all {} tags, state {:x}",
+            list.lines().count(),
+            state.finish()
+        ));
+    }
     for file in files {
         if let Some(state) = base.path_to(file).and_then(|path| state(base, &path)) {
             about.push(format!("file {}: {state}", file.display()));
@@ -176,7 +201,7 @@ fn state(repo: &Repo, path: &Path) -> Option<String> {
     Some(format!("content {}", hash.ok()?.get(..12)?))
 }
 
-fn without_login(url: &str) -> String {
+pub(crate) fn without_login(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else {
         return url.into();
     };
@@ -299,6 +324,9 @@ pub fn grant(repo: &Repo, shown: &[Request]) -> Result<(), Error> {
     })
 }
 
+/// Starts the line about a pushed commit that is not checked out.
+const PUSHES: &str = "pushes ";
+
 /// What the person should look at before deciding.
 pub struct Context {
     pub branch: String,
@@ -307,21 +335,29 @@ pub struct Context {
     pub findings: Vec<Finding>,
 }
 
-pub fn context(repo: &Repo, config: &Config) -> Result<Context, Error> {
-    let list = [
-        "log",
-        "--format=%h %an: %s",
-        "-n",
-        "21",
-        "HEAD",
-        "--not",
-        "--remotes",
-    ];
+pub fn context(repo: &Repo, config: &Config, shown: &[Request]) -> Result<Context, Error> {
+    let about = shown.iter().flat_map(|r| &r.about);
+    let mut tips = vec!["HEAD"];
+    for commit in about.filter_map(|line| line.strip_prefix(PUSHES)?.split(' ').next()) {
+        if !tips.contains(&commit) {
+            tips.push(commit);
+        }
+    }
+    let list = ["log", "--format=%h %an: %s", "-n", "21"];
+    let list = [&list[..], &tips, &["--not", "--remotes"]].concat();
     let log = repo.output(&list).unwrap_or_default();
+    let mut findings = Vec::new();
+    for tip in tips {
+        for found in scan::unpushed_from(repo, config, tip)? {
+            if !findings.contains(&found) {
+                findings.push(found);
+            }
+        }
+    }
     let commits = log.lines().map(String::from).collect();
     Ok(Context {
         branch: repo.output(&["branch", "--show-current"])?,
         commits,
-        findings: scan::unpushed(repo, config)?,
+        findings,
     })
 }

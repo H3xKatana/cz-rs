@@ -475,6 +475,16 @@ fn a5_an_agent_needs_approval_of_the_exact_text() {
     ] {
         assert!(shown.contains(part), "{part}: {shown}");
     }
+    // So is another address behind the same remote.
+    let push_to = |url: &str| w.git(&["config", "remote.origin.pushurl", url]);
+    push_to("https://me:hidden@other.example.com/acme/app.git");
+    w.cz(&PR);
+    let shown = w.terminal(&["approve"], "Allow this once?", "n", false);
+    assert!(
+        shown.contains("to acme/app (https://other.example.com/acme/app.git)"),
+        "{shown}"
+    );
+    w.git(&["config", "--unset", "remote.origin.pushurl"]);
     // Another text is another request.
     let other = ["pr", "--tested", "not at all, no time"];
     assert_eq!(w.cz(&other).0, 5);

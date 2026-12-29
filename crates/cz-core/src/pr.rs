@@ -106,6 +106,8 @@ pub(crate) struct Head {
     remote: String,
     owner: String,
     pub slug: String,
+    /// The address that a push goes to, without a login.
+    to: String,
 }
 
 impl Target {
@@ -138,7 +140,9 @@ impl Target {
         let (owner, name) = slug_of(repo, self.host, &remote).ok_or_else(|| {
             format!("remote {remote:?} is missing. Run: git remote add {remote} <url>")
         })?;
+        let to = repo.output(&["remote", "get-url", "--push", &remote])?;
         Ok(Head {
+            to: approve::without_login(&to),
             remote,
             slug: format!("{owner}/{name}"),
             owner,
@@ -306,11 +310,12 @@ impl Step {
         if let Some(commits) = self.push {
             let _ = writeln!(
                 text,
-                "push {} of {} at {:.10} to {}",
+                "push {} of {} at {:.10} to {} ({})",
                 count(commits, "commit"),
                 self.branch,
                 self.sha,
-                self.head.slug
+                self.head.slug,
+                self.head.to
             );
         }
         let draft = if self.draft { "draft " } else { "" };

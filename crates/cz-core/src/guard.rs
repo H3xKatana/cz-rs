@@ -86,6 +86,7 @@ pub(crate) fn stops(command: &str) -> Option<Stop> {
 }
 
 /// A `git push` in a command line.
+#[derive(PartialEq)]
 pub(crate) struct Push {
     /// The folder it runs in, seen from where the command line starts.
     pub dir: PathBuf,
@@ -389,10 +390,14 @@ fn read_plan(command: &str, start: Option<PathBuf>, depth: usize, plan: &mut Pla
         let ours = name != "git";
         match git.sub {
             "switch" | "checkout" | "branch" | "rebase" | "merge" => plan.moved = true,
-            "push" => plan.pushes.extend(place.map(|dir| Push {
-                dir,
-                args: git.given.to_vec(),
-            })),
+            "push" => {
+                let args = git.given.to_vec();
+                match place.map(|dir| Push { dir, args }) {
+                    Some(push) if plan.pushes.contains(&push) => {}
+                    Some(push) if plan.pushes.len() < MAX_PUSHES => plan.pushes.push(push),
+                    _ => plan.unclear = true,
+                }
+            }
             _ => {}
         }
         match git.sub {
@@ -533,6 +538,8 @@ fn writes(name: &str, args: &[String], command: &Simple, file: &str) -> bool {
 const MAX_PATH: usize = 1000;
 /// Files that one approval covers.
 const MAX_FILES: usize = 100;
+/// Each push costs a few git processes.
+const MAX_PUSHES: usize = 20;
 /// Checking a folder costs a few git processes.
 const MAX_PLACES: usize = 4;
 
@@ -2653,6 +2660,9 @@ mod tests {
             "env -C a git push",
             "export GIT_DIR=x; git push",
             "git submodule foreach 'git push'",
+            &(0..30)
+                .map(|n| format!("git push o b{n};"))
+                .collect::<String>(),
             "git -C \"$X\" push",
             "git --git-dir x push",
             "GIT_DIR=x git push",

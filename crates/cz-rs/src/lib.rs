@@ -843,7 +843,7 @@ fn approve(repo: &Repo) -> Result<i32, Error> {
     if requests.is_empty() {
         return Ok(0);
     }
-    let context = approve::context(repo, &config)?;
+    let context = approve::context(repo, &config, &requests)?;
     let branch = match context.branch.as_str() {
         "" => "on no branch (detached HEAD)".to_string(),
         name => format!("on branch {name}"),

@@ -168,9 +168,12 @@ Shows what an agent asked to do and asks for a yes or no. It needs a terminal th
 
 It shows the exact command, the branch, up to 21 commits that no remote has, and what the scanner finds in them. It also shows what the command depends on, and a change of it needs a new yes:
 
-- for a push, the push address of each remote, without a login
+- for a push, the push address of each remote, without a login, and the commit of each ref that is not checked out. Their commits are listed and scanned too
+- for a push of all tags, how many there are and a short state of them
 - for each file the command names, up to 100, a short hash of its content (over 10 MB, its size and time)
 - when the command enters several folders, the commit and branch in each
+
+It cannot cover a command whose folder the text does not say, such as `cd "$DIR" && git push`. The agent is told to write the path out.
 
 A request is kept in the repo that the command enters. After `cd ../api && git push`, run `cz-rs -C ../api approve`. The agent is told the exact line.
 

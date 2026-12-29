@@ -981,6 +981,9 @@ fn an_approval_covers_the_files_a_command_names() {
         ("gh api repos/a/b/issues -F body=@sub/n.md", "sub/n.md"),
         ("gh api repos/a/b/issues --input sub/n.md", "sub/n.md"),
         ("cat sub/n.md | gh issue comment 1 -F -", "sub/n.md"),
+        ("gh issue comment 1 -F - < sub/n.md", "sub/n.md"),
+        ("gh pr comment 1 --body \"$(cat sub/n.md)\"", "sub/n.md"),
+        ("cd sub && gh pr comment 1 -b \"$(< n.md)\"", "sub/n.md"),
     ] {
         r.write(file, "one");
         assert_eq!(r.decide(command, codex()).0, "deny", "{command}");
@@ -1115,4 +1118,44 @@ fn an_unclear_folder_is_said_and_never_approved() {
     assert_eq!(here.decide(commit, claude()).0, "");
     here.user_config("mode = 'strict'\n");
     assert_eq!(here.decide(commit, claude()).0, "ask");
+}
+
+#[test]
+fn an_approval_to_push_covers_refs_that_are_not_checked_out() {
+    let codex = || json!({"turn_id": "t"});
+    let (r, remote) = (Repo::new(), TempDir::new().unwrap());
+    let url = remote.path().to_str().unwrap();
+    r.git(&["init", "-q", "--bare", url]);
+    r.git(&["remote", "add", "origin", url]);
+    r.git(&["push", "-q", "origin", "main"]);
+    r.git(&["branch", "feat/x"]);
+    // Commits on feat/x while main stays checked out.
+    let commit = |subject: &str| {
+        let tree = "feat/x^{tree}";
+        let made = r.git(&["commit-tree", tree, "-p", "feat/x", "-m", subject]);
+        r.git(&["update-ref", "refs/heads/feat/x", &out(&made)]);
+    };
+    for (at, command) in [
+        "git push origin feat/x",
+        "git push origin HEAD:main feat/x",
+        "git push --all origin",
+    ]
+    .iter()
+    .enumerate()
+    {
+        commit(&format!("feat: shown {at}"));
+        assert_eq!(r.decide(command, codex()).0, "deny", "{command}");
+        let shown = r.approve("y");
+        assert!(shown.contains(&format!("feat: shown {at}")), "{shown}");
+        commit("feat: added after the yes");
+        assert_eq!(r.decide(command, codex()).0, "deny", "{command}");
+        r.approve("y");
+        assert_eq!(r.decide(command, codex()).0, "", "{command}");
+    }
+    r.git(&["tag", "v1"]);
+    r.decide("git push --tags", codex());
+    let shown = r.approve("y");
+    assert!(shown.contains("all 1 tags"), "{shown}");
+    r.git(&["tag", "v2"]);
+    assert_eq!(r.decide("git push --tags", codex()).0, "deny");
 }

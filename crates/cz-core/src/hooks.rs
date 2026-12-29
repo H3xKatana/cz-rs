@@ -17,6 +17,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+/// Options of `git push` that send tags without naming them.
+const TAGS: &[&str] = &["--tags", "--follow-tags", "--mirror"];
 /// What counting may take after the answer is out.
 const COUNTING: Duration = Duration::from_millis(500);
 
@@ -242,7 +244,17 @@ fn review(repo: &Repo, event: &serde_json::Value, refused: &mut Option<Rule>) ->
         Err(found) => return deny(found.rule, &found.text),
         Ok(warning) => warning.map_or(String::new(), |text| format!(". Note: {text}")),
     };
-    let about = || approve::subject(&base, &places, pushes, &plan.files);
+    let sent = || {
+        let pushes = plan.pushes.iter();
+        let sent = pushes.filter_map(|p| Some(protect::sent(&base.enter(&p.dir)?, &p.args)));
+        sent.flatten().collect::<Vec<_>>()
+    };
+    let tags = plan
+        .pushes
+        .iter()
+        .flat_map(|p| &p.args)
+        .any(|a| TAGS.contains(&a.as_str()));
+    let about = || approve::subject(&base, &places, pushes, tags, &sent(), &plan.files);
     if config.rules.approval == Level::Off
         || (known.is_some() && approve::take_about(&repo, command, about).unwrap_or(false))
     {

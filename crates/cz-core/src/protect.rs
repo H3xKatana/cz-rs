@@ -416,6 +416,15 @@ pub(crate) fn agent_push(
     Ok(warning)
 }
 
+/// The refs besides `HEAD` that this push sends, each with its commit. A ref that the arguments do
+/// not name one by one is not among them, as with `--tags`.
+pub(crate) fn sent(repo: &Repo, args: &[String]) -> Vec<(String, String)> {
+    let (_, updates) = targets(repo, args).unwrap_or_default();
+    let head = repo.head();
+    let sent = updates.into_iter().filter_map(|u| Some((u.branch, u.new?)));
+    sent.filter(|(_, commit)| *commit != head).collect()
+}
+
 /// Remote and branches named by the arguments of `git push`.
 fn targets(repo: &Repo, args: &[String]) -> Option<(String, Vec<Update>)> {
     let mut words = Vec::new();
