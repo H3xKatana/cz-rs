@@ -942,14 +942,102 @@ pub(crate) fn merge_state(
     log.extend(paths.iter().map(String::as_str));
     // Later commits in the base may change the same lines, so each state of the base is asked:
     // when merging the branch into it changes nothing, it already had all of it.
+    let trial = Trial::new(repo)?;
+    let mut states = None;
     for line in repo.output(&log)?.lines() {
         let (commit, tree) = line.split_once(' ').ok_or_else(not_merged)?;
-        let merged = repo.output(&["merge-tree", "--write-tree", commit, tip]);
-        if merged.is_ok_and(|m| m == tree) {
+        if trial.merge(commit, tip).as_deref() != Some(tree) {
+            continue;
+        }
+        let states = match &states {
+            Some(states) => states,
+            None => states.insert(trial.states(&fork, tip)?),
+        };
+        // That compares only where the branch started and ended. A line that it changed and then
+        // changed back is not in there, and an earlier merge may have brought the first change.
+        if states
+            .iter()
+            .all(|s| trial.has_all_since(s, commit, tree, tip))
+        {
             return Ok(Merge::Into(commit.into()));
         }
     }
     Ok(Merge::No(not_merged()))
+}
+
+/// Merges that touch neither the index nor any file.
+struct Trial<'a> {
+    repo: &'a Repo,
+    /// Options for git before the command.
+    options: Vec<String>,
+}
+
+impl<'a> Trial<'a> {
+    fn new(repo: &'a Repo) -> Result<Self, String> {
+        // `commit-tree` needs a name, and nobody ever sees these commits.
+        let mut options = vec![
+            "user.name=cz-rs".into(),
+            "user.email=cz-rs@localhost".into(),
+        ];
+        // A merge driver may throw away one side. When all of them fail, so does the merge, and
+        // the branch counts as not merged.
+        let drivers = [
+            "config",
+            "--name-only",
+            "--get-regexp",
+            r"^merge\..*\.driver$",
+        ];
+        let drivers = repo.output(&drivers).unwrap_or_default();
+        options.extend(drivers.lines().map(|key| format!("{key}=false")));
+        let options = options.into_iter().flat_map(|o| ["-c".into(), o]).collect();
+        Ok(Self { repo, options })
+    }
+
+    fn git(&self, args: &[&str]) -> Option<String> {
+        let options = self.options.iter().map(String::as_str);
+        let args: Vec<_> = options.chain(args.iter().copied()).collect();
+        self.repo.output(&args).ok()
+    }
+
+    /// The tree of this merge, or `None` when it has conflicts.
+    fn merge(&self, ours: &str, theirs: &str) -> Option<String> {
+        self.git(&["merge-tree", "--write-tree", ours, theirs])
+    }
+
+    /// A commit with this content, based on another commit.
+    fn commit(&self, tree: &str, parent: &str) -> Option<String> {
+        self.git(&["commit-tree", tree, "-p", parent, "-m", "trial"])
+    }
+
+    /// Every state the branch had before its last one, as commits. A state from before the base
+    /// was merged into the branch gets that part of the base too, so that only the branch's own
+    /// work differs from `tip`.
+    fn states(&self, fork: &str, tip: &str) -> Result<Vec<String>, String> {
+        let own = self.repo.output(&["rev-list", tip, &format!("^{fork}")])?;
+        let after = format!("{fork}..{tip}");
+        let after = self.repo.output(&["rev-list", "--ancestry-path", &after])?;
+        let after: BTreeSet<_> = after.lines().collect();
+        let updated = |state: &str| {
+            let tree = self.merge(fork, state)?;
+            self.commit(&tree, fork)
+        };
+        let own = own.lines().filter(|c| *c != tip);
+        Ok(own
+            .map(|state| match after.contains(state) {
+                true => state.into(),
+                false => updated(state).unwrap_or(state.into()),
+            })
+            .collect())
+    }
+
+    /// Whether this commit of the base already has what the branch changed since `state`.
+    fn has_all_since(&self, state: &str, commit: &str, tree: &str, tip: &str) -> bool {
+        // Both sides get `state` as their only common ancestor.
+        let side = |commit: &str| self.commit(&format!("{commit}^{{tree}}"), state);
+        let sides = side(commit).zip(side(tip));
+        let merged = sides.and_then(|(base, branch)| self.merge(&base, &branch));
+        merged.as_deref() == Some(tree)
+    }
 }
 
 pub fn finish(

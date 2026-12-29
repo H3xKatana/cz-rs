@@ -37,7 +37,7 @@ These names hide git aliases of the same name. `git <alias>` still runs them.
 - **F9** On conflict it exits 1, names the files, and gives the command to continue and the command to go back.
 
 ## Finish
-- **F10** A branch is merged only when that is proven: its last commit is in the base, or the base at some commit already contained every change of the branch. The second covers squash and rebase merges. A branch without commits of its own is kept: an agent may just have started it.
+- **F10** A branch is merged only when that is proven: its last commit is in the base, or the base at some commit already contained every change of the branch. The second covers squash and rebase merges, and it is asked for each state the branch ever had: a line that was merged and that the branch then changed back counts as not merged. Merge drivers of the user do not count as proof, and any doubt means not merged. A branch without commits of its own is kept: an agent may just have started it.
 - **F10a** `--all` keeps a merged worktree that someone may still work in: a commit or switch there within the last day, or made within it, or a running process whose working folder is inside, where the system shows it (Linux, processes of the same user). It says which. Naming the branch removes it.
 - **F11** Kept with the reason: a dirty worktree, a locked worktree, commits that are not in the base, the base itself, and edits hidden with `skip-worktree` or `assume-unchanged`.
 - **F12** Ignored files are lost with a worktree, so they keep it, and their names are listed, never their content. Dependency and build folders and caches do not count. A log does. `--discard-ignored` removes them too.

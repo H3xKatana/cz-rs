@@ -480,6 +480,81 @@ fn f10_only_proven_merges_count() {
 }
 
 #[test]
+fn f10b_work_after_a_squash_merge_is_kept() {
+    let w = World::new();
+    w.save(
+        &w.app(),
+        "on",
+        "debug=0\n\n\n\nend\n",
+        "chore: add settings",
+    );
+    w.save(&w.app(), "NOTES.md", "base\n", "docs: add notes");
+    w.save(
+        &w.app(),
+        ".gitattributes",
+        "NOTES.md merge=ours\n",
+        "chore: keep our notes",
+    );
+    w.git(&["config", "merge.ours.driver", "true"]);
+    w.git(&["push", "-q"]);
+    for name in ["back", "leak", "part", "again", "synced", "ours"] {
+        w.ok(&["start", &format!("feat/{name}"), "-w"]);
+    }
+    // Merged, then a part is taken back.
+    let dir = w.tree("feat-back");
+    w.save(&dir, "feature", "x\n", "feat: add feature");
+    w.save(&dir, "on", "debug=1\n\n\n\nend\n", "feat: turn it on");
+    w.squash("feat/back");
+    w.save(&dir, "on", "debug=0\n\n\n\nend\n", "fix: turn it off again");
+    // The first commit alone was merged, and a file of it is gone since.
+    let dir = w.tree("feat-leak");
+    w.save(&dir, "leak", "x\n", "feat: add leak");
+    w.save(&dir, "leak2", "x\n", "feat: add leak2");
+    w.squash("feat/leak");
+    w.git_in(&dir, &["rm", "-q", "leak"]);
+    w.git_in(&dir, &["commit", "-qm", "fix: remove leak"]);
+    // Merged twice. The second squash has the new line, and the base keeps the old one.
+    let dir = w.tree("feat-part");
+    w.save(&dir, "part", "debug=1\n\n\n\nend\n", "feat: add part");
+    w.squash("feat/part");
+    w.save(&dir, "part", "debug=0\n\n\n\nend\n", "fix: turn it off");
+    w.upstream("part", "debug=1\n\n\n\nend\n\n");
+    // Never merged, and the driver says that the base has it all.
+    let dir = w.tree("feat-ours");
+    w.save(
+        &dir,
+        "NOTES.md",
+        "of the branch\n",
+        "docs: add to the notes",
+    );
+    w.upstream("NOTES.md", "of the base\n");
+    // Merged as a whole after a line changed twice.
+    let dir = w.tree("feat-again");
+    w.save(&dir, "again", "1\n", "feat: add again");
+    w.save(&dir, "again", "2\n", "fix: change again");
+    w.squash("feat/again");
+    // The same, with a sync in between and more work on the same file of the base around it.
+    let dir = w.tree("feat-synced");
+    w.save(&dir, "synced", "1\n", "feat: add synced");
+    w.upstream("base", "one\ntwo\nthree\nfour\n");
+    w.ok_in(&dir, &["sync"]);
+    w.save(&dir, "synced", "2\n", "fix: change synced");
+    w.upstream("base", "one\ntwo\nthree\nfive\n");
+    w.squash("feat/synced");
+
+    for name in ["back", "leak", "part", "ours"] {
+        let text = w.no(&["finish", &format!("feat/{name}")]);
+        assert!(text.contains("commits are not merged"), "{text}");
+    }
+    for name in ["again", "synced"] {
+        let text = w.ok(&["finish", &format!("feat/{name}")]);
+        assert!(text.contains("removed"), "{text}");
+    }
+    let text = w.ok(&["trees"]);
+    assert_eq!(text.matches(", not merged").count(), 4, "{text}");
+}
+
+#[test]
 fn f10_merge_commits_rebases_and_fast_forwards_count() {
     let w = World::new();
     let app = w.app();
