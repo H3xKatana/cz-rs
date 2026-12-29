@@ -166,6 +166,47 @@ pub(crate) fn marked(
     Ok(added(repo, config, git_args)?.marked)
 }
 
+/// The words between options of `git commit` that are neither options nor their values, so git
+/// takes them for paths or patterns.
+fn words(options: &[String]) -> Vec<&str> {
+    let valued = [
+        "--message",
+        "--file",
+        "--author",
+        "--date",
+        "--template",
+        "--cleanup",
+        "--reuse-message",
+        "--reedit-message",
+        "--fixup",
+        "--squash",
+        "--trailer",
+        "--pathspec-from-file",
+    ];
+    let mut found = Vec::new();
+    let mut options = options.iter();
+    while let Some(word) = options.next() {
+        let takes_next = match word.strip_prefix('-') {
+            None => {
+                found.push(word.as_str());
+                false
+            }
+            // Git accepts the start of a long name too.
+            Some(long) if long.starts_with('-') => {
+                valued.iter().any(|v| v.starts_with(word.as_str()))
+            }
+            // Of `-am`, the `m` takes the next word. Of `-mtext`, the rest is the value.
+            Some(short) => short
+                .find(['m', 'F', 'C', 'c', 't', 'u', 'S'])
+                .is_some_and(|at| at + 1 == short.len() && !short.ends_with(['u', 'S'])),
+        };
+        if takes_next {
+            options.next();
+        }
+    }
+    found
+}
+
 fn added<'a>(
     repo: &'a Repo,
     config: &'a Config,
@@ -173,17 +214,14 @@ fn added<'a>(
 ) -> Result<Report<'a>, String> {
     let split = git_args.iter().position(|a| a == "--");
     let (options, after) = git_args.split_at(split.unwrap_or(git_args.len()));
-    let mut only: Vec<&str> = after.iter().skip(1).map(String::as_str).collect();
-    if options.iter().any(|a| !a.starts_with('-')) {
-        let prefix = repo.output(&["rev-parse", "--show-prefix"])?;
-        let dir = repo.root()?.join(prefix);
-        let exists = |a: &&String| !a.starts_with('-') && dir.join(a).symlink_metadata().is_ok();
-        only.extend(options.iter().filter(exists).map(String::as_str));
-    }
+    let mut only = words(options);
+    only.extend(after.iter().skip(1).map(String::as_str));
     let has = |long: &str, short| {
         options.iter().any(|a| a == long) || has_short("commit", options, short)
     };
-    let include = has("--include", 'i');
+    // `git diff` cannot read a list of paths, so then every change is scanned.
+    let listed = |a: &String| a.starts_with("--pathspec-from");
+    let include = has("--include", 'i') || options.iter().any(listed);
     if include {
         only.clear();
     }

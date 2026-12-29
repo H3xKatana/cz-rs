@@ -176,6 +176,33 @@ fn l1_reads_what_a_merge_adds_by_itself() {
 }
 
 #[test]
+fn l1_reads_every_path_that_the_commit_takes() {
+    for args in [
+        &["a*"][..],
+        &[":/a"],
+        &["--", "a*"],
+        &["--author", "T <t@example.com>", "a*"],
+        &["--auth", "a.txt", "a*"],
+        &["--pathspec-from-file=list"],
+        &["--pathspec-from-file", "list"],
+    ] {
+        let r = Repo::new();
+        r.commit("a", "1\n");
+        r.write("a", &token());
+        r.write("list", "a\n");
+        let args = [&FIX[..], &["--"], args].concat();
+        r.fails(&args, 1, "a:1: GitHub token");
+    }
+    // The value of an option is not a path.
+    let r = Repo::new();
+    r.commit("a", "1\n");
+    r.write("a", &token());
+    r.add("b", "1\n");
+    let date = ["--", "--date", "2026-01-01T00:00:00", "--trailer", "a: a"];
+    r.passes(&[&FIX[..], &date].concat());
+}
+
+#[test]
 fn l2_says_when_a_secret_was_pushed() {
     let r = Repo::new();
     let remote = TempDir::new().unwrap();
