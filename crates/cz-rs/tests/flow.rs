@@ -1790,3 +1790,82 @@ fn many_agents_start_finish_and_look_at_once() {
     let files = w.remote(&["ls-tree", "--name-only", "main"]);
     assert_eq!(files.lines().count(), 1 + 5, "{files}");
 }
+
+/// A `git` that meets, once for each command, a worktree that another agent has half removed: git
+/// still finds its record, and the folder that the record names is gone.
+const HALF_REMOVED: &str = r#"#!/bin/sh
+w="$(dirname "$0")/.."; record="$w/app/.git/worktrees/feat-ghost/commondir"
+case "$PWD $*" in
+  */feat-ghost*" status "*)
+    # The folder goes while someone looks at it.
+    if [ -e "$w/remove" ]; then rm "$w/remove"; rm -rf "$w/app-worktrees/feat-ghost" "$w/app/.git/worktrees/feat-ghost"; fi ;;
+esac
+if [ ! -e "$record" ]; then
+  PATH="${PATH#*:}" exec git "$@"
+elif [ "${PWD##*/}" != feat-ghost ] && mkdir "$w/seen/$(echo "$PWD $*" | cksum | tr ' ' -)" 2>/dev/null; then
+  echo gone/../.. >"$record"
+else
+  echo ../.. >"$record"
+fi
+PATH="${PATH#*:}" git "$@" 2>"$w/said.$$"; code=$?
+echo ../.. >"$record"
+grep -q 'worktrees/feat-ghost' "$w/said.$$" && echo "$1" >>"$w/met"
+cat "$w/said.$$" >&2; rm "$w/said.$$"
+exit $code
+"#;
+
+#[test]
+fn f28a_a_worktree_that_vanishes_meanwhile_stops_no_command() {
+    let w = World::new();
+    w.ok(&["start", "feat/ghost", "-w"]);
+    w.save(&w.tree("feat-ghost"), "g", "x\n", "feat: add g");
+    let shim = w.0.path().join("bin/git");
+    // Only `cz-rs` meets it, so that a failure is its own.
+    let met = |dir: &Path, args: &[&str]| {
+        fs::create_dir_all(w.0.path().join("seen")).unwrap();
+        w.hook(shim.clone(), HALF_REMOVED);
+        let o = w.cz_in(dir, args);
+        fs::remove_file(&shim).unwrap();
+        fs::remove_dir_all(w.0.path().join("seen")).unwrap();
+        assert!(o.status.success(), "{args:?}: {} {}", out(&o), err(&o));
+        assert!(!err(&o).contains("feat-ghost/gone"), "{}", err(&o));
+        out(&o)
+    };
+    let app = w.app();
+    met(&app, &["start", "feat/a", "-w"]);
+    let a = w.tree("feat-a");
+    w.save(&a, "a", "x\n", "feat: add a");
+    w.upstream("new", "x");
+    met(&a, &["sync"]);
+    met(&a, &["undo"]);
+    assert!(met(&app, &["trees"]).contains("feat/a: clean, 1 ahead"));
+    w.squash("feat/a");
+    met(&app, &["finish", "feat/a"]);
+    met(&app, &["undo"]);
+    assert!(a.exists());
+    w.age(&a);
+    assert!(met(&app, &["trees", "clean", "--apply"]).contains("removed feat/a"));
+    met(&app, &["start", "feat/b"]);
+    met(&app, &["undo"]);
+    w.git(&["branch", "feat/b"]);
+    met(&app, &["trees", "open", "feat/b"]);
+    met(&app, &["stack", "create", "feat/c"]);
+    w.save(&app, "c", "x\n", "feat: add c");
+    met(&app, &["stack", "create", "feat/d"]);
+    w.save(&app, "d", "x\n", "feat: add d");
+    w.upstream("newer", "x");
+    met(&app, &["stack", "restack", "--latest"]);
+    met(&app, &["stack", "undo"]);
+    met(&app, &["stack"]);
+    met(&app, &["scan", "--history"]);
+    write(w.0.path().join("remove"), "");
+    let text = met(&app, &["trees"]);
+    assert!(
+        text.contains("feat/b: ") && !text.contains("feat/ghost"),
+        "{text}"
+    );
+    let met = fs::read_to_string(w.0.path().join("met")).unwrap();
+    for command in ["fetch", "for-each-ref", "rev-list", "switch", "worktree"] {
+        assert!(met.lines().any(|l| l == command), "{command}: {met}");
+    }
+}

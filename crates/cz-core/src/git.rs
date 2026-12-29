@@ -17,6 +17,38 @@ const REMOTE_LIMIT: Duration = Duration::from_secs(120);
 /// Job logs can be huge and their end matters most, so only the last part is kept.
 const MAX_OUTPUT: usize = 8 * 1024 * 1024;
 
+/// For these git reads every worktree, also to see where a branch is checked out. It fails when
+/// another call adds or removes one meanwhile.
+const READ_WORKTREES: [&str; 6] = [
+    "branch",
+    "fetch",
+    "for-each-ref",
+    "rev-list",
+    "switch",
+    "worktree",
+];
+
+/// Runs git again while it stumbles over a worktree that comes or goes.
+fn steady(
+    args: &[&str],
+    mut run: impl FnMut() -> Result<String, String>,
+) -> Result<String, String> {
+    let reads = args.first().is_some_and(|a| READ_WORKTREES.contains(a));
+    // Git's messages may be translated, but they always name the worktree's record.
+    let signs = [" worktrees/", "/worktrees/"];
+    let mut left = if reads { 50 } else { 0 };
+    loop {
+        match run() {
+            // A lock file can be there for good, so its callers decide how long to wait.
+            Err(e) if left > 0 && !e.contains(".lock") && signs.iter().any(|s| e.contains(s)) => {
+                left -= 1;
+                thread::sleep(Duration::from_millis(40));
+            }
+            done => return done,
+        }
+    }
+}
+
 /// Any directory inside a git repository.
 #[derive(Clone, Debug)]
 pub struct Repo {
@@ -47,6 +79,10 @@ impl Repo {
     }
 
     pub fn output(&self, args: &[&str]) -> Result<String, String> {
+        steady(args, || self.output_once(args))
+    }
+
+    fn output_once(&self, args: &[&str]) -> Result<String, String> {
         let out = self.git().args(args).output().map_err(cannot_run)?;
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
@@ -70,7 +106,7 @@ impl Repo {
     /// `output` for a command that talks to a remote. A push may have arrived all the same when
     /// this fails, so look before saying that it did not.
     pub(crate) fn remote(&self, args: &[&str]) -> Result<String, String> {
-        self.remote_within(args, REMOTE_LIMIT)
+        steady(args, || self.remote_within(args, REMOTE_LIMIT))
     }
 
     fn remote_within(&self, args: &[&str], limit: Duration) -> Result<String, String> {

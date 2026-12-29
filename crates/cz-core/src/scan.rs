@@ -16,6 +16,8 @@ use std::{
     fs::{self, File},
     io::{BufRead, BufReader, Read},
     path::Path,
+    thread,
+    time::Duration,
 };
 
 /// A longer line is read in parts of this size, so memory stays flat.
@@ -123,6 +125,8 @@ pub fn leaks(repo: &Repo, config: &Config, source: &Source) -> Result<Leaks, Str
     leaks.notes = report.notes;
     Ok(leaks)
 }
+
+const NOT_SHOWN: &str = "git could not show the changes, so they were not scanned";
 
 /// The messages of commits and the lines they add, each commit after a line with its name. A line
 /// of a message starts with a space, so it looks like nothing else.
@@ -631,6 +635,22 @@ impl<'a> Report<'a> {
     }
 
     fn lines(&mut self, diff: &[&str]) -> Result<(), String> {
+        // `--all` also reads the worktrees, and git gives up before the first line when another
+        // call adds or removes one.
+        let mut left = if diff.contains(&"--all") { 50 } else { 0 };
+        while !self.lines_once(diff)? {
+            if left == 0 {
+                return Err(NOT_SHOWN.into());
+            }
+            left -= 1;
+            thread::sleep(Duration::from_millis(40));
+        }
+        Ok(())
+    }
+
+    /// False when git failed without showing anything.
+    fn lines_once(&mut self, diff: &[&str]) -> Result<bool, String> {
+        let mut empty = true;
         let mut child = self.repo.stream(diff)?;
         let mut input = BufReader::new(child.stdout.take().expect("stdout is piped"));
         let (mut path, mut skip, mut number) = (String::new(), true, 0usize);
@@ -642,6 +662,7 @@ impl<'a> Report<'a> {
         let mut told = None;
         let mut buffer = Vec::new();
         while let Some(whole) = read_part(&mut input, &mut buffer)? {
+            empty = false;
             let line = decode(&buffer);
             let line = line.trim_end_matches(['\n', '\r']);
             let sign = line.as_bytes().get(..signs).unwrap_or_default();
@@ -688,8 +709,8 @@ impl<'a> Report<'a> {
             }
         }
         match child.wait().map_err(|e| e.to_string())?.success() {
-            true => Ok(()),
-            false => Err("git could not show the changes, so they were not scanned".into()),
+            false if !empty => Err(NOT_SHOWN.into()),
+            done => Ok(done),
         }
     }
 

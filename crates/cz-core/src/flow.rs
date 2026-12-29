@@ -131,13 +131,12 @@ impl Base {
     }
 }
 
-/// Parallel calls compete for git's lock files, and git reads worktrees that another call is
-/// still writing. The loser only has to try again.
+/// Parallel calls compete for git's lock files. The loser only has to try again.
 pub(crate) fn retry_locked(
     mut run: impl FnMut() -> Result<String, String>,
 ) -> Result<String, String> {
     // Git's messages may be translated, but they always name the ref or the file.
-    let signs = ["'refs/", ".lock", " worktrees/", "/worktrees/"];
+    let signs = ["'refs/", ".lock"];
     let mut left = 50;
     loop {
         match run() {
@@ -402,7 +401,7 @@ pub(crate) struct Worktree {
 }
 
 pub(crate) fn worktrees(repo: &Repo) -> Result<Vec<Worktree>, String> {
-    let list = retry_locked(|| repo.output(&["worktree", "list", "--porcelain", "-z"]))?;
+    let list = repo.output(&["worktree", "list", "--porcelain", "-z"])?;
     let mut found: Vec<Worktree> = Vec::new();
     for line in list.split('\0') {
         if let Some(path) = line.strip_prefix("worktree ") {
@@ -1153,6 +1152,10 @@ pub(crate) fn remove_worktree(main: &Repo, path: &Path) -> Result<(), String> {
         }
     }
     if let Err(e) = main.output(&["worktree", "remove", "--", text]) {
+        if !path.exists() && worktrees(main)?.iter().all(|w| w.path != path) {
+            // Another call removed it at the same moment.
+            return Ok(());
+        }
         // It stays in use, so it gets its hooks back.
         let _ = setup::follow(&[main_worktree(main)?], &repo);
         return Err(e);

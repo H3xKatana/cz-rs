@@ -112,7 +112,21 @@ pub fn list(repo: &Repo, config: &Config) -> Result<Vec<Tree>, Error> {
     let main = Repo::at(&all[0].path);
     let mut trees = Vec::new();
     for tree in all.into_iter().filter(|t| !t.bare) {
-        trees.push(look(&main, base.as_ref(), here.as_ref(), tree)?);
+        let mut left = 5;
+        loop {
+            match look(&main, base.as_ref(), here.as_ref(), &tree) {
+                Ok(found) => trees.push(found),
+                // Another call removed it since the list was made.
+                Err(_) if !tree.path.exists() => {}
+                Err(_) if left > 0 => {
+                    left -= 1;
+                    thread::sleep(Duration::from_millis(40));
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            }
+            break;
+        }
     }
     Ok(trees)
 }
@@ -127,7 +141,7 @@ fn look(
     main: &Repo,
     base: Option<&Base>,
     here: Option<&PathBuf>,
-    tree: Worktree,
+    tree: &Worktree,
 ) -> Result<Tree, String> {
     let missing = !tree.path.exists();
     let repo = Repo::at(&tree.path);
@@ -155,14 +169,14 @@ fn look(
         ahead: compare.and_then(|b| counted(&b.full_ref(), &tree.head)),
         behind: compare.and_then(|b| counted(&tree.head, &b.full_ref())),
         here: here == Some(&tree.path),
-        path: tree.path,
-        branch: tree.branch,
-        head: tree.head,
+        path: tree.path.clone(),
+        branch: tree.branch.clone(),
+        head: tree.head.clone(),
         state,
         changed,
         operation,
         last_activity: activity,
-        locked: tree.locked,
+        locked: tree.locked.clone(),
         missing,
         main: tree.main,
     })

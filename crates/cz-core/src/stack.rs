@@ -823,7 +823,9 @@ fn run(
             "merged"
         } else {
             let args = ["rebase", "--quiet", "--merge", "--onto", &onto, &base];
-            let args = [&args[..], &[&branch.name]].concat();
+            // With a branch name, rebase reads all worktrees and fails when one goes meanwhile.
+            // `switch` is repeated then.
+            repo.output(&["switch", "--quiet", &branch.name])?;
             step(repo, &branch.name, &branch.parent, &args)?;
             "rebased"
         };
