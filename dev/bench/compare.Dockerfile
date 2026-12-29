@@ -1,4 +1,4 @@
-# The dev image plus the npm tools that benches/compare.py measures.
+# The dev image plus the npm tools that dev/bench/compare.py measures.
 ARG BASE
 FROM node:22.24.0-bookworm-slim AS node
 RUN npm install -g git-cz@4.9.0 @commitlint/cli@21.3.0 @commitlint/config-conventional@21.3.0

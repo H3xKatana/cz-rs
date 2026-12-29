@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Compares the secret scanner with gitleaks, on made-up tokens and on git repos that you name.
-# Build first with `dev/cargo.sh build --release`. Example: benches/leaks.sh ~/src/django
+# Build first with `dev/cargo.sh build --release`. Example: dev/bench/leaks.sh ~/src/django
 # The numbers in docs/specs/SPEC-leaks.md come from it. Neither scanner gets a network.
 set -euo pipefail
-source "$(dirname "$0")/../dev/sandbox/docker.sh"
+source "$(dirname "$0")/../sandbox/docker.sh"
 use_image cz-rs-dev "$root/dev/sandbox"
 gitleaks="ghcr.io/gitleaks/gitleaks:v8.30.1"
 work="$(mktemp -d)"
@@ -21,12 +21,12 @@ scan() {
     "$gitleaks" dir . --no-banner --redact --exit-code 0 --log-level error -f json -r "/work/$1.gitleaks"
 }
 
-in_box -- sh -ec 'python3 benches/leaks.py generate /work/planted; git init -q /work/planted'
+in_box -- sh -ec 'python3 dev/bench/leaks.py generate /work/planted; git init -q /work/planted'
 scan made-up "$work/planted"
-in_box -- python3 benches/leaks.py score /work/planted gitleaks=/work/made-up.gitleaks cz-rs=/work/made-up.cz-rs
+in_box -- python3 dev/bench/leaks.py score /work/planted gitleaks=/work/made-up.gitleaks cz-rs=/work/made-up.cz-rs
 for code in "$@"; do
   name="$(basename "$code")"
   scan "$name" "$(realpath "$code")"
   echo "== $name"
-  in_box -- python3 benches/leaks.py count "gitleaks=/work/$name.gitleaks" "cz-rs=/work/$name.cz-rs"
+  in_box -- python3 dev/bench/leaks.py count "gitleaks=/work/$name.gitleaks" "cz-rs=/work/$name.cz-rs"
 done

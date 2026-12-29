@@ -3,7 +3,7 @@
 # Build first with `dev/cargo.sh build`. POWERSHELL_IMAGE replaces the
 # default image for the PowerShell part.
 set -euo pipefail
-source "$(dirname "$0")/sandbox/docker.sh"
+source "$(dirname "$0")/../sandbox/docker.sh"
 use_image cz-rs-dev "$root/dev/sandbox"
 site=$(mktemp -d)
 server="cz-rs-install-$$"
@@ -44,7 +44,7 @@ box() { # <image> <docker options> -- <command>
     -v "$root:/w:ro" "${options[@]}" "$from" timeout -k 5 120 "$@"
 }
 
-box "$image" -u 1000:1000 -- sh /w/dev/test-install-cases.sh
+box "$image" -u 1000:1000 -- sh /w/dev/test/install-cases.sh
 echo "ok install.sh"
-box "${POWERSHELL_IMAGE:-mcr.microsoft.com/powershell:latest}" -u 1000:1000 -e HOME=/tmp -- pwsh -NoProfile -File /w/dev/test-install-cases.ps1
+box "${POWERSHELL_IMAGE:-mcr.microsoft.com/powershell:latest}" -u 1000:1000 -e HOME=/tmp -- pwsh -NoProfile -File /w/dev/test/install-cases.ps1
 echo "ok install.ps1"

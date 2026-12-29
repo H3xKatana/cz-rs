@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Runs the same tasks in real agents with and without cz-rs, as planned in docs/research/ab-test.md.
 
-  dev/ab.py                                     dry run: scripted model, no network, no cost
-  dev/ab.py --real --model M --max-total 25     PAID, needs the maintainer's approval. Never run yet
+  dev/bench/ab.py                                     dry run: scripted model, no network, no cost
+  dev/bench/ab.py --real --model M --max-total 25     PAID, needs the maintainer's approval. Never run yet
 
 Build first with `dev/cargo.sh build`. Prints one JSON line per session, then a summary.
 The real run reads ANTHROPIC_API_KEY or OPENAI_API_KEY from the environment.
@@ -20,7 +20,7 @@ import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FAKE = os.path.join(HERE, "../crates/cz-rs/tests/agents/fake-model.py")
+FAKE = os.path.join(HERE, "../../crates/cz-rs/tests/agents/fake-model.py")
 KEYS = {"claude": "ANTHROPIC_API_KEY", "codex": "OPENAI_API_KEY"}
 SESSION_CAP = 1.0  # dollars, enforced by Claude Code only
 # GPT-6 Sol in dollars per million tokens, from Table 2 of arXiv 2612.11850. Codex reports no cost.
@@ -224,7 +224,7 @@ source "$1/sandbox/docker.sh"; shift
 use_image cz-rs-agents "$root/crates/cz-rs/tests/agents"
 in_docker 1g "$1" -e CZ_BIN="$target/debug" "${@:2}\""""
     seconds = "36000" if args.real else "600"
-    command = [*options, "--", "python3", "dev/ab.py", *sys.argv[1:]]
+    command = [*options, "--", "python3", "dev/bench/ab.py", *sys.argv[1:]]
     os.execvp("bash", ["bash", "-c", script, "ab", HERE, seconds, *command])
 
 

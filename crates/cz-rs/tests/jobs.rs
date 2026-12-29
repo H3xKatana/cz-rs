@@ -740,7 +740,7 @@ else
 fi";
 
 /// Stands in for lefthook: writes down its calls, and writes its hooks again when told to.
-/// dev/test-lefthook.sh compares with the real one.
+/// dev/test/lefthook.sh compares with the real one.
 const LEFTHOOK: &str = r#"#!/bin/sh
 if [ "$1" = dump ]; then cat "$TMPDIR/dump"; exit; fi
 echo "$@" >> "$TMPDIR/calls"

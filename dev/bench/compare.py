@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Compares cz-rs with npm commit tools, and counts the text an agent sends and reads.
-Run it with benches/compare.sh, never on the host."""
+Run it with dev/bench/compare.sh, never on the host."""
 
 import json
 import os

@@ -1,9 +1,9 @@
 """Rebuild every logo file from the symbol below and one project name.
 
     npm pack @fontsource/geist-sans@6.0.1 && tar xf fontsource-geist-sans-6.0.1.tgz
-    uvx --with 'fonttools[woff]' python assets/build.py \
+    uvx --with 'fonttools[woff]' python docs/assets/build.py \
         package/files/geist-sans-latin-700-normal.woff2 cz-rs
-    npx @resvg/resvg-js-cli assets/social-preview.svg assets/social-preview.png
+    npx @resvg/resvg-js-cli docs/assets/social-preview.svg docs/assets/social-preview.png
 
 Letters become paths, so no viewer needs the font. Geist is under the SIL Open
 Font License 1.1, which allows this use.

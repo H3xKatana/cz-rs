@@ -1,5 +1,5 @@
 #!/bin/sh
-# Cases for install.sh. Runs inside the container that test-install.sh starts.
+# Cases for install.sh. Runs inside the container that dev/test/install.sh starts.
 set -eu
 export HOME=/tmp/home
 mkdir -p "$HOME" /tmp/fake
@@ -30,20 +30,20 @@ as() {
 FAKE
   chmod +x /tmp/fake/uname
 }
-install() { sh /w/install.sh "$@"; }
-piped() { sh -s -- "$@" < /w/install.sh; }
+install() { sh /w/install/install.sh "$@"; }
+piped() { sh -s -- "$@" < /w/install/install.sh; }
 
 passes "latest" install
 says "installed in $HOME/.local/bin"
 says "export PATH=\"$HOME/.local/bin:\$PATH\""
 [ "$(ls -A "$HOME/.local/bin")" = cz-rs ] || die "installs something else than cz-rs"
 "$HOME/.local/bin/cz-rs" --version >/dev/null
-passes "again, already on PATH" env PATH="$HOME/.local/bin:$PATH" sh /w/install.sh
+passes "again, already on PATH" env PATH="$HOME/.local/bin:$PATH" sh /w/install/install.sh
 if grep -q PATH /tmp/out; then die "prints PATH when it is not needed"; fi
 passes "pinned, piped, folder with a space" piped --version v0.1.0 --to "/tmp/my tools"
 says "installed in /tmp/my tools"
 test -x "/tmp/my tools/cz-rs"
-passes "another cz-rs first" env PATH="$HOME/.local/bin:$PATH" sh /w/install.sh --to /tmp/other
+passes "another cz-rs first" env PATH="$HOME/.local/bin:$PATH" sh /w/install/install.sh --to /tmp/other
 says "comes first on your PATH"
 
 echo old > /tmp/other/cz-rs
@@ -72,7 +72,7 @@ refuses "no Intel archive on the test server" install --to /tmp/none
 says "x86_64-apple-darwin.tar.gz"
 rm /tmp/fake/uname
 
-head -c 2500 /w/install.sh > /tmp/half.sh
+head -c 2500 /w/install/install.sh > /tmp/half.sh
 sh /tmp/half.sh --to /tmp/none >/tmp/out 2>&1 || true
 [ ! -e /tmp/none ] || die "something refused was still installed"
 [ ! -s "$HOME/.profile" ] && [ ! -s "$HOME/.bashrc" ] || die "a shell profile changed"

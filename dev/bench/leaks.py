@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measures secret scanners on made-up tokens and on real code. Run it with benches/leaks.sh.
+"""Measures secret scanners on made-up tokens and on real code. Run it with dev/bench/leaks.sh.
 
 leaks.py generate <folder>             write files with fake tokens, and lines that only look like some
 leaks.py score <folder> <name=report>  recall and false alarms for each report

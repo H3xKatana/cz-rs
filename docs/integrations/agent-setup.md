@@ -24,14 +24,14 @@ cz-rs --version
 Linux and macOS:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/H3xKatana/cz-rs/main/install.sh -o /tmp/cz-rs-install.sh
+curl -fsSL https://raw.githubusercontent.com/H3xKatana/cz-rs/main/install/install.sh -o /tmp/cz-rs-install.sh
 sh /tmp/cz-rs-install.sh
 ```
 
 Windows, in PowerShell:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/H3xKatana/cz-rs/main/install.ps1)))
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/H3xKatana/cz-rs/main/install/install.ps1)))
 ```
 
 The script checks the download against `SHA256SUMS`, installs `cz-rs` to a user folder, and prints `ok cz-rs <version> installed in <folder>`.

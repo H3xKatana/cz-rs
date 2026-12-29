@@ -1,7 +1,7 @@
 <h1 align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo-light.svg" alt="cz-rs" width="206">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <img src="docs/assets/logo-light.svg" alt="cz-rs" width="206">
   </picture>
 </h1>
 
@@ -35,13 +35,13 @@ Copied from a scripted run in our sandbox, with line breaks added.
 **Linux and macOS**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/H3xKatana/cz-rs/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/H3xKatana/cz-rs/main/install/install.sh | sh
 ```
 
 **Windows**, in PowerShell
 
 ```powershell
-irm https://raw.githubusercontent.com/H3xKatana/cz-rs/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/H3xKatana/cz-rs/main/install/install.ps1 | iex
 ```
 
 The script verifies the download with its SHA-256 checksum and installs to your user folder, without `sudo`. If that folder is not on your `PATH`, it prints the line to add. The files are also under [Releases](https://github.com/H3xKatana/cz-rs/releases).
@@ -144,7 +144,7 @@ Medians of 20 runs at commit `78c2ec7`, on one Linux laptop in Docker. Repeat th
 
 ## Contributing
 
-Docker is enough to build and test. Start with [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems as [SECURITY.md](SECURITY.md) says.
+Docker is enough to build and test. Start with [CONTRIBUTING.md](.github/CONTRIBUTING.md). Report security problems as [SECURITY.md](.github/SECURITY.md) says.
 
 ## License
 

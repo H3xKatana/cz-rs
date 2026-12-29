@@ -121,7 +121,7 @@ after a crash, such as resetting the terminal. `opt-level = 2` changes nothing.
 
 ```sh
 just bench
-benches/compare.sh
+dev/bench/compare.sh
 ```
 
 The first script takes about 30 seconds. `just bench --only hook` or `--only medium` runs one

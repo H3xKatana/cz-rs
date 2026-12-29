@@ -1,4 +1,4 @@
-# Cases for install.ps1. Runs inside the container that test-install.sh starts.
+# Cases for install.ps1. Runs inside the container that dev/test/install.sh starts.
 $ErrorActionPreference = 'Stop'
 $env:OS = 'Windows_NT'
 $env:PROCESSOR_ARCHITECTURE = 'AMD64'
@@ -8,7 +8,7 @@ function Expect($name, $text, $script) {
     $said = try { (& $script) -join "`n" } catch { "threw: $_" }
     if (-not $said.Contains($text)) { throw "FAIL $name, does not say '$text':`n$said" }
 }
-$install = '/w/install.ps1'
+$install = '/w/install/install.ps1'
 
 Expect 'latest' 'ok cz-rs ' { & $install }
 $default = Join-Path $env:LOCALAPPDATA 'Programs\cz-rs'

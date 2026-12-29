@@ -1,5 +1,5 @@
 """Compares which commands run with lefthook alone, with lefthook behind our hooks, and after
-`cz-rs import`. Runs in the sandbox, started by dev/test-lefthook.sh."""
+`cz-rs import`. Runs in the sandbox, started by dev/test/lefthook.sh."""
 
 import os, pathlib, pty, subprocess, sys, tempfile, time
 

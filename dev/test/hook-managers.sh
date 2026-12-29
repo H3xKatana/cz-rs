@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Runs setup next to the real pre-commit and husky, fetched from PyPI and npm inside containers.
-# Build first with `dev/cargo.sh build`. Example: dev/test-hook-managers.sh pre-commit
+# Build first with `dev/cargo.sh build`. Example: dev/test/hook-managers.sh pre-commit
 set -euo pipefail
 if [ "${IN_CONTAINER:-}" = "" ]; then
-  source "$(dirname "$0")/sandbox/docker.sh"
+  source "$(dirname "$0")/../sandbox/docker.sh"
   for tool in ${1:-pre-commit husky}; do
     case $tool in pre-commit) image=python:3.12-bookworm ;; husky) image=node:22-bookworm ;; esac
-    (in_docker 1g 300 -e HOME=/tmp -e IN_CONTAINER="$tool" -w /tmp -- bash /w/dev/test-hook-managers.sh)
+    (in_docker 1g 300 -e HOME=/tmp -e IN_CONTAINER="$tool" -w /tmp -- bash /w/dev/test/hook-managers.sh)
   done
   exit
 fi

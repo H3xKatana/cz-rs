@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs inside the container of dev/agents.sh. Each agent gets a fresh repo with cz-rs installed.
+# Runs inside the container of dev/test/agents.sh. Each agent gets a fresh repo with cz-rs installed.
 # The model asks for a raw `git commit` first, so passing means the hook refused it and the agent
 # received the reason, and the only new commit is the one made through cz-rs.
 set -euo pipefail

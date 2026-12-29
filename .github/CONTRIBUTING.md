@@ -1,6 +1,6 @@
 # Contributing
 
-Bug reports, new rules and new agent integrations are welcome. Coding agents follow [AGENTS.md](AGENTS.md), which also maps each kind of change to its file and test.
+Bug reports, new rules and new agent integrations are welcome. Coding agents follow [AGENTS.md](../AGENTS.md), which also maps each kind of change to its file and test.
 
 ## Set up
 
@@ -45,7 +45,7 @@ You are responsible for what you submit, including code an agent wrote. Read it 
 | Change | Write |
 |---|---|
 | Bug fix, token format, one more case of an existing rule | nothing extra, the test is enough |
-| New command, new rule, or changed behaviour | a requirement in the matching file in [docs/specs](docs/specs/README.md), with a number and a test named after it |
+| New command, new rule, or changed behaviour | a requirement in the matching file in [docs/specs](../docs/specs/README.md), with a number and a test named after it |
 | A whole new module | a new spec, before the code |
 | A choice that is hard to reverse, or that people will ask about later: a dependency, a file format, a safety trade-off | an ADR (architecture decision record) in `docs/adr` |
 
