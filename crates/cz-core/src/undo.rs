@@ -12,7 +12,11 @@ use crate::{
     Config, Error, Repo,
 };
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Action {
@@ -263,6 +267,38 @@ fn undo_sync(repo: &Repo, branch: &str, before: &str, after: &str) -> Result<Str
     Ok(format!("{branch} is back at {}", short(before)))
 }
 
+/// Checks out a branch, or a commit without one, and puts the folder in its place when it is
+/// whole. What a killed undo left behind has another name, so it is not taken for the worktree.
+fn open_again(repo: &Repo, path: &Path, what: &str) -> Result<(), String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let new = path.with_file_name(format!(".{name}.undo-cz-rs-"));
+    let new = new.to_str().ok_or("the folder name is not UTF-8")?;
+    let to = path.to_str().ok_or("the folder name is not UTF-8")?;
+    for half in flow::worktrees(repo)? {
+        let (path, half) = (&half.path, half.path.to_string_lossy());
+        if half.starts_with(new) {
+            match fs::remove_dir_all(path) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(at(path, e)),
+                _ => {}
+            }
+            // Twice, because git locks a worktree until it is whole.
+            repo.output(&["worktree", "remove", "--force", "--force", "--", &half])?;
+        }
+    }
+    let new = format!("{new}{}", std::process::id());
+    let mut add = vec!["worktree", "add", "--quiet"];
+    if !repo.has_ref(&format!("refs/heads/{what}")) {
+        add.push("--detach");
+    }
+    add.extend(["--", &new, what]);
+    let made = repo.output(&add);
+    if Path::new(&new).exists() {
+        repo.output(&["worktree", "move", "--", &new, to])?;
+    }
+    // A checkout hook may fail after all files are there.
+    made.map(|_| ())
+}
+
 fn undo_finish(repo: &Repo, removed: &[Removed], left: Option<String>) -> Result<String, String> {
     for old in removed {
         if old.branch.is_empty() {
@@ -270,9 +306,7 @@ fn undo_finish(repo: &Repo, removed: &[Removed], left: Option<String>) -> Result
                 if flow::move_back(repo, path)? {
                     continue;
                 }
-                let text = path.to_str().ok_or("the folder name is not UTF-8")?;
-                let add = ["worktree", "add", "--quiet", "--detach", "--"];
-                repo.output(&[&add[..], &[text, &old.tip]].concat())?;
+                open_again(repo, path, &old.tip)?;
             }
             continue;
         }
@@ -297,8 +331,7 @@ fn undo_finish(repo: &Repo, removed: &[Removed], left: Option<String>) -> Result
             if flow::move_back(repo, path)? {
                 continue;
             }
-            let text = path.to_str().ok_or("the folder name is not UTF-8")?;
-            repo.output(&["worktree", "add", "--quiet", "--", text, &old.branch])?;
+            open_again(repo, path, &old.branch)?;
         }
     }
     if let Some(branch) = left {

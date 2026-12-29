@@ -46,6 +46,7 @@ These names hide git aliases of the same name. `git <alias>` still runs them.
 - **F12d** Before it is deleted, a worktree is moved aside and looked at once more. A file that another program writes meanwhile keeps the worktree, or the program finds the folder gone. It is never deleted unseen. Then git's lock on its `HEAD` is held until it is gone, so a commit either landed before and keeps the worktree, or fails where it is made.
 - **F13** Each removal prints the commit and the commands that restore it. Nothing on a remote is deleted. A branch is deleted only while it is at the commit that was checked. `--force` is never given to `git worktree remove`.
 - **F13a** What it takes to restore a branch is written down before the branch goes, so `undo` works after a killed `finish` or `trees clean`.
+- **F13b** `undo` makes a worktree under another name and moves it to its place when all files are there. A killed `undo` can be repeated, and it never takes half a folder for the whole.
 - **F14** A named branch that is kept makes the command exit 1.
 
 ## Trees

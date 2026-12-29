@@ -2186,6 +2186,43 @@ exit $code
 }
 
 #[test]
+fn f13b_a_killed_undo_is_finished_by_the_next() {
+    for detached in [false, true] {
+        let w = World::new();
+        let dir = match detached {
+            true => w.0.path().join("cmp"),
+            false => w.tree("feat-a"),
+        };
+        if detached {
+            w.git(&["worktree", "add", "-q", "--detach", "../cmp"]);
+            w.ok(&["finish", "../cmp"]);
+        } else {
+            w.ok(&["start", "feat/a", "-w"]);
+            w.save(&dir, "a", "x\n", "feat: add a");
+            w.squash("feat/a");
+            w.ok(&["finish", "feat/a"]);
+        }
+        // As git leaves it when it is killed at the first file: locked, and without an index.
+        let half = "#!/bin/sh\nPATH=\"${PATH#*:}\"\n\
+            [ \"$1 $2\" = \"worktree add\" ] || exec git \"$@\"\nshift 2\n\
+            git worktree add --no-checkout --lock --reason initializing \"$@\"\nkill -9 $PPID\n";
+        let shim = w.0.path().join("bin/git");
+        w.hook(shim.clone(), half);
+        assert!(w.cz(&["undo"]).status.code().is_none());
+        w.cz(&["undo"]);
+        fs::remove_file(shim).unwrap();
+        assert!(w.ok(&["undo"]).starts_with("ok restored "));
+        assert!(dir.join("base").exists(), "detached: {detached}");
+        assert_eq!(w.git_in(&dir, &["status", "--porcelain"]), "");
+        let list = w.git(&["worktree", "list", "--porcelain"]);
+        assert!(!list.contains("locked"), "{list}");
+        assert_eq!(list.matches("worktree ").count(), 2, "{list}");
+        assert!(!w.git(&["worktree", "list"]).contains("undo-cz-rs"));
+        assert!(w.cz(&["undo"]).status.code() == Some(1));
+    }
+}
+
+#[test]
 fn f16a_a_switch_never_replaces_an_ignored_file() {
     let w = World::new();
     let app = w.app();
