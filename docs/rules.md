@@ -165,7 +165,7 @@ Default: `block`. An agent wants to run something that other people see, or that
 | `gh gist` | create, edit, delete |
 | `gh secret`, `gh variable` | set, delete |
 | `gh workflow` | run, enable, disable |
-| `gh api` | every request that is not a read |
+| `gh api` | every request that is not a read. A GraphQL request asks when it changes something, or when `cz-rs` cannot find its text |
 | `glab` | the same for merge requests, issues, releases, repos, snippets, variables, pipelines and `api` |
 | `tea` | the same for pull requests, issues, comments, releases, repos, branches, webhooks, actions, wiki and `api` |
 | `npm`, `pnpm`, `yarn`, `bun`, `cargo`, `poetry`, `uv` | `publish` |

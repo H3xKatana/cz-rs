@@ -690,6 +690,9 @@ fn r6_agent_hook_stays_small_on_long_commands() {
         "(cd a && ",
         "git push \"$(cd a; ls)\"; ",
         "git -C a push; git -C b push; ",
+        "gh api graphql -F query=@a; ",
+        "echo > a; gh api graphql -F query=@a; ",
+        "sed -i x cz.toml; cz commit -a; ",
     ] {
         let command = part.repeat(5_000);
         let input = serde_json::json!({ "tool_input": { "command": command } }).to_string();

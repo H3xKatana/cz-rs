@@ -2,6 +2,7 @@
 //! This is a guardrail: a script or alias can still call git, which the commit-msg hook covers.
 
 use std::{
+    collections::HashMap,
     iter::Peekable,
     path::{Path, PathBuf},
     str::Chars,
@@ -16,6 +17,8 @@ const KEEP_HOOKS: &str = "Hooks cannot be skipped. Remove the option that skips 
 const UNDOES: Stop = Stop::Ask("removes the cz-rs hooks");
 const EVERYWHERE: Stop = Stop::Ask("changes your settings for all repos");
 const ONLY_USER: &str = "Only the user can do this. Ask them to run: cz-rs ";
+/// A GraphQL request whose text is not in the command. `Plan::queries` says where it is.
+pub(crate) const QUERY: Stop = Stop::Ask("runs a GraphQL query that cz-rs cannot read");
 pub(crate) const PUSHES: Stop = Stop::Ask("pushes to a remote");
 pub(crate) const OPENS_PR: Stop = Stop::Own("opens or changes a pull request");
 const MAX_DEPTH: usize = 20;
@@ -189,6 +192,8 @@ pub(crate) struct Plan {
     pub takes_rules: bool,
     /// Whether a step before a commit writes `cz.toml`. Reading it does not count.
     pub edits_rules: bool,
+    /// Where the text of each `QUERY` is: a file, or `None` when that is not known.
+    pub queries: Vec<Option<String>>,
     chained: bool,
 }
 
@@ -221,6 +226,7 @@ pub(crate) fn plan(command: &str) -> Plan {
         pushes: Vec::new(),
         takes_rules: false,
         edits_rules: false,
+        queries: Vec::new(),
         chained: is_chain(&parser.done),
     };
     // Where each shell is after its last `cd`. `None` once that is unclear.
@@ -228,10 +234,19 @@ pub(crate) fn plan(command: &str) -> Plan {
     dirs[0] = Some(Some(PathBuf::new()));
     let mut pushes_known = true;
     let mut edited = false;
+    // What this line itself puts into files and variables, or `None` where that is not in the text.
+    let mut texts: HashMap<&str, Option<&str>> = HashMap::new();
     let mut before: Option<&Simple> = None;
-    for command in &parser.done {
+    for (at, command) in parser.done.iter().enumerate() {
         let piped = before.replace(command).filter(|c| c.piped);
+        let written = command
+            .heredoc
+            .as_deref()
+            .filter(|_| command.words == ["cat"]);
+        texts.extend(command.writes.iter().map(|f| (f.as_str(), written)));
         let Some(words) = unwrap(&command.words) else {
+            let set = command.words.iter().filter_map(|w| w.split_once('='));
+            texts.extend(set.map(|(name, text)| (name, Some(text))));
             continue;
         };
         let args = &words[1..];
@@ -264,6 +279,23 @@ pub(crate) fn plan(command: &str) -> Plan {
             plan.visit(place);
         }
         edited |= edits_rules(name, args, command);
+        if inspect_one(command, given, 0) == Some(QUERY) {
+            let file = match query(args) {
+                Query::File(file) => Some(file),
+                Query::Stdin => piped.and_then(shown),
+                Query::Variable(name) => match texts.get(name) {
+                    Some(Some(text)) if !mutates(text) => continue,
+                    _ => None,
+                },
+                // What stands inside `"$(...)"` was read just before.
+                _ => at.checked_sub(1).and_then(|at| shown(&parser.done[at])),
+            };
+            match file.map(|file| (file, texts.get(file))) {
+                Some((_, Some(Some(text)))) if !mutates(text) => {}
+                Some((file, None)) => plan.queries.push(Some(file.into())),
+                _ => plan.queries.push(None),
+            }
+        }
         match name {
             "cd" => {
                 let to = match (&dir, args) {
@@ -335,6 +367,14 @@ pub(crate) fn plan(command: &str) -> Plan {
         plan.pushes.clear();
     }
     plan
+}
+
+/// The file that a plain `cat` prints.
+fn shown(command: &Simple) -> Option<&str> {
+    match command.words.as_slice() {
+        [cat, file] if cat == "cat" => Some(file),
+        _ => None,
+    }
 }
 
 /// Whether a step writes a `cz.toml`.
@@ -1043,7 +1083,14 @@ fn inspect_host(program: &HostProgram, args: &[String]) -> Option<Stop> {
         return None;
     }
     if *words.first()? == "api" {
-        return api_writes(args, &words).then_some(Stop::Ask(program.api));
+        if words.get(1) == Some(&"graphql") {
+            return match query(args) {
+                Query::None => None,
+                Query::Text(text) => mutates(text).then_some(Stop::Ask(program.api)),
+                _ => Some(QUERY),
+            };
+        }
+        return api_writes(args).then_some(Stop::Ask(program.api));
     }
     let matches = |command: &str| {
         let mut parts = command.split(' ').enumerate();
@@ -1060,8 +1107,21 @@ fn inspect_host(program: &HostProgram, args: &[String]) -> Option<Stop> {
     })
 }
 
+/// Options of `api` with a value that changes nothing about what is sent.
+const SHOWS: &[&str] = &[
+    "-H",
+    "--header",
+    "-q",
+    "--jq",
+    "-t",
+    "--template",
+    "--cache",
+    "-p",
+    "--preview",
+];
+
 /// Whether `gh api`, or the same command of another program, sends something.
-fn api_writes(args: &[String], words: &[&str]) -> bool {
+fn api_writes(args: &[String]) -> bool {
     let method = args
         .iter()
         .enumerate()
@@ -1082,12 +1142,87 @@ fn api_writes(args: &[String], words: &[&str]) -> bool {
         "--data",
         "--Field",
     ];
-    let sends = args.iter().any(|a| sends.iter().any(|s| a.starts_with(s)));
-    let query = words.get(1) == Some(&"graphql") && !args.iter().any(|a| a.contains("mutation"));
+    let shown = |at: usize| at > 0 && SHOWS.contains(&args[at - 1].as_str());
+    let sends = |(at, a): (usize, &String)| !shown(at) && sends.iter().any(|s| a.starts_with(s));
     match method {
-        Some(m) => !m.eq_ignore_ascii_case("get") && !query,
-        None => sends && !query,
+        Some(method) => !method.eq_ignore_ascii_case("get"),
+        None => args.iter().enumerate().any(sends),
     }
+}
+
+/// Where the text of a GraphQL request is.
+enum Query<'a> {
+    None,
+    Text(&'a str),
+    File(&'a str),
+    Stdin,
+    /// The name of a shell variable.
+    Variable(&'a str),
+    /// Built by the shell.
+    Computed,
+}
+
+fn query(args: &[String]) -> Query<'_> {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let long = ["--raw-field", "--field", "--input"];
+        let name = long.into_iter().find(|l| arg.starts_with(l));
+        let Some(name) = name.or_else(|| ["-f", "-F"].into_iter().find(|s| arg.starts_with(s)))
+        else {
+            continue;
+        };
+        let value = match arg[name.len()..]
+            .strip_prefix('=')
+            .unwrap_or(&arg[name.len()..])
+        {
+            "" => args.next().map_or("", String::as_str),
+            value => value,
+        };
+        let file = match (name, value.strip_prefix("query=")) {
+            ("--input", _) => value,
+            (_, None) => continue,
+            ("-F" | "--field", Some(text)) if text.starts_with('@') => &text[1..],
+            (_, Some(text)) if text.is_empty() || text.starts_with("$()") => {
+                return Query::Computed
+            }
+            (_, Some(text)) if text.starts_with('$') => {
+                return Query::Variable(text[1..].trim_matches(['{', '}']))
+            }
+            (_, Some(text)) => return Query::Text(text),
+        };
+        return match file {
+            "-" => Query::Stdin,
+            file if is_plain_path(file) => Query::File(file),
+            _ => Query::Computed,
+        };
+    }
+    Query::None
+}
+
+/// Whether a GraphQL text, or a JSON request with one inside, changes something.
+pub(crate) fn mutates(text: &str) -> bool {
+    let is_name = |c: char| c.is_alphanumeric() || c == '_';
+    // In JSON the text is a string, so any such word counts.
+    let json = text.trim_start().starts_with('{') && text.contains("\"query\"");
+    let (mut depth, mut word) = (0_i32, String::new());
+    let mut chars = text.chars().chain([' ']);
+    while let Some(c) = chars.next() {
+        if is_name(c) {
+            word.push(c);
+            continue;
+        }
+        if word == "mutation" && (json || depth == 0) {
+            return true;
+        }
+        word.clear();
+        match c {
+            '{' | '(' => depth += 1,
+            '}' | ')' => depth -= 1,
+            '#' if !json => drop(chars.by_ref().find(|&c| c == '\n')),
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Whether a short option is set, alone or in a cluster such as `-an`.

@@ -790,6 +790,60 @@ fn reading_cz_toml_asks_nothing_and_writing_it_does() {
     );
 }
 
+#[test]
+fn a_graphql_query_in_a_file_asks_only_when_it_changes_something() {
+    let r = Repo::new();
+    r.write(
+        "read.graphql",
+        "# no mutation\nquery { repository { mutationCount } }\n",
+    );
+    r.write("change.graphql", "query A { a }\nmutation B { b }\n");
+    r.write("read.json", r#"{"query": "query { a }"}"#);
+    r.write("change.json", r#"{"query": "mutation { a }"}"#);
+    for (command, decision) in [
+        ("gh api graphql -F query=@read.graphql", ""),
+        ("gh api graphql -F query=@change.graphql", "ask"),
+        ("gh api graphql -F query=@missing.graphql", "ask"),
+        (
+            "gh api graphql --paginate -f query=\"$(cat read.graphql)\"",
+            "",
+        ),
+        ("gh api graphql -f query=\"$(cat change.graphql)\"", "ask"),
+        ("gh api graphql -f query=\"$(./build)\"", "ask"),
+        ("gh api graphql --input read.json", ""),
+        ("gh api graphql --input change.json", "ask"),
+        ("cat change.json | gh api graphql --input -", "ask"),
+        ("cat read.json | gh api graphql --input -", ""),
+        (
+            "cat change.graphql > read.graphql; gh api graphql -F query=@read.graphql",
+            "ask",
+        ),
+        (
+            "cat <<'E' > new.graphql && gh api graphql -F query=@new.graphql\nquery { a }\nE",
+            "",
+        ),
+        (
+            "cat <<'E' > new.graphql && gh api graphql -F query=@new.graphql\nmutation { a }\nE",
+            "ask",
+        ),
+        ("Q='query { a }'; gh api graphql -f query=\"$Q\"", ""),
+        (
+            "Q='mutation { a }'\ngh api graphql -f query=\"${Q}\"",
+            "ask",
+        ),
+        ("gh api graphql -f query=\"$Q\"", "ask"),
+        ("gh api graphql -f query='query { mutationCount }'", ""),
+        ("gh api graphql -f query='mutation($a: Int) { b }'", "ask"),
+        ("gh api repos/a/b --jq '-f'", ""),
+        (
+            "gh api graphql -F query=@read.graphql -F n=1 && git push",
+            "ask",
+        ),
+    ] {
+        assert_eq!(r.decide(command, claude()).0, decision, "{command}");
+    }
+}
+
 // Commands that enter another repo
 
 /// Ways to run a command of cz-rs or git in that folder.

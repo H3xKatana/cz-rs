@@ -107,11 +107,24 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
             }
         }
     }
-    let stops = match stop {
+    let mut stops = match stop {
         Stop::Deny(reason) => return Some(answer("deny", &reason)),
         Stop::Several(all) => all,
         one => vec![one],
     };
+    // A query kept in a file is read, so that only a change asks.
+    let reads = |file: &String| {
+        let path = repo.dir().join(file);
+        let small = fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() < 1 << 20);
+        small && fs::read_to_string(path).is_ok_and(|text| !guard::mutates(&text))
+    };
+    if plan
+        .queries
+        .iter()
+        .all(|file| file.as_ref().is_some_and(reads))
+    {
+        stops.retain(|stop| *stop != guard::QUERY);
+    }
     let commits = raw || stops.contains(&Stop::Commit);
     let asks_twice = stops.contains(&guard::PUSHES) && stops.contains(&guard::OPENS_PR);
     // Claude Code and Codex send `agent_id` only for a subagent.
