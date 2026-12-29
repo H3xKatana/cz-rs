@@ -31,6 +31,8 @@ class Bench:
     def once(self, folder, args, cwd, stdin=b"", trace=None):
         out = os.path.join(self.tmp, "out")
         env = {**os.environ, **repos.GIT_ENV, "OUT": out, "HOME": self.tmp}
+        # The sandbox sets it, and it turns off the usage counts that users pay for.
+        env["DO_NOT_TRACK"] = "0"
         env["PATH"] = f"{folder}:{env['PATH']}"
         if trace:
             env["GIT_TRACE2_EVENT"] = trace
