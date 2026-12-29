@@ -1,7 +1,7 @@
 //! Secret scanning, with the built binary. Requirements are in `docs/specs/SPEC-leaks.md`.
 mod common;
 
-use cz_core::commit;
+use cz_core::{commit, scan};
 use std::{
     fs,
     path::Path,
@@ -139,6 +139,40 @@ fn l1_a_scan_that_could_not_run_is_not_clean() {
     r.fails(&["scan", "--", "--output=x"], 1, "is not a range");
     r.user_config("[rules]\nsecret = \"off\"");
     r.fails(&["scan"], 1, "the rule `secret` is off");
+}
+
+#[test]
+fn l1_reads_what_a_merge_adds_by_itself() {
+    let r = Repo::new();
+    r.git(&["switch", "-qc", "side"]);
+    r.commit("b", "b\nmore\n");
+    r.git(&["switch", "-q", "main"]);
+    r.commit("c", "c\n");
+    r.git(&["merge", "-q", "--no-commit", "--no-ff", "side"]);
+    r.add("b", &format!("b\nmore\n{}\n", token()));
+    r.add("new", &format!("x\n{}\n", token()));
+    r.add("data", "\0\0\n");
+    r.add("prod.pem", "x\n");
+    r.git(&["commit", "-qnm", "chore: merge"]);
+    let merge = out(&r.git(&["rev-parse", "--short=12", "HEAD"]));
+    let shown = r.fails(&["scan", "--history"], 1, "b:3: GitHub token");
+    assert!(
+        shown.contains(&format!("{merge}:new:2: GitHub token")),
+        "{shown}"
+    );
+    assert_eq!(shown.matches("GitHub token").count(), 2, "{shown}");
+    // Git shows no lines of binary data here, so its name is all there is.
+    let json = out(&r.cz(&["scan", "--history", "--json"]));
+    assert!(json.contains(&format!("\"{merge}:data\"")), "{json}");
+    // A push reads the same commits, and the names of the files in them.
+    let config = cz_core::config::from_layers(&[]).unwrap();
+    let found = scan::unpushed(&cz_core::Repo::at(r.0.path()), &config).unwrap();
+    for text in ["b:3: GitHub token", "prod.pem: ", "binary, not scanned: "] {
+        assert!(
+            found.iter().any(|f| f.text.starts_with(text)),
+            "{text} {found:?}"
+        );
+    }
 }
 
 #[test]

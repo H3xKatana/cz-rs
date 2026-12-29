@@ -120,7 +120,7 @@ pub fn leaks(repo: &Repo, config: &Config, source: &Source) -> Result<Leaks, Str
 }
 
 /// Added lines of commits, each commit after a line with its name.
-const LOG: [&str; 14] = [
+const LOG: [&str; 15] = [
     "-c",
     "core.quotePath=false",
     "-c",
@@ -133,6 +133,8 @@ const LOG: [&str; 14] = [
     "--no-ext-diff",
     "--no-textconv",
     "--text",
+    // Of a merge, what none of its parents has.
+    "--cc",
     "-U0",
     "--no-prefix",
 ];
@@ -295,6 +297,7 @@ pub fn unpushed_from(repo: &Repo, config: &Config, tip: &str) -> Result<Vec<Find
             "--no-relative",
             "--format=",
             "--name-only",
+            "--cc",
             "-z",
             "--diff-filter=ACMRT",
             tip,
@@ -552,17 +555,20 @@ impl<'a> Report<'a> {
         let (mut path, mut skip, mut number) = (String::new(), true, 0usize);
         // Counts from the hunk header tell added text from headers that look like it.
         let mut added = 0usize;
+        // A merge has a column of signs for each parent.
+        let mut signs = 1;
         let mut buffer = Vec::new();
         while let Some(whole) = read_part(&mut input, &mut buffer)? {
             let line = decode(&buffer);
             let line = line.trim_end_matches(['\n', '\r']);
-            let is_added = added > 0 && line.starts_with('+');
+            let sign = line.as_bytes().get(..signs).unwrap_or_default();
+            let is_added = added > 0 && !sign.is_empty() && sign.iter().all(|&s| s == b'+');
             if added > 0 {
                 if is_added && !skip {
-                    self.line(&path, number, &line[1..]);
+                    self.line(&path, number, &line[signs..]);
                 }
                 // Settings and the environment can add context lines despite `-U0`.
-                if !line.starts_with(['-', '\\']) {
+                if !sign.contains(&b'-') && !line.starts_with('\\') {
                     number += 1;
                     added -= 1;
                 }
@@ -576,6 +582,12 @@ impl<'a> Report<'a> {
                 skip = self.allowed(if name.starts_with('"') { name } else { &path });
             } else if let Some((start, count)) = hunk(line) {
                 (number, added) = (start, count);
+                signs = line.bytes().take_while(|&b| b == b'@').count() - 1;
+            } else if let Some(name) = line.strip_prefix("diff --cc ") {
+                path = name.trim_matches('"').into();
+                skip = self.allowed(name);
+            } else if line == "Binary files differ" && !skip {
+                self.not_shown(&path);
             } else if let Some(commit) = line.strip_prefix("commit ") {
                 self.commit = Some(commit.into());
             }
@@ -587,6 +599,16 @@ impl<'a> Report<'a> {
         match child.wait().map_err(|e| e.to_string())?.success() {
             true => Ok(()),
             false => Err("git could not show the changes, so they were not scanned".into()),
+        }
+    }
+
+    /// Names a file of a merge that git takes for binary, because it shows no lines of it there.
+    fn not_shown(&mut self, path: &str) {
+        let commit = self.commit.as_deref().unwrap_or_default();
+        let place = format!("{}:{path}", commit.get(..12).unwrap_or(commit));
+        match &mut self.leaks {
+            Some(leaks) => leaks.not_scanned.push(place),
+            None => self.notes.push(format!("binary, not scanned: {place}")),
         }
     }
 
@@ -816,9 +838,10 @@ fn decode(line: &[u8]) -> Cow<'_, str> {
     String::from_utf8_lossy(&kept).into_owned().into()
 }
 
-/// Start line and count of the added side of `@@ -a,b +c,d @@`.
+/// Start line and count of the added side of `@@ -a,b +c,d @@`, or of the longer form of a merge.
 fn hunk(line: &str) -> Option<(usize, usize)> {
-    let side = line.strip_prefix("@@ -")?.split_once(" +")?.1;
+    let side = line.strip_prefix("@@")?.trim_start_matches('@');
+    let side = side.strip_prefix(" -")?.split_once(" +")?.1;
     let side = side.split_once(" @@")?.0;
     let (start, count) = side.split_once(',').unwrap_or((side, "1"));
     Some((start.parse().ok()?, count.parse().ok()?))

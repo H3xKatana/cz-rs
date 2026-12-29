@@ -11,7 +11,7 @@ Nothing has to be configured. A secret blocks the commit, personal data warns, a
 ## Requirements
 Test names in `crates/cz-rs/tests/leaks.rs` and in `crates/cz-core/src/scan` start with these numbers.
 
-- **L1** `cz-rs scan` reads the files that git does not ignore. `cz-rs scan <range>` reads those commits, `--history` reads all of them. A scan that could not run is an error, never "no secrets found".
+- **L1** `cz-rs scan` reads the files that git does not ignore. `cz-rs scan <range>` reads those commits, `--history` reads all of them, also what a merge adds by itself. A scan that could not run is an error, never "no secrets found".
 - **L2** A finding in a commit says whether a remote already has it. One line at the end says that the key must be replaced at its provider. A blocked commit says what to do too.
 - **L3** Tokens of known providers are found by prefix, allowed characters and length. Values without a format are found by the name beside them, and only when they look random. Neither the text nor `--json` holds the value or a hash of it.
 - **L4** A long line is read to its end, in parts, so memory does not grow with it.
@@ -62,5 +62,5 @@ The files of Kubernetes take 6 s. The history of Redis (12,605 commits) takes 6.
 
 ## Limits
 - In a line with a zero byte, which is how binary data looks, only token formats and webhook addresses are found. UTF-16 text is read like any other. `.gitattributes` has no influence.
-- What a merge commit changes by itself is not shown by `git log -p`, so a scan of past commits does not see it. The commit hook does.
+- In a merge commit, git shows no lines of a file that it takes for binary. The scan names such a file. The commit hook reads it.
 - Encoded and compressed secrets are not found.
