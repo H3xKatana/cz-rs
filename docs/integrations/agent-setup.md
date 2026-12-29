@@ -95,7 +95,7 @@ echo "$try"
 - The second to last line has to be refused. The one before it has to print the message.
 - With scopes, repeat the `feat` line with `--scope` and one of yours, then with one that is not in the list. The refusal proves that your settings were read.
 - `cz-rs run` in the copy stops, because a person has to accept jobs first. Do not use `--trust`. Run the command of each job yourself. One that changes files runs in the copy, or in the project in its checking mode, such as `prettier --check`, when it needs installed packages. Give it all matching files, and note the result and the time.
-- A job that fails on some files today stops only the commits that touch them. Without `{files}` it stops every commit. Leave it out until the project is clean, and name the files in step 5. Do not change the code yourself.
+- A job that fails on some files today stops only the commits that touch them. Without `{files}` it stops every commit. In both cases leave the job out until the project is clean, and name the files in step 5. Do not change the code yourself.
 
 Then look for secrets that are already in the project, with `cz-rs scan`.
 
@@ -118,6 +118,8 @@ After the settings, say:
 - what is on without any setting: commit messages, secrets, risky files, and a question before an agent pushes
 - what the dry run showed: one message that passed, one that was refused, each job with its time, and what the scan found
 - what you left out on purpose, such as branch protection, in one line each
+- what a yes adds: the git hooks in this clone, and the file that connects you, such as `.claude/settings.json`
+- with jobs: **all commits here stop until they run `cz-rs approve` once in a terminal**, because jobs are code that runs on their machine
 
 End with your questions, at most three, each with the answer you recommend. The last one is whether to install the hooks and commit the settings, and on which branch: the current one, or a new one called `chore/cz-rs` when `main` changes through pull requests. **Wait for the answer.** When they change something, repeat step 4.
 
