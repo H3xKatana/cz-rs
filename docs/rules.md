@@ -42,7 +42,7 @@ Default: `warn`. The subject ends with a period.
 
 ## Content rules
 
-The scanner reads the lines and files that a commit adds. Lines that you remove, and lines that were there before, are not reported. It does not read the commit message. In a line longer than 64 KB, personal data is looked for only at the start.
+The scanner reads the lines and files that a commit adds. Lines that you remove, and lines that were there before, are not reported. It reads the message of the commit too. In a line longer than 64 KB, personal data is looked for only at the start.
 
 A finding shows the file, the line and the kind, never the value. After 20 findings, the rest is a count.
 
@@ -57,7 +57,7 @@ Default: `block`. The line contains one of these:
 - a token in [a format of your own](configuration.md#your-own-token-formats)
 - an address that anyone can post to: Slack and Discord webhooks
 - a password inside a URL, except on this machine and at example addresses
-- a random-looking value of 12 or more characters, given to a name that contains `password`, `passphrase`, `secret`, `token`, or a key such as `api_key`, `private_key` or `signing_key`. Also after `Authorization: Bearer` and after an option such as `--api-key`. Without quotes, the value has to look more random, except in settings files such as `.env`, `.yml` and `.sh`
+- a random-looking value of 12 or more characters, given to a name that contains `password`, `passphrase`, `secret`, `token`, or a key such as `api_key`, `private_key` or `signing_key`. Also after `Authorization: Bearer` and after an option such as `--api-key`, `curl -u name:` or `mysql -p`, and in lines of `.netrc`. Without quotes, the value has to look more random, except in settings files such as `.env`, `.yml` and `.sh`
 
 Placeholders that contain words such as `example`, `your`, `test` or `changeme`, or a run such as `12345678`, pass. So do references to variables, password hashes, form tokens and lock files.
 

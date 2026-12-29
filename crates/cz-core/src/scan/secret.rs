@@ -451,6 +451,9 @@ fn assigned_secret<'a>(path: &str, text: &'a str) -> Option<&'a str> {
     if !text.split_whitespace().any(may_hold) {
         return None;
     }
+    if let Some(value) = bare_password(path, text) {
+        return Some(value);
+    }
     if !text.contains(['=', ':']) && !text.contains(" --") && !text.contains("</") {
         return None;
     }
@@ -529,6 +532,22 @@ fn authorization(text: &str) -> Option<&str> {
         let before = before.to_ascii_lowercase();
         secret_value(value, false).filter(|_| before.contains("authorization"))
     })
+}
+
+/// `mysql -p...`, `sshpass -p ...` and the lines of `.netrc`, where no sign stands before it.
+fn bare_password<'a>(path: &str, text: &'a str) -> Option<&'a str> {
+    let after = |mark: &str| text.split_once(mark).map(|t| t.1);
+    if path.ends_with("netrc") || (text.contains("machine ") && text.contains(" login ")) {
+        return secret_value(after("password ")?, true);
+    }
+    if let Some(value) = after("sshpass -p") {
+        return secret_value(value, true);
+    }
+    let (_, value) = after("mysql")
+        .or_else(|| after("mariadb"))?
+        .split_once(" -p")?;
+    // With a space, the next word is the name of the database.
+    secret_value(value, true).filter(|_| !value.starts_with(' '))
 }
 
 /// `curl -u name:password`
@@ -810,6 +829,31 @@ mod tests {
             ("a.xml", format!("<password>{}</password>", value(14))),
         ] {
             assert!(secret(path, &line).is_some(), "{path} {line}");
+        }
+    }
+
+    #[test]
+    fn l3_finds_passwords_of_command_lines_and_netrc() {
+        let value = fake("", 16);
+        for (path, line) in [
+            ("a.md", format!("mysql -u root -p{value} app")),
+            ("a.sh", format!("mysqldump --all-databases -p'{value}' >x")),
+            ("a.sh", format!("sshpass -p {value} ssh jo@acme.io")),
+            ("a.md", format!("machine acme.io login jo password {value}")),
+            ("home/.netrc", format!("  password {value}")),
+        ] {
+            assert!(secret(path, &line).is_some(), "{path} {line}");
+        }
+        for (path, line) in [
+            ("a.md", format!("tar -p{value}")),
+            ("a.md", format!("docker run -p 8080:80 mysql:8 {value}")),
+            ("a.sh", "mysql -u root -p$MYSQL_ROOT_PASSWORD_2".into()),
+            ("a.sh", "mysql -u root -p -h db2.internal.acme.io".into()),
+            ("a.md", "mysql -u root -proot app2_production_eu".into()),
+            ("a.md", format!("the password {value}")),
+            ("a.md", "machine learning login page password reset2".into()),
+        ] {
+            assert_eq!(secret(path, &line), None, "{path} {line}");
         }
     }
 

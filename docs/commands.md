@@ -123,7 +123,7 @@ Looks for secrets, and only for those. Without arguments it reads the files here
 
 | Option | Meaning |
 |---|---|
-| `<range>` | Read the lines that these commits add, for example `main..HEAD` |
+| `<range>` | Read the messages of these commits and the lines they add, for example `main..HEAD` |
 | `--history` | Read every commit of every branch and tag. Not together with a range |
 | `--json` | Print the findings as JSON. The value of a secret is never in it |
 
