@@ -14,8 +14,8 @@ in_box() { (in_docker 1g 120 --network none -v "$work:/work" -e HOME=/work/home 
 
 # scan <name> <folder>: writes <name>.cz-rs and <name>.gitleaks
 scan() {
-  in_box -v "$2:/code:ro" -- sh -c \
-    '"$CARGO_TARGET_DIR/release/cz-rs" -C /code scan --json > "/work/$1.cz-rs" || test $? = 1' sh "$1"
+  in_box -v "$2:/code:ro" -- "$target/release/cz-rs" -C /code scan --json \
+    >"$work/$1.cz-rs" || test $? = 1
   docker run --rm --init --network none --cpus 4 --memory 2g --memory-swap 2g --cap-drop ALL \
     --security-opt no-new-privileges -u "$(id -u):$(id -g)" -v "$2:/code:ro" -v "$work:/work" -w /code \
     "$gitleaks" dir . --no-banner --redact --exit-code 0 --log-level error -f json -r "/work/$1.gitleaks"
