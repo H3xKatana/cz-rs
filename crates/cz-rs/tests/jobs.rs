@@ -130,7 +130,7 @@ impl World {
 
 const NO_BAD: &str = "[jobs.no-bad]\nrun = \"! grep -n BAD {files}\"\nfiles = ['*.txt']\n";
 const FIX: &str =
-    "[jobs.fmt]\nrun = \"sed -i 's/ugly/nice/' {files}\"\nfiles = ['*.txt']\nfix = true\n";
+    "[jobs.fmt]\nrun = \"perl -pi -e 's/ugly/nice/' {files}\"\nfiles = ['*.txt']\nfix = true\n";
 
 #[test]
 fn j1_a_failed_job_stops_the_commit_and_only_its_output_is_shown() {
@@ -353,7 +353,9 @@ fn j6_strange_names_arrive_unchanged() {
         w.write(name, "x");
     }
     let raw = OsStr::from_bytes(b"\xff.txt");
-    fs::write(w.app().join(raw), "x").unwrap();
+    // macOS refuses such a name.
+    let raw_exists = fs::write(w.app().join(raw), "x").is_ok();
+    assert!(raw_exists || cfg!(target_os = "macos"));
     w.git(&["add", "."]);
     w.ok(&["run"]);
     let seen = fs::read(w.temp().join("seen")).unwrap();
@@ -366,14 +368,14 @@ fn j6_strange_names_arrive_unchanged() {
         };
         assert!(has(format!("<{name}>").as_bytes()), "{name:?}");
     }
-    assert!(has(b"<\xff.txt>"));
+    assert_eq!(has(b"<\xff.txt>"), raw_exists);
     assert!(!w.exists("owned"));
 }
 
 #[test]
 fn j6_long_lists_are_split() {
     let w = World::accepted(
-        "[jobs.count]\nrun = 'echo $# >> \"$TMPDIR/calls\"; /bin/true {files}'\nfiles = ['*.txt']\n",
+        "[jobs.count]\nrun = 'echo $# >> \"$TMPDIR/calls\"; /usr/bin/true {files}'\nfiles = ['*.txt']\n",
     );
     for n in 0..2_000 {
         w.write(&format!("{n}{}.txt", "x".repeat(200)), "x");
