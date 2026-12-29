@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 317" role="img">
+<title>git push origin main: pull request only; git push origin HEAD:release/1: Ann decides; cz-rs owners HEAD~1: owner found</title>
+<style>text{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace;white-space:pre}.s{font-family:system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif}</style>
+<rect x=".5" y=".5" width="799" height="316" rx="10" fill="#0d1117" stroke="#30363d"/>
+<clipPath id="p"><rect width="799" height="329"/></clipPath>
+<path d="M1 40V11A10 10 0 0 1 11 1H789a10 10 0 0 1 10 10V40z" fill="#161b22"/>
+<text x="24" y="26" fill="#9aa4b2" font-size="13" class="s">Pushes in a repo with these rules</text>
+<g clip-path="url(#p)">
+<g class="c0">
+<text x="24" y="74" fill="#9aa4b2" font-size="12.5" class="s">you</text>
+<text x="76" y="74" fill="#e6edf3" font-size="15" >git push origin main</text>
+</g>
+<g class="r0">
+<text x="56" y="97" fill="#ff7b72" font-size="15" font-weight="700">✗</text>
+<text x="76" y="97" fill="#ff7b72" font-size="15" >main changes only through a pull request. Run: git switch -c &lt;name&gt;, then:</text>
+<text x="76" y="120" fill="#ff7b72" font-size="15" >cz-rs pr</text>
+<rect x="643" y="104" width="143" height="22" rx="11" fill="#2bd48a"/>
+<text x="715" y="119" fill="#0d1117" font-size="12.5" class="s" font-weight="600" text-anchor="middle">pull request only</text>
+</g>
+<g class="c1">
+<text x="24" y="159" fill="#9aa4b2" font-size="12.5" class="s">agent</text>
+<text x="76" y="159" fill="#e6edf3" font-size="15" >git push origin HEAD:release/1</text>
+</g>
+<g class="r1">
+<text x="56" y="182" fill="#ff7b72" font-size="15" font-weight="700">✗</text>
+<text x="76" y="182" fill="#ff7b72" font-size="15" >src/pay.py belongs to ann@example.com. Run: git switch -c &lt;name&gt;, then: cz-rs</text>
+<text x="76" y="205" fill="#ff7b72" font-size="15" >pr</text>
+<rect x="686" y="189" width="100" height="22" rx="11" fill="#2bd48a"/>
+<text x="736" y="204" fill="#0d1117" font-size="12.5" class="s" font-weight="600" text-anchor="middle">Ann decides</text>
+</g>
+<g class="c2">
+<text x="24" y="244" fill="#9aa4b2" font-size="12.5" class="s">agent</text>
+<text x="76" y="244" fill="#e6edf3" font-size="15" >cz-rs owners HEAD~1</text>
+</g>
+<g class="r2">
+<text x="56" y="267" fill="#2bd48a" font-size="15" font-weight="700">✓</text>
+<text x="76" y="267" fill="#2bd48a" font-size="15" >ann@example.com: src/pay.py</text>
+<text x="76" y="290" fill="#2bd48a" font-size="15" >ok 1 changed file by .github/CODEOWNERS</text>
+<rect x="686" y="274" width="100" height="22" rx="11" fill="#2bd48a"/>
+<text x="736" y="289" fill="#0d1117" font-size="12.5" class="s" font-weight="600" text-anchor="middle">owner found</text>
+</g>
+</g>
+</svg>
