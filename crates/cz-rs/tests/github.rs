@@ -292,19 +292,64 @@ fn p4_secrets_in_commits_and_in_the_text_are_refused() {
 fn p4_a_remote_branch_with_other_commits_is_not_overwritten() {
     let w = World::new();
     w.no_approval();
-    w.git(&["push", "-q", "origin", "feat/x"]);
-    w.git(&[
-        "commit",
-        "-q",
-        "--amend",
+    let theirs = [
+        "commit-tree",
+        "HEAD^{tree}",
+        "-p",
+        "HEAD",
         "-m",
-        "feat(api): add another login",
-    ]);
-    let (code, text) = w.cz(&with(&PR, &["--why", "Needed"]));
+        "feat: add theirs",
+    ];
+    let theirs = w.git(&theirs) + ":refs/heads/feat/x";
+    w.git(&["push", "-q", "origin", &theirs]);
+    w.commit("b", "b", "feat: add ours");
+    let (code, text) = w.cz(&with(&PR, &["--why", "Needed", "--title", "feat: add b"]));
     assert!(
         code == 1 && text.contains("git pull --rebase origin feat/x"),
         "{text}"
     );
+}
+
+#[test]
+fn p4_a_pushed_commit_that_was_replaced_gets_a_command_that_works() {
+    const AMEND: [&str; 3] = ["commit", "-qa", "--amend"];
+    for (change, files, named) in [
+        (
+            with(&AMEND, &["-m", "feat: say it better"]),
+            "a",
+            "git reset --soft ",
+        ),
+        (with(&AMEND, &["--no-edit"]), "better", "git reset --soft "),
+        (
+            vec!["rebase", "-q", "main"],
+            "a",
+            "git merge --no-edit -s ours ",
+        ),
+    ] {
+        let w = World::new();
+        w.no_approval();
+        w.git(&["push", "-q", "origin", "feat/x"]);
+        w.git(&["switch", "-q", "main"]);
+        w.commit("m", "m", "feat: add m");
+        w.git(&["switch", "-q", "feat/x"]);
+        w.write("a", files);
+        w.git(&change);
+        let (code, text) = w.cz(&with(&PR, &["--title", "feat: add login"]));
+        assert!(
+            code == 1 && text.contains("was changed after it was pushed"),
+            "{text}"
+        );
+        assert!(!text.contains("force"), "{text}");
+        let tree = w.git(&["rev-parse", "HEAD^{tree}"]);
+        let command = &text[text.find(named).unwrap_or_else(|| panic!("{text}"))..];
+        let command = command.split([',', '\n']).next().unwrap();
+        w.git(&command.split(' ').skip(1).collect::<Vec<_>>());
+        if files == "better" {
+            w.git(&["commit", "-qm", "fix: correct the login"]);
+        }
+        w.git(&["push", "-q", "origin", "feat/x"]);
+        assert_eq!(w.git(&["rev-parse", "HEAD^{tree}"]), tree, "{command}");
+    }
 }
 
 #[test]
@@ -451,7 +496,7 @@ fn a5_a_person_answers_at_once_and_an_agent_with_a_terminal_cannot() {
     );
     let shown = w.terminal(command, "Go ahead?", "n", false);
     assert!(
-        shown.contains("not approved") && !w.remote_has("feat/x"),
+        shown.contains("not approved, nothing was done") && !w.remote_has("feat/x"),
         "{shown}"
     );
     let shown = w.terminal(command, "Go ahead?", "y", false);

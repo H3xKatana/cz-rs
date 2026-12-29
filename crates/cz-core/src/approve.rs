@@ -183,11 +183,11 @@ pub fn require(repo: &Repo, config: &Config, text: &str, person: Person) -> Resu
         return Ok(());
     }
     if let Some(agrees) = person {
-        let refused = || Error::Other("not approved, nothing was published".into());
+        let refused = || Error::Other("not approved, nothing was done".into());
         return agrees(text).then_some(()).ok_or_else(refused);
     }
     ask(repo, text)?;
-    let next = "nothing was published yet, this needs the user. Ask them to run `cz-rs approve` in a terminal here, then repeat this exact command";
+    let next = "nothing was done yet, this needs the user. Ask them to run `cz-rs approve` in a terminal here, then repeat this exact command";
     Err(Error::NeedsApproval(next.into()))
 }
 

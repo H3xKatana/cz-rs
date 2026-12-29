@@ -17,6 +17,10 @@ An approval covers the exact commands you were shown, each once. It is lost when
 
 Tell the agent to repeat the exact commands, and nothing else, right after `cz-rs approve`.
 
+## `git push` is rejected after an amend or a rebase
+
+The commits on the remote are no longer part of your branch, so a plain push cannot work. Run `cz-rs pr`: it sees what happened and names the command that keeps your files and the published history. A force-push by an agent is refused. Run it yourself if you want the old commits gone.
+
 ## `exec: cz-rs: not found`
 
 Git cannot find `cz-rs`, and refuses the commit. The program that runs git has a different `PATH` from your terminal. Put `cz-rs` in a folder on that `PATH`.

@@ -204,6 +204,31 @@ fn remote_sha(repo: &Repo, remote: &str, branch: &str) -> Result<Option<String>,
     Ok(lines.find(|(_, n)| *n == name).map(|(sha, _)| sha.into()))
 }
 
+/// What to run when the pushed commit was ours and an amend or a rebase replaced it. Nothing
+/// of someone else is lost then, and no published history is rewritten.
+fn replaced(repo: &Repo, branch: &str, there: &str, sha: &str) -> Option<String> {
+    let name = format!("refs/heads/{branch}");
+    let past = repo.output(&["log", "-g", "-n", "1000", "--format=%H", &name]);
+    if !past.ok()?.lines().any(|id| id == there) {
+        return None;
+    }
+    let same = |what: &str| {
+        let find = |id| repo.output(&["rev-parse", "--verify", "--quiet", &format!("{id}^{what}")]);
+        find(there).is_ok_and(|old| find(sha) == Ok(old))
+    };
+    Some(match (same(""), same("{tree}")) {
+        (true, true) => {
+            format!(
+                "Only its message is new. Go back to the pushed one: git reset --soft {there:.10}"
+            )
+        }
+        (true, false) => {
+            format!("Make the change a new commit: git reset --soft {there:.10}, then cz-rs commit")
+        }
+        _ => format!("Keep both histories and your files: git merge --no-edit -s ours {there:.10}"),
+    })
+}
+
 /// The commits of a branch, sorted into what a description needs.
 #[derive(Default)]
 struct Facts {
@@ -393,10 +418,16 @@ fn plan(
                 .output(&["merge-base", "--is-ancestor", &there, &sha])
                 .is_err() =>
         {
-            return Err(format!(
-                "{branch} on {} has commits this branch does not. Run: git pull --rebase {} {branch}",
-                head.remote, head.remote
-            )
+            return Err(match replaced(repo, &branch, &there, &sha) {
+                Some(next) => format!(
+                    "{branch} was changed after it was pushed, so {} would refuse it. {next}",
+                    head.remote
+                ),
+                None => format!(
+                    "{branch} on {} has commits this branch does not. Run: git pull --rebase {} {branch}",
+                    head.remote, head.remote
+                ),
+            }
             .into());
         }
         Some(there) => Some(count(&format!("{there}..{sha}"))?),
