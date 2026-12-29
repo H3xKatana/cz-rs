@@ -9,6 +9,8 @@ const PR: &str = "Open pull requests through cz-rs. Run: cz-rs pr --why \"<why>\
 const ISSUE: &str =
     "Open issues through cz-rs. Run: cz-rs issue bug --help, or cz-rs issue feature --help";
 const KEEP_HOOKS: &str = "Hooks cannot be skipped. Remove the option that skips them.";
+const UNDOES: Stop = Stop::Ask("removes the cz-rs hooks");
+const EVERYWHERE: Stop = Stop::Ask("changes your settings for all repos");
 const ONLY_USER: &str = "Only the user can do this. Ask them to run: cz-rs ";
 pub(crate) const PUSHES: Stop = Stop::Ask("pushes to a remote");
 pub(crate) const OPENS_PR: Stop = Stop::Own("opens or changes a pull request");
@@ -143,6 +145,8 @@ impl Stop {
     pub(crate) fn is_lasting(&self) -> bool {
         let lasting = |r: &String| r.contains("Hooks cannot be skipped") || r.contains(ONLY_USER);
         matches!(self, Self::Deny(reason) if lasting(reason))
+            || self.has(&UNDOES)
+            || self.has(&EVERYWHERE)
     }
 }
 
@@ -1122,10 +1126,10 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
                 _ => None,
             }
         }
-        "approve" if ours => Some(format!("{ONLY_USER}{sub}").into()),
-        "setup" if ours && has("--undo") => Some(Stop::Ask("removes the cz-rs hooks")),
+        "approve" | "pause" if ours => Some(format!("{ONLY_USER}{sub}").into()),
+        "setup" if ours && has("--undo") => Some(UNDOES),
         "setup" if ours && has("--global") => {
-            Some(Stop::Ask("changes your settings for all repos"))
+            Some(EVERYWHERE)
         }
         "commit" => {
             // Finishing a merge or amending content writes no new message.

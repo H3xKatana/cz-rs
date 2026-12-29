@@ -716,3 +716,57 @@ fn after_an_amend_the_named_commands_work() {
     assert!(r.git(&["push"]).status.success());
     assert_eq!(out(&r.git(&["show", "origin/main:a"])), "changed");
 }
+
+// Pause
+
+#[test]
+fn a_person_can_pause_the_guard_and_an_agent_cannot() {
+    let r = Repo::new();
+    let ask = |args: &[&str], key: &str| {
+        let command = |program: &str, args: &[&str]| r.command(program, args);
+        common::answer(command, args, "Pause the guard?", key)
+    };
+    let shown = ask(&["pause"], "y");
+    assert!(shown.contains("git hooks are not active"), "{shown}");
+    r.ok(&["setup", "--agent", "claude"]);
+    assert!(r.refused(&["pause"]).contains("needs a person"));
+    assert!(ask(&["pause"], "n").contains("nothing changed"));
+    assert_eq!(r.decide("git push", claude()).0, "ask");
+    let shown = ask(&["pause", "20m"], "y");
+    assert!(shown.contains("ok paused for 20 minutes"), "{shown}");
+    for command in ["git push --force", "git reset --hard", "gh pr create"] {
+        assert_eq!(r.decide(command, claude()).0, "", "{command}");
+    }
+    let doctor = out(&r.try_cz(&["doctor"]));
+    assert!(
+        doctor.contains("guard is paused for 20 more minutes"),
+        "{doctor}"
+    );
+    // What keeps the pause and the secret check safe goes on.
+    for command in [
+        "cz-rs pause 2h",
+        "cz-rs approve",
+        "git push --no-verify",
+        "git reset --hard; git commit -m 'fix: a b' -n",
+    ] {
+        assert_eq!(r.decide(command, claude()).0, "deny", "{command}");
+    }
+    for command in ["cz-rs setup --undo", "cz-rs setup --global"] {
+        assert_eq!(r.decide(command, claude()).0, "ask", "{command}");
+    }
+    r.stage("k.pem");
+    let o = r.agent("git commit -m 'fix: a b'").unwrap();
+    assert!(
+        !o.status.success() && err(&o).contains("k.pem"),
+        "{}",
+        err(&o)
+    );
+    r.ok(&["pause", "--end"]);
+    assert_eq!(r.decide("git push --force", claude()).0, "deny");
+    // Over, or from a clock that was set back since.
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    for (from, until) in [(now - 99, now - 1), (now + 60, now + 600)] {
+        r.write(".git/CZ_PAUSE", &format!("{from} {until}"));
+        assert_eq!(r.decide("git push --force", claude()).0, "deny");
+    }
+}

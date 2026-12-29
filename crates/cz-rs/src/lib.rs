@@ -69,6 +69,17 @@ enum Cmd {
     },
     /// Approve what an agent asked to do. Needs a terminal
     Approve,
+    /// Let agents here work without the guard for a while. Needs a terminal
+    ///
+    /// The git hooks go on: they check each commit for secrets.
+    Pause {
+        /// How long, as 30m or 1h. At most 2h
+        #[arg(default_value = "15m", value_parser = github::duration)]
+        time: std::time::Duration,
+        /// End the pause now
+        #[arg(long)]
+        end: bool,
+    },
     /// Push the branch if needed, then open or update its pull request
     Pr(github::PrArgs),
     /// Open an issue, after looking for the same one
@@ -302,6 +313,7 @@ fn perform(repo: Repo, command: Option<Cmd>) -> Result<i32, Error> {
             json,
         }) => scan_secrets(&repo, range.as_deref(), history, json),
         Some(Cmd::Approve) => approve(&repo),
+        Some(Cmd::Pause { time, end }) => pause(&repo, time.as_secs(), end),
         Some(Cmd::Pr(args)) => github::pr(&repo, args),
         Some(Cmd::Issue(command)) => github::issue(&repo, command),
         Some(Cmd::Watch { number, args }) => github::watch(&repo, number, None, &args),
@@ -703,6 +715,32 @@ fn approve(repo: &Repo) -> Result<i32, Error> {
     } else {
         approve::refuse(repo, &requests)?;
         println!("ok refused");
+    }
+    Ok(0)
+}
+
+fn pause(repo: &Repo, seconds: u64, end: bool) -> Result<i32, Error> {
+    if end {
+        println!(
+            "ok {}",
+            match hooks::end_pause(repo)? {
+                true => "the guard is active again",
+                false => "there was no pause",
+            }
+        );
+        return Ok(0);
+    }
+    if !github::person_is_here() {
+        let why = "a pause needs a person at a terminal";
+        return Err(Error::Other(why.into()));
+    }
+    let minutes = seconds.div_ceil(60);
+    println!("For {minutes} minutes agents in this folder can push, force-push, merge, publish and discard work without asking. The git hooks still check each commit.\n");
+    if prompt::confirm("Pause the guard?") {
+        hooks::pause(repo, seconds)?;
+        println!("ok paused for {minutes} minutes. End it earlier: cz-rs pause --end");
+    } else {
+        println!("ok nothing changed");
     }
     Ok(0)
 }

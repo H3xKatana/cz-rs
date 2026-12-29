@@ -12,7 +12,7 @@ use std::{
     path::Path,
     sync::mpsc::{self, RecvTimeoutError},
     thread,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 /// Runs `work` and passes on its answer, or denies when it crashes or takes too long. Claude Code
@@ -72,6 +72,9 @@ pub fn agent_event(repo: &Repo, input: &str, global: bool) -> Option<String> {
                 }
             }
         }
+    }
+    if !stop.is_lasting() && pause_left(&repo).is_some() {
+        return None;
     }
     // Where the commit runs, as far as that changes what it needs.
     let mut places = vec![repo.clone()];
@@ -205,6 +208,7 @@ fn hooked(repo: &Repo, command: &str, plan: &guard::Plan) -> Option<Vec<Repo>> {
         "git_dir",
         "husky=",
         "lefthook=",
+        "--undo",
     ];
     let text = command.to_lowercase();
     let moves = plan.moves.as_ref().filter(|m| m.len() <= 4)?;
@@ -220,6 +224,41 @@ fn hooked(repo: &Repo, command: &str, plan: &guard::Plan) -> Option<Vec<Repo>> {
     places.retain(|place| place.root().is_ok());
     let all = places.iter().all(doctor::has_git_hooks);
     all.then_some(places)
+}
+
+fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |d| d.as_secs())
+}
+
+/// Stops the agent guard in this worktree for some seconds. Only for a person to call. The git
+/// hooks go on, and they have to be there: they are what still finds a secret.
+pub fn pause(repo: &Repo, seconds: u64) -> Result<(), Error> {
+    if !doctor::has_git_hooks(repo) {
+        let why = "the git hooks are not active here, so nothing would check for secrets. Run: cz-rs setup";
+        return Err(Error::Other(why.into()));
+    }
+    let path = repo.own_file("CZ_PAUSE")?;
+    let text = format!("{} {}", now(), now() + seconds);
+    Ok(fs::write(&path, text).map_err(|e| at(&path, e))?)
+}
+
+/// Ends a pause. False when there was none.
+pub fn end_pause(repo: &Repo) -> Result<bool, Error> {
+    let was_paused = pause_left(repo).is_some();
+    let _ = fs::remove_file(repo.own_file("CZ_PAUSE")?);
+    Ok(was_paused)
+}
+
+/// How many seconds of a pause are left.
+pub fn pause_left(repo: &Repo) -> Option<u64> {
+    let text = fs::read_to_string(repo.own_file("CZ_PAUSE").ok()?).ok()?;
+    let (from, until) = text.split_once(' ')?;
+    let (from, until, now) = (from.parse().ok()?, until.parse::<u64>().ok()?, now());
+    // A start in the future means the clock was set back, so what is left is unknown.
+    (now >= from)
+        .then(|| until.checked_sub(now))?
+        .filter(|left| *left > 0)
 }
 
 /// What a refusal says about a command line. The agent knows the rest, and the person sees it all.

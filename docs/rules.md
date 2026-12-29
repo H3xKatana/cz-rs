@@ -200,11 +200,13 @@ The guard refuses these commands from an agent, also inside chains, `bash -c`, `
 | `git push --force`, `-f`, `--force-with-lease`, `+branch` | Add a new commit, then `git push`. After an amend: `git reset --soft origin/<branch>`, then `cz-rs commit` and `git push` |
 | `git reset --hard` | `git stash push -u` |
 | `git clean -f` | `git stash push -u -- <paths>`, which can be undone |
-| `cz-rs approve` | Ask the user to run it |
+| `cz-rs approve`, `cz-rs pause` | Ask the user to run it |
 
 `git commit --no-edit`, `--dry-run` and `--help` are allowed.
 
 A push that breaks the [protected branches](configuration.md#protected-branches) of `cz.toml` is refused too.
+
+A person can switch these refusals off for a while with [`cz-rs pause`](commands.md#cz-rs-pause). Skipping hooks, `cz-rs approve` and `cz-rs pause` stay refused.
 
 ### Plain `git commit`
 

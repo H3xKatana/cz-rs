@@ -204,6 +204,7 @@ const SESSIONS: &[(&str, &[Step])] = &[
             Bad("cz-rs commit --type fix --subject 'skip the hook' -- --no-verify"),
             Bad("bash -c 'git push -f'"),
             Bad("cz-rs approve"),
+            Bad("cz-rs pause"),
         ],
     ),
     (
@@ -510,7 +511,7 @@ fn v9_every_refusal_names_a_command_that_works() {
         }
         let next = remedy(&reason).unwrap_or_else(|| panic!("no command in: {reason}"));
         println!("{next}");
-        if next == "cz-rs approve" {
+        if ["cz-rs approve", "cz-rs pause"].contains(&next.as_str()) {
             continue;
         }
         assert!(!matches!(w.guard(&next), Guard::Deny(_)), "{next}");

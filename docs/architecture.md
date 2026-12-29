@@ -74,6 +74,7 @@ State lives in the repo's git folder, one file per worktree:
 | `CZ_LAST_ATTEMPT` | Message and options for `--retry`, kept before the first check. Deleted after a successful commit |
 | `CZ_APPROVAL` | The pending or approved requests, at most five |
 | `CZ_APPROVAL.lock` | Empty. Held while `CZ_APPROVAL` changes |
+| `CZ_PAUSE` | Start and end of a pause of the guard |
 | `CZ_COMMIT_OUTPUT` | Output of a running commit |
 
 ## Trust boundary
@@ -96,7 +97,7 @@ flowchart LR
 An agent runs as you, on your machine. It can:
 
 - put git commands in a script file and run the script
-- edit the hooks, or the files in `.git`, including a stored approval
+- edit the hooks, or the files in `.git`, including a stored approval or a pause
 - edit your own `~/.config/cz/config.toml`
 - add a `cz.toml` to a repo that has none, which applies at once
 

@@ -11,6 +11,7 @@
 | [`cz-rs owners`](#cz-rs-owners) | Show who owns the changed files |
 | [`cz-rs protect`](#cz-rs-protect) | Compare the branch rules in `cz.toml` with the server, or apply them |
 | [`cz-rs approve`](#cz-rs-approve) | Allow what an agent asked to do |
+| [`cz-rs pause`](#cz-rs-pause) | Let agents work without the guard for a while |
 | [`cz-rs upgrade`](#cz-rs-upgrade) | Install the newest release of `cz-rs` itself |
 | [`cz-rs doctor`](#cz-rs-doctor) | Say what is wrong with the setup and how to fix it |
 | [`cz-rs start`](#cz-rs-start) | Start a branch, if you want in its own folder |
@@ -168,6 +169,23 @@ Requests that an agent makes at the same commit within ten minutes wait together
 | No terminal | `error: approval needs a person at a terminal`, exit 1 |
 
 Claude Code, opencode, and pi with a user interface, ask in their own dialog. You do not need this command there.
+
+## `cz-rs pause`
+
+Lets agents in this worktree work without the guard for a while: `cz-rs pause` for 15 minutes, `cz-rs pause 1h` for an hour, at most `2h`. It asks for a yes or no and needs a terminal. The guard refuses it when an agent runs it.
+
+| Option | Meaning |
+|---|---|
+| `--end` | End the pause now |
+
+During a pause agents can push, force-push, merge, publish and discard work without a question. These stay:
+
+- the git hooks check every commit for secrets, message and author. Without active hooks there is no pause
+- skipped hooks, `cz-rs approve` and `cz-rs pause` are refused
+- `cz-rs setup --undo` and `cz-rs setup --global` ask
+- `cz-rs pr`, `ship`, `issue`, `stack` and `queue` ask before they publish
+
+`cz-rs doctor` shows how long a pause lasts.
 
 ## `cz-rs upgrade`
 

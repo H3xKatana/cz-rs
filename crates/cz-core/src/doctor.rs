@@ -1,7 +1,7 @@
 //! Says why cz-rs would not work here, and the command that fixes it.
 
 use crate::{
-    config, host, identity,
+    config, hooks, host, identity,
     setup::{self, Agent, Source},
     Repo,
 };
@@ -57,6 +57,10 @@ pub fn run(repo: &Repo) -> Diagnosis {
         },
     }
     found.notes.extend(host(repo));
+    found.notes.extend(hooks::pause_left(repo).map(|left| {
+        let minutes = left.div_ceil(60);
+        format!("the agent guard is paused for {minutes} more minutes. End it: cz-rs pause --end")
+    }));
     let agents = match agents.is_empty() {
         true => "none".into(),
         false => agents.join(", "),
