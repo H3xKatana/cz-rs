@@ -158,19 +158,20 @@ Default: `block`. An agent wants to run something that other people see, or that
 
 | Command by an agent | Needs approval |
 |---|---|
-| `git push` | always, except `--dry-run` |
+| `git push`, `git lfs push`, `git subtree push` | always, except `--dry-run` |
 | `gh pr`, `gh issue` | create, comment, edit, review, ready, merge, close, reopen, delete, lock, transfer |
 | `gh release` | create, edit, upload, delete |
-| `gh repo` | create, edit, rename, archive, fork, delete |
+| `gh repo` | create, edit, rename, archive, fork, delete, and `sync` with a name |
+| `gh label` | create, edit, delete, clone |
 | `gh gist` | create, edit, delete |
 | `gh secret`, `gh variable` | set, delete |
-| `gh workflow` | run, enable, disable |
+| `gh workflow`, `gh run` | run, enable, disable, cancel, delete |
 | `gh api` | every request that is not a read. A GraphQL request asks when it changes something, or when `cz-rs` cannot find its text |
 | `glab` | the same for merge requests, issues, releases, repos, snippets, variables, pipelines and `api` |
 | `tea` | the same for pull requests, issues, comments, releases, repos, branches, webhooks, actions, wiki and `api` |
-| `npm`, `pnpm`, `yarn`, `bun`, `cargo`, `poetry`, `uv` | `publish` |
-| `twine` | `upload` |
-| `docker`, `podman` | `push` |
+| `npm`, `pnpm`, `yarn`, `bun`, `cargo`, `poetry`, `uv` | `publish`, also in a workspace |
+| `twine`, `python -m twine` | `upload` |
+| `docker`, `podman` | `push`, also for `image`, `manifest` and `compose`. A build with `--push` |
 | `cz-rs protect --apply` | always, also when this rule is `off` |
 | `cz-rs commit`, `cz-rs release --branch` | in strict mode, or when the commit contains a changed `cz.toml`. The same holds for a plain `git commit` |
 | `cz-rs finish`, `cz-rs trees clean --apply` | with `--discard-ignored`, when files that git cannot restore would be deleted. They ask for themselves |

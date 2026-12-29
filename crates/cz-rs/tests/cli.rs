@@ -693,6 +693,18 @@ fn r6_agent_hook_stays_small_on_long_commands() {
         "gh api graphql -F query=@a; ",
         "echo > a; gh api graphql -F query=@a; ",
         "sed -i x cz.toml; cz commit -a; ",
+        "echo a | bash; ",
+        "echo a ",
+        "bash <<< a; ",
+        "mise x -- ",
+        "uv run --with ",
+        "python -m twine ",
+        "docker -c a compose ",
+        "docker push a; ",
+        "gh pr comment 1 -F a; ",
+        "gh pr comment 1 -F a -F ",
+        "git -c core.hooksPath=a ",
+        "git subtree --prefix a push; ",
     ] {
         let command = part.repeat(5_000);
         let input = serde_json::json!({ "tool_input": { "command": command } }).to_string();

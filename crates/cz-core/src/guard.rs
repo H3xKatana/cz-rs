@@ -625,6 +625,7 @@ impl<'a> Git<'a> {
 
 struct Simple {
     words: Vec<String>,
+    /// The text it is given, or what `echo` prints.
     heredoc: Option<String>,
     /// False for a command inside `$(...)`.
     top: bool,
@@ -760,7 +761,7 @@ impl<'a> Parser<'a> {
     }
 
     fn finish(&mut self, words: &mut Vec<String>, heredocs: &mut [Heredoc]) {
-        let (words, writes) = split_redirects(std::mem::take(words));
+        let (words, writes, given) = split_redirects(std::mem::take(words));
         if words.is_empty() {
             return;
         }
@@ -769,9 +770,9 @@ impl<'a> Parser<'a> {
             *owner = Some(self.done.len());
         }
         self.done.push(Simple {
+            heredoc: given.or_else(|| printed(&words)),
             words,
             writes,
-            heredoc: None,
             top: self.quoted == 0,
             piped: false,
             shell: self.shell,
@@ -875,9 +876,9 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// The words of a command, and the files it writes to with `>`.
-fn split_redirects(words: Vec<String>) -> (Vec<String>, Vec<String>) {
-    let (mut kept, mut writes) = (Vec::new(), Vec::new());
+/// The words of a command, the files it writes to with `>`, and the text it reads with `<<<`.
+fn split_redirects(words: Vec<String>) -> (Vec<String>, Vec<String>, Option<String>) {
+    let (mut kept, mut writes, mut given) = (Vec::new(), Vec::new(), None);
     let mut words = words.into_iter();
     while let Some(word) = words.next() {
         let operator = word.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&');
@@ -892,9 +893,22 @@ fn split_redirects(words: Vec<String>) -> (Vec<String>, Vec<String>) {
         };
         if operator.starts_with('>') {
             writes.extend(file);
+        } else if operator.starts_with("<<<") {
+            given = file;
         }
     }
-    (kept, writes)
+    (kept, writes, given)
+}
+
+/// What `echo` or `printf` prints, near enough to find a command in it.
+fn printed(words: &[String]) -> Option<String> {
+    let (name, args) = words.split_first()?;
+    if name != "echo" && name != "printf" {
+        return None;
+    }
+    let args = args.iter().skip_while(|a| a.starts_with('-'));
+    let args: Vec<_> = args.map(String::as_str).collect();
+    Some(args.join(" ").replace("\\n", "\n"))
 }
 
 fn is_assignment(word: &str) -> bool {
@@ -928,12 +942,51 @@ fn unwrap(mut words: &[String]) -> Option<&[String]> {
             "function" => (&[], 1),
             "exec" => (&["-a"], 0),
             "time" => (&["-f", "-o"], 0),
-            "sudo" => (&["-u", "-g", "-h", "-p", "-C", "-T"], 0),
+            "sudo" => (
+                &["-u", "-g", "-h", "-p", "-C", "-T", "--user", "--group"],
+                0,
+            ),
+            "npx" => (&["-p", "--package"], 0),
+            "uv" | "poetry" if words.get(1).is_some_and(|w| w == "run") => {
+                words = &words[1..];
+                (
+                    &[
+                        "--with",
+                        "--python",
+                        "-p",
+                        "--extra",
+                        "--group",
+                        "--env-file",
+                        "--project",
+                        "--directory",
+                    ],
+                    0,
+                )
+            }
+            "mise" if words.get(1).is_some_and(|w| w == "exec" || w == "x") => {
+                words = &words[words.iter().position(|w| w == "--")?..];
+                (&[], 0)
+            }
             "env" => (&["-u", "-C", "-S"], 0),
             "nice" => (&["-n"], 0),
             "ionice" => (&["-c", "-n"], 0),
             "stdbuf" => (&["-i", "-o", "-e"], 0),
-            "xargs" => (&["-n", "-P", "-I", "-L", "-d", "-s", "-a"], 0),
+            "xargs" => (
+                &[
+                    "-n",
+                    "-P",
+                    "-I",
+                    "-L",
+                    "-d",
+                    "-s",
+                    "-a",
+                    "--max-args",
+                    "--max-procs",
+                    "--delimiter",
+                    "--arg-file",
+                ],
+                0,
+            ),
             "systemd-run" => (&["-p", "-u"], 0),
             "timeout" => (&["-s", "-k", "--signal", "--kill-after"], 1),
             "taskset" => (&[], 1),
@@ -982,10 +1035,58 @@ fn inspect_program(words: &[String], heredoc: Option<&str>, depth: usize) -> Opt
         "npm" | "pnpm" | "yarn" | "bun" | "cargo" | "poetry" | "uv" if publishes(args) => {
             Some(Stop::Ask("publishes a package"))
         }
-        "twine" if args.first()? == "upload" => Some(Stop::Ask("publishes a package")),
-        "docker" | "podman" if args.first()? == "push" => Some(Stop::Ask("publishes an image")),
+        "twine" if args.first()? == "upload" && !asks_help(args) => {
+            Some(Stop::Ask("publishes a package"))
+        }
+        "docker" | "podman" | "docker-compose" if publishes_image(args) => {
+            Some(Stop::Ask("publishes an image"))
+        }
+        _ if name.starts_with("python") && args.first()? == "-m" && args.get(1)? == "twine" => {
+            inspect_program(&args[1..], None, depth)
+        }
         _ => None,
     }
+}
+
+fn asks_help(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--help" || a == "-h")
+}
+
+/// Whether a container program was asked to push.
+fn publishes_image(args: &[String]) -> bool {
+    let valued = [
+        "--context",
+        "-c",
+        "--host",
+        "-H",
+        "--config",
+        "--log-level",
+        "-l",
+        "--file",
+        "-f",
+        "--project-name",
+        "-p",
+        "--project-directory",
+        "--profile",
+        "--env-file",
+    ];
+    let mut words = Vec::new();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next().filter(|_| words.len() < 2) {
+        if valued.contains(&arg.as_str()) {
+            rest.next();
+        } else if !arg.starts_with('-') {
+            words.push(arg.as_str());
+        }
+    }
+    let pushes = || args.iter().any(|a| a == "--push" || a == "--push=true");
+    let harmless = asks_help(args) || args.iter().any(|a| a == "--dry-run");
+    !harmless
+        && match words[..] {
+            ["push", ..] | ["image" | "manifest" | "compose", "push"] => true,
+            ["build" | "buildx", ..] | ["image" | "compose", "build"] => pushes(),
+            _ => false,
+        }
 }
 
 /// Whether a package manager was asked to publish for real.
@@ -994,13 +1095,32 @@ fn publishes(args: &[String]) -> bool {
     if args.iter().any(|a| harmless.contains(&a.as_str())) {
         return false;
     }
-    let valued = ["--prefix", "--filter", "-F", "-C", "--dir", "--cwd"];
+    let valued = [
+        "--prefix",
+        "--filter",
+        "-F",
+        "-C",
+        "--dir",
+        "--cwd",
+        "-w",
+        "--workspace",
+        "--tag",
+        "--registry",
+        "--access",
+        "--otp",
+        "--config",
+        "--directory",
+        "--project",
+        // `yarn workspace <name> publish`
+        "workspace",
+    ];
+    // Words before `publish`: `yarn npm publish`, `yarn workspaces foreach npm publish`.
+    let before = ["npm", "recursive", "workspaces", "foreach"];
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         if valued.contains(&arg.as_str()) {
             rest.next();
-        } else if arg != "npm" && !arg.starts_with(['-', '+']) {
-            // `yarn npm publish` is how newer versions of yarn spell it.
+        } else if !before.contains(&arg.as_str()) && !arg.starts_with(['-', '+']) {
             return arg == "publish";
         }
     }
@@ -1021,7 +1141,7 @@ struct HostProgram {
     name: &'static str,
     /// Options whose value is the next word.
     valued: &'static [&'static str],
-    /// First words of a command, with `|` between equal ones. The first match counts.
+    /// First words of a command, with `|` between equal ones and `*` for any. The first match counts.
     commands: &'static [(&'static str, Answer)],
     /// What a request through its `api` command does, unless it only reads.
     api: &'static str,
@@ -1038,7 +1158,7 @@ const WORKFLOW: Answer = Ask("starts or changes a workflow");
 const HOST_PROGRAMS: &[HostProgram] = &[
     HostProgram {
         name: "gh",
-        valued: &["-R", "--repo", "--hostname"],
+        valued: &["-R", "--repo", "--hostname", "-b", "--branch", "-s", "--source"],
         commands: &[
             ("pr merge", Ask("merges a pull request")),
             ("pr|issue close|delete|lock|transfer", CLOSES),
@@ -1048,9 +1168,13 @@ const HOST_PROGRAMS: &[HostProgram] = &[
             ("pr revert|update-branch", Ask("changes a pull request")),
             ("release create|new|edit|delete|upload|delete-asset", RELEASE),
             ("repo create|new|delete|edit|rename|archive|fork", REPOSITORY),
+            // Without a name it updates the local clone.
+            ("repo sync *", REPOSITORY),
+            ("label create|edit|delete|clone", REPOSITORY),
             ("gist create|new|edit|delete", Ask("changes a gist")),
             ("secret|variable set|delete|remove", SETTINGS),
             ("workflow run|enable|disable", WORKFLOW),
+            ("run cancel|delete", WORKFLOW),
         ],
         api: "changes something through the GitHub API",
     },
@@ -1125,7 +1249,7 @@ fn inspect_host(program: &HostProgram, args: &[String]) -> Option<Stop> {
         parts.all(|(at, part)| {
             words
                 .get(at)
-                .is_some_and(|w| part.split('|').any(|p| p == *w))
+                .is_some_and(|w| part.split('|').any(|p| p == *w || p == "*"))
         })
     };
     let (_, answer) = program.commands.iter().find(|(c, _)| matches(c))?;
@@ -1437,6 +1561,12 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
             Some("Force-push is blocked. After an amend, run: git reset --soft origin/<branch> && cz-rs commit -m '<type>: <what changed>' && git push origin HEAD".into())
         }
         "push" if !(short('n') || has("--dry-run") || help) => Some(PUSHES),
+        "lfs" if first == Some("push") && !harmless(rest) => Some(PUSHES),
+        "subtree" if !harmless(rest) => {
+            let parts = ["add", "merge", "split", "pull", "push"];
+            let part = rest.iter().find(|a| parts.contains(&a.as_str()));
+            (part? == "push").then_some(PUSHES)
+        }
         "reset" if starts("--hard", "--h".len()) && !help => {
             Some("reset --hard discards work. Run: git stash push -u".into())
         }
@@ -1754,6 +1884,104 @@ mod tests {
             "git branch --delet --forc x",
         ] {
             assert!(inspect(c).is_some(), "{c}");
+        }
+    }
+
+    #[test]
+    fn a1_common_ways_to_publish_need_a_person() {
+        for c in [
+            "npm -w a publish",
+            "npm --workspace a publish",
+            "npm --tag beta publish",
+            "npm --registry https://x.test publish",
+            "npx npm publish",
+            "yarn workspace a publish",
+            "yarn workspaces foreach --all npm publish",
+            "pnpm recursive publish",
+            "cargo --config x publish",
+            "python -m twine upload dist/*",
+            "python3.12 -m twine upload dist/*",
+            "uv run twine upload dist/*",
+            "uv run --with twine twine upload dist/*",
+            "poetry run twine upload dist/*",
+            "mise exec node@22 -- npm publish",
+            "mise x -- git push",
+            "docker image push x",
+            "docker manifest push x",
+            "docker compose -f a.yml push",
+            "docker-compose push",
+            "docker --context x push y",
+            "docker buildx build --push -t x .",
+            "docker build -t x --push .",
+            "git lfs push origin main",
+            "git subtree push --prefix=docs origin pages",
+            "git subtree --prefix docs push origin pages",
+            "gh repo sync me/fork",
+            "gh run cancel 5",
+            "gh label create bug",
+            "sudo --user bob git push",
+            "xargs --max-args 1 git push",
+            "echo 'git push' | bash",
+            "printf '%s\\n' 'git push' | sh",
+            "bash <<< 'git push'",
+        ] {
+            assert!(
+                matches!(stops(c), Some(Stop::Ask(_))),
+                "{c}: {:?}",
+                stops(c)
+            );
+        }
+        assert!(inspect("echo 'git reset --hard' | bash").is_some());
+        let plan = plan("echo 'fix: a b' | git commit -F -");
+        assert_eq!(plan.messages, [Some("fix: a b".into())]);
+    }
+
+    #[test]
+    fn commands_near_the_ones_that_publish_stay_free() {
+        for c in [
+            "npm -w publish test",
+            "npm run publish",
+            "npm --tag publish view x",
+            "yarn workspace publish test",
+            "yarn workspaces foreach run publish",
+            "pnpm recursive run build",
+            "npx tsc --noEmit",
+            "python -m twine check dist/*",
+            "python -m twine upload --help",
+            "python -m pytest -k upload",
+            "uv run pytest",
+            "uv run publish",
+            "poetry run python push.py",
+            "mise exec -- npm test",
+            "mise exec",
+            "docker build -t push .",
+            "docker build --push --help",
+            "docker image ls push",
+            "docker compose up push",
+            "docker compose -p push up",
+            "docker compose push --dry-run",
+            "docker run --rm x push",
+            "docker buildx ls",
+            "git lfs pull",
+            "git lfs push --dry-run origin main",
+            "git lfs track push",
+            "git subtree split --prefix=push",
+            "gh repo sync",
+            "gh repo sync -b main",
+            "gh repo sync --source a/b",
+            "gh run list",
+            "gh run view 5 --log-failed",
+            "gh run watch 5",
+            "gh label list",
+            "sudo --user git push",
+            "echo 'git push' | tee notes",
+            "echo 'git push' && bash x.sh",
+            "echo 'git push' | bash x.sh",
+            "echo 'cargo test' | bash",
+            "cat <<< 'git push'",
+            "grep push <<< 'git push'",
+        ] {
+            assert_eq!(stops(c), None, "{c}");
         }
     }
 
