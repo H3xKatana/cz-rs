@@ -1,6 +1,7 @@
 //! GitHub through its program `gh`. Only this file runs it, see `only_this_file_runs_gh`.
 
 use crate::{
+    git::within,
     host::{
         line, retry, Change, Check, Edit, Host, Issue, Landing, LeftQueue, Link, Look, New, Open,
         Place, Protection, Pull, PullState, Pulls, QueueEntry, QueueState, Remark, RuleSet, Said,
@@ -13,12 +14,10 @@ use crate::{
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{Read, Write},
     path::Path,
     process::{Command, Stdio},
-    sync::mpsc,
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 mod rulesets;
@@ -41,9 +40,6 @@ timelineItems(last:1,itemTypes:REMOVED_FROM_MERGE_QUEUE_EVENT){nodes{... on Remo
 createdAt reason beforeCommit{statusCheckRollup{contexts(first:100){nodes{
 ... on CheckRun{name conclusion} ... on StatusContext{context state}}}}}}}}}}}";
 
-/// Job logs can be huge and their end matters most, so only the last part is kept.
-const MAX_OUTPUT: usize = 8 * 1024 * 1024;
-
 /// Reads something. Tried again after a network error, so never use it to create anything.
 fn run(repo: &Repo, args: &[&str]) -> Result<String, String> {
     retry(|| call(repo, args, "", LIMIT))
@@ -59,45 +55,30 @@ fn parse(text: &str) -> Result<Value, String> {
 
 /// Runs `gh` once with `input` on stdin, and stops it after `limit`.
 fn call(repo: &Repo, args: &[&str], input: &str, limit: Duration) -> Result<String, String> {
-    let deadline = Instant::now() + limit;
-    let mut child = Command::new("gh")
+    let mut command = Command::new("gh");
+    command
         .args(args)
         .current_dir(repo.dir())
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("NO_COLOR", "1")
         .env_remove("GH_FORCE_TTY")
-        .env_remove("CLICOLOR_FORCE")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .env_remove("CLICOLOR_FORCE");
+    let done = within(command, input, limit)
         .map_err(|e| format!("cannot run gh: {e}. Install it from https://cli.github.com"))?;
-    let mut stdin = child.stdin.take().expect("stdin is piped");
-    let input = input.to_string();
-    // On its own thread, so a `gh` that never reads cannot keep us waiting.
-    thread::spawn(move || stdin.write_all(input.as_bytes()));
-    let stdout = collect(child.stdout.take().expect("stdout is piped"));
-    let stderr = collect(child.stderr.take().expect("stderr is piped"));
-    let left = || deadline.saturating_duration_since(Instant::now());
-    let read = |from: mpsc::Receiver<Vec<u8>>| from.recv_timeout(left()).ok();
-    // Both close when gh ends, so waiting for them is waiting for gh.
-    let (Some(out), Some(err)) = (read(stdout), read(stderr)) else {
-        let _ = child.kill();
-        let _ = child.wait();
+    let Some(out) = done else {
         let what = args.iter().take(2).copied().collect::<Vec<_>>().join(" ");
         return Err(format!(
             "gh {what} timed out after {} seconds",
             limit.as_secs()
         ));
     };
-    let status = child.wait().map_err(|e| format!("cannot run gh: {e}"))?;
-    if status.success() {
-        return Ok(String::from_utf8_lossy(&out).trim().to_string());
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
     }
-    let why = line(&String::from_utf8_lossy(&err), 400);
+    let why = line(&String::from_utf8_lossy(&out.stderr), 400);
     Err(if why.is_empty() {
-        format!("gh failed with {status}")
+        format!("gh failed with {}", out.status)
     } else {
         format!("gh: {why}")
     })
@@ -125,22 +106,6 @@ pub(crate) fn attested(
     // The reason comes after a list of what was tried.
     let why = |e: String| e.lines().last().unwrap_or_default().to_string();
     run(&checks).map(drop).map_err(why)
-}
-
-fn collect(mut from: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
-    let (send, receive) = mpsc::channel();
-    thread::spawn(move || {
-        let mut kept = Vec::new();
-        let mut buffer = vec![0; 64 * 1024];
-        while let Ok(count @ 1..) = from.read(&mut buffer) {
-            kept.extend_from_slice(&buffer[..count]);
-            if kept.len() > 2 * MAX_OUTPUT {
-                kept.drain(..kept.len() - MAX_OUTPUT);
-            }
-        }
-        let _ = send.send(kept);
-    });
-    receive
 }
 
 pub(crate) struct Github;

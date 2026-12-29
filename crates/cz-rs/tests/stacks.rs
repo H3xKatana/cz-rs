@@ -623,6 +623,55 @@ fn t11_submit_asks_once_then_pushes_and_opens_prs() {
 }
 
 #[test]
+fn t11_a_push_whose_answer_is_lost_is_looked_up() {
+    const UNKNOWN: &str = "It is not known whether it arrived";
+    // Each script stands in front of git. `$real` is the git behind it.
+    for (script, first, again) in [
+        (
+            "push) $real \"$@\"; echo 'the remote end hung up' >&2; exit 1;;",
+            "",
+            "",
+        ),
+        (
+            "push) echo refused >&2; exit 1;;",
+            "git push failed: refused",
+            "nothing was pushed: refused",
+        ),
+        (
+            "push) touch \"$0.down\"; exit 1;; ls-remote) [ ! -e \"$0.down\" ] || exit 1;;",
+            UNKNOWN,
+            UNKNOWN,
+        ),
+    ] {
+        // New branches are pushed one by one, replaced ones all at once.
+        for (replaced, result) in [(false, first), (true, again)] {
+            let (_w, one) = World::new();
+            one.stack();
+            if replaced {
+                one.approved(SUBMIT);
+                one.amend("c", "c", "better\n");
+            }
+            let real = out(&one
+                .command("sh", &["-c", "command -v git"])
+                .output()
+                .unwrap());
+            one.asked(SUBMIT);
+            one.agree();
+            let git = one.root.join("bin/git");
+            let text = format!(
+                "#!/bin/sh\nreal={}\ncase \"$1\" in {script} esac\nexec $real \"$@\"\n",
+                real.trim()
+            );
+            fs::write(&git, text).unwrap();
+            fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+            let o = one.try_cz(SUBMIT);
+            assert_eq!(o.status.success(), result.is_empty(), "{}", err(&o));
+            assert!(err(&o).contains(result), "{result}: {}", err(&o));
+        }
+    }
+}
+
+#[test]
 fn t11_an_approval_is_for_that_plan_only() {
     let (_w, one) = World::new();
     one.stack();

@@ -81,7 +81,7 @@ fn has_origin(repo: &Repo) -> bool {
 
 /// Remote branches are kept, so a branch GitHub deleted after merging can still be compared.
 fn fetch(repo: &Repo) -> Result<(), String> {
-    let done = repo.output(&["fetch", "--quiet", "--no-prune", "origin"]);
+    let done = repo.remote(&["fetch", "--quiet", "--no-prune", "origin"]);
     done.map(|_| ())
         .map_err(|e| format!("cannot fetch from origin, nothing changed: {e}"))
 }
@@ -951,7 +951,7 @@ fn remote_tips(repo: &Repo, list: &[Branch]) -> Result<BTreeMap<String, String>,
         .collect();
     let mut args = vec!["ls-remote", "origin"];
     args.extend(names.iter().map(String::as_str));
-    let found = repo.output(&args)?;
+    let found = repo.remote(&args)?;
     let pairs = found.lines().filter_map(|line| {
         let (id, name) = line.split_once('\t')?;
         Some((name.strip_prefix("refs/heads/")?.into(), id.into()))
@@ -1168,9 +1168,28 @@ impl Update {
         args.extend(self.leases.iter().map(String::as_str));
         args.push("origin");
         args.extend(self.push.iter().map(String::as_str));
-        let pushed = repo.output(&args);
-        pushed.map_err(|e| format!("nothing was pushed: {e}"))?;
-        Ok(())
+        let Err(why) = repo.remote(&args) else {
+            return Ok(());
+        };
+        // The answer may have been lost after the push arrived. All branches go or none.
+        let pushed: Vec<_> = self.push.iter().filter_map(|p| p.split_once(':')).collect();
+        let mut look = vec!["ls-remote", "origin"];
+        look.extend(pushed.iter().map(|(_, name)| name));
+        match repo.remote(&look) {
+            Ok(there) => {
+                let arrived = |(tip, name): &(&str, &str)| {
+                    there.lines().any(|l| l.split_once('\t') == Some((*tip, *name)))
+                };
+                match pushed.iter().all(arrived) {
+                    true => Ok(()),
+                    false => Err(format!("nothing was pushed: {why}").into()),
+                }
+            }
+            Err(_) => Err(format!(
+                "git push failed: {why}\nIt is not known whether it arrived. Run the command again, it looks first"
+            )
+            .into()),
+        }
     }
 }
 

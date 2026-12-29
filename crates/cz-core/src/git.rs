@@ -3,11 +3,18 @@ use std::{
     collections::HashMap,
     ffi::OsString,
     fs::{self, File},
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::OnceLock,
+    process::{Child, Command, Output, Stdio},
+    sync::{mpsc, OnceLock},
+    thread,
+    time::{Duration, Instant},
 };
+
+/// How long one git command may wait for a remote.
+const REMOTE_LIMIT: Duration = Duration::from_secs(120);
+/// Job logs can be huge and their end matters most, so only the last part is kept.
+const MAX_OUTPUT: usize = 8 * 1024 * 1024;
 
 /// Any directory inside a git repository.
 #[derive(Clone, Debug)]
@@ -44,6 +51,29 @@ impl Repo {
             Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
         } else {
             Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    }
+
+    /// `output` for a command that talks to a remote. A push may have arrived all the same when
+    /// this fails, so look before saying that it did not.
+    pub(crate) fn remote(&self, args: &[&str]) -> Result<String, String> {
+        self.remote_within(args, REMOTE_LIMIT)
+    }
+
+    fn remote_within(&self, args: &[&str], limit: Duration) -> Result<String, String> {
+        let mut command = self.git();
+        command.args(args);
+        // Not worded like a network error: waiting again would take as long again.
+        let silent = || {
+            let (what, limit) = (args.first().unwrap_or(&""), limit.as_secs());
+            format!("git {what} got no answer in {limit} seconds, so it was stopped")
+        };
+        let out = within(command, "", limit).map_err(cannot_run)?;
+        let out = out.ok_or_else(silent)?;
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
+        match out.status.success() {
+            true => Ok(text(&out.stdout)),
+            false => Err(text(&out.stderr)),
         }
     }
 
@@ -182,10 +212,81 @@ impl Repo {
     }
 }
 
+/// Runs a program with `input` on stdin, and stops it after `limit`: then the result is `None`.
+pub(crate) fn within(
+    mut command: Command,
+    input: &str,
+    limit: Duration,
+) -> std::io::Result<Option<Output>> {
+    let deadline = Instant::now() + limit;
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let input = input.to_string();
+    // On its own thread, so a program that never reads cannot keep us waiting.
+    thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let stdout = collect(child.stdout.take().expect("stdout is piped"));
+    let stderr = collect(child.stderr.take().expect("stderr is piped"));
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let read = |from: mpsc::Receiver<Vec<u8>>| from.recv_timeout(left()).ok();
+    // Both close when the program ends, so waiting for them is waiting for it.
+    let (Some(stdout), Some(stderr)) = (read(stdout), read(stderr)) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Ok(None);
+    };
+    let status = child.wait()?;
+    Ok(Some(Output {
+        status,
+        stdout,
+        stderr,
+    }))
+}
+
+fn collect(mut from: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || {
+        let mut kept = Vec::new();
+        let mut buffer = vec![0; 64 * 1024];
+        while let Ok(count @ 1..) = from.read(&mut buffer) {
+            kept.extend_from_slice(&buffer[..count]);
+            if kept.len() > 2 * MAX_OUTPUT {
+                kept.drain(..kept.len() - MAX_OUTPUT);
+            }
+        }
+        let _ = send.send(kept);
+    });
+    receive
+}
+
 fn cannot_run(e: std::io::Error) -> String {
     format!("cannot run git: {e}")
 }
 
 pub(crate) fn at(path: &Path, e: impl std::fmt::Display) -> String {
     format!("{}: {e}", path.display())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_silent_remote_is_given_up() {
+        let start = Instant::now();
+        let ask = [
+            "-c",
+            "protocol.ext.allow=always",
+            "ls-remote",
+            "ext::sleep 30",
+        ];
+        let done = Repo::at(".").remote_within(&ask, Duration::from_secs(1));
+        let why = done.unwrap_err();
+        assert!(why.contains("no answer in 1 seconds"), "{why}");
+        assert!(!crate::host::is_network(&why), "{why}");
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
 }

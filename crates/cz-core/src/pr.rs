@@ -199,7 +199,7 @@ pub(crate) fn current_branch(repo: &Repo) -> Result<String, String> {
 /// The commit a remote branch points to right now.
 fn remote_sha(repo: &Repo, remote: &str, branch: &str) -> Result<Option<String>, String> {
     let name = format!("refs/heads/{branch}");
-    let list = retry(|| repo.output(&["ls-remote", remote, &name]))?;
+    let list = retry(|| repo.remote(&["ls-remote", remote, &name]))?;
     let mut lines = list.lines().filter_map(|l| l.split_once('\t'));
     Ok(lines.find(|(_, n)| *n == name).map(|(sha, _)| sha.into()))
 }
@@ -502,7 +502,7 @@ fn base_sha(repo: &Repo, target: &Target, base: &str) -> Result<String, String> 
         .is_err()
     {
         let name = format!("refs/heads/{base}");
-        retry(|| repo.output(&["fetch", "--quiet", "--no-tags", remote, &name]))?;
+        retry(|| repo.remote(&["fetch", "--quiet", "--no-tags", remote, &name]))?;
     }
     Ok(sha)
 }
@@ -763,15 +763,18 @@ fn push(repo: &Repo, step: &Step) -> Result<(), Error> {
     let remote = &step.head.remote;
     let refs = format!("{}:refs/heads/{}", step.sha, step.branch);
     // The approved commit, even if the branch has moved since.
-    if let Err(why) = retry(|| repo.output(&["push", "--quiet", remote, &refs])) {
+    if let Err(why) = retry(|| repo.remote(&["push", "--quiet", remote, &refs])) {
         // The answer may have been lost after the push arrived.
-        if remote_sha(repo, remote, &step.branch)
-            .ok()
-            .flatten()
-            .as_ref()
-            != Some(&step.sha)
-        {
-            return Err(format!("git push failed: {}", clean(&why, 1500)).into());
+        let why = clean(&why, 1500);
+        match remote_sha(repo, remote, &step.branch) {
+            Ok(there) if there.as_ref() == Some(&step.sha) => {}
+            Ok(_) => return Err(format!("git push failed: {why}").into()),
+            Err(_) => {
+                return Err(format!(
+                    "git push failed: {why}\nIt is not known whether it arrived. Run the command again, it looks first"
+                )
+                .into())
+            }
         }
     }
     let upstream = format!("--set-upstream-to={remote}/{}", step.branch);
