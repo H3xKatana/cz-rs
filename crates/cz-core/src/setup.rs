@@ -759,6 +759,7 @@ pub(crate) fn write(path: &Path, content: Option<&str>) -> std::io::Result<()> {
         };
         real = real.with_file_name("").join(next);
     }
+    remove_stale(&real);
     let mut name = real.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".cz-rs-{}", std::process::id()));
     let new = real.with_file_name(name);
@@ -767,6 +768,28 @@ pub(crate) fn write(path: &Path, content: Option<&str>) -> std::io::Result<()> {
         let _ = fs::remove_file(&new);
     }
     done
+}
+
+/// Removes copies that a killed `write` left beside this file an hour ago or more. Should one still
+/// be in use, its rename fails and the file stays as it is.
+fn remove_stale(real: &Path) {
+    let (Some(dir), Some(name)) = (real.parent(), real.file_name().and_then(|n| n.to_str())) else {
+        return;
+    };
+    let start = format!("{name}.cz-rs-");
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let file = entry.file_name();
+        let id = file.to_str().and_then(|f| f.strip_prefix(&start));
+        let is_ours = id.is_some_and(|id| id.parse::<u32>().is_ok());
+        // Of a link, this is about the link itself.
+        let Some(data) = entry.metadata().ok().filter(|d| is_ours && d.is_file()) else {
+            continue;
+        };
+        let age = data.modified().ok().and_then(|t| t.elapsed().ok());
+        if age.is_some_and(|age| age.as_secs() >= 3600) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Writes all of `content` beside the file it will replace, so a full disk loses nothing.

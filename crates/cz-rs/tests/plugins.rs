@@ -7,7 +7,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use tempfile::TempDir;
 
@@ -544,4 +544,35 @@ fn codex_gets_one_answer_from_the_global_hook_once_it_is_trusted() {
     assert_eq!(repo(), "deny");
     // Another agent's events carry no turn id and are not affected.
     assert_eq!(m.ask("git push -f").0, "deny");
+}
+
+#[test]
+fn a_setup_removes_what_killed_ones_left() {
+    let m = Machine::new();
+    let real = m.in_home(USER_FILES[0], "{}\n");
+    let old = SystemTime::now() - Duration::from_secs(2 * 3600);
+    let name = real.file_name().unwrap().to_str().unwrap();
+    let left = |end: &str, time: SystemTime| {
+        let path = real.with_file_name(format!("{name}{end}"));
+        fs::write(&path, "half").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        path
+    };
+    let stale = left(".cz-rs-4321", old);
+    let kept = [
+        // Another setup may be writing this one now.
+        left(".cz-rs-4322", SystemTime::now()),
+        left(".cz-rs-mine", old),
+        left(".cz-rs-", old),
+        left(".bak.cz-rs-1", old),
+    ];
+    m.ok(&["setup", "--global", "--agent", "claude"]);
+    assert!(!stale.exists());
+    assert!(kept.iter().all(|path| path.exists()));
+    assert!(read(&real).contains("cz-rs agent-hook"));
 }
