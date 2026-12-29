@@ -1,0 +1,24 @@
+# The starting point. cz-rs.toml in this folder has the same jobs.
+pre-commit:
+  parallel: true
+  commands:
+    format:
+      glob: "*.{js,ts}"
+      exclude: ["vendor/**"]
+      run: npx prettier --write {staged_files}
+      stage_fixed: true
+    lint:
+      glob: "*.{js,ts}"
+      run: npx eslint {staged_files}
+      tags: frontend
+
+commit-msg:
+  commands:
+    ticket:
+      run: "grep -q '^Refs ' {1}"
+
+pre-push:
+  commands:
+    test:
+      run: npm test
+      skip: [merge]

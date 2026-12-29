@@ -1,0 +1,16 @@
+# One person and coding agents, in a repo of your own.
+
+# Every worktree gets these, so an agent in its own folder can run the project.
+# `copy` is for files, `link` for folders that all worktrees share. Git must ignore both, and
+# .gitignore needs `node_modules` without a slash at the end, because the link is not a folder.
+[trees]
+copy = [".env"]
+link = ["node_modules"]
+
+# An empty table is enough: nobody can force-push or delete main from here.
+# You can still push to it. Add `pull_request = true` to stop that too.
+[protect.main]
+
+# An agent often pastes a real address or home folder into a test. Stop it, not only warn.
+[rules]
+personal-data = "block"

@@ -1,0 +1,20 @@
+# A public project that takes contributions from strangers and their agents.
+
+# Strict mode does three things:
+# - warnings block, for example a private email address in a file
+# - a person agrees to each commit that an agent makes
+# - AI credit lines such as `Co-Authored-By: Claude` stay, so reviewers see where AI helped
+# For the credit lines alone, use `strip_ai_trailers = false` instead.
+mode = "strict"
+
+# Volunteers review this. A larger pull request has to say why with --size-reason.
+[pr]
+max_lines = 300
+
+# `cz-rs protect --apply` brings GitHub up to date with this, for people without cz-rs.
+[protect.main]
+pull_request = true
+linear = true
+
+# A fake secret in a test: end its line with `cz:allow`, which a person has to approve.
+# `scan.allow_paths` does not help here. It is ignored in a clone with a remote named `upstream`.

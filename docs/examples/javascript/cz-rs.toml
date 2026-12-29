@@ -1,0 +1,27 @@
+# A JavaScript or TypeScript project. The jobs replace husky and lint-staged.
+# Run `cz-rs setup` and `cz-rs approve` in each clone.
+
+# Formats what you commit and puts the result in the commit.
+[jobs.format]
+run = "npx prettier --write --ignore-unknown {files}"
+files = ["*.js", "*.jsx", "*.ts", "*.tsx", "*.css", "*.json", "*.md", ":!package-lock.json"]
+fix = true
+
+[jobs.lint]
+run = "npx eslint {files}"
+files = ["*.js", "*.jsx", "*.ts", "*.tsx"]
+
+# Without {files} it checks the whole project, because one file can break another.
+[jobs.types]
+run = "npx tsc --noEmit"
+files = ["*.ts", "*.tsx", "tsconfig.json"]
+
+# Slow jobs run before a push, so that commits stay fast.
+[jobs.test]
+run = "npm test"
+on = "pre-push"
+
+# A new worktree has no node_modules. This shares yours, so the jobs work there too.
+# .gitignore needs `node_modules` without a slash at the end, because the link is not a folder.
+[trees]
+link = ["node_modules"]

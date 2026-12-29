@@ -6,7 +6,7 @@
 - `cz-rs.toml` inside the git folder, for your own changes to [jobs](jobs.md#change-jobs-for-yourself) and nothing else
 - `~/.config/cz-rs/config.toml` for yourself, or `$XDG_CONFIG_HOME/cz-rs/config.toml` when that variable is set
 
-A misspelled key or a wrong value stops the command, and the error names the file.
+A misspelled key or a wrong value stops the command, and the error names the file. The [examples](examples/README.md) are files to copy for common situations.
 
 [Usage counts](telemetry.md#where-it-is) have a file of their own, `~/.config/cz-rs/metrics.toml`, which no repo can override.
 

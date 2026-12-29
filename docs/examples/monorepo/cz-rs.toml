@@ -1,0 +1,25 @@
+# Several projects in one repo. A job runs only when files in its folder change.
+# Run `cz-rs setup` and `cz-rs approve` in each clone.
+
+# One scope for each folder: `fix(web): ...`
+scopes = ["api", "web", "shared"]
+
+# `run` starts at the top of the repo, so enter the folder first.
+# A change in shared/ can break both projects, so it starts both.
+[jobs.api]
+run = "cd api && go vet ./... && go test ./..."
+files = ["api/", "shared/"]
+
+[jobs.web]
+run = "cd web && npm run lint && npm test"
+files = ["web/", "shared/"]
+
+# Paths in {files} start at the top of the repo, so a job that uses them stays there.
+[jobs.format]
+run = "gofmt -w {files}"
+files = ["api/*.go"]
+fix = true
+
+# New worktrees share this folder. .gitignore needs `node_modules` without a slash at the end.
+[trees]
+link = ["web/node_modules"]
