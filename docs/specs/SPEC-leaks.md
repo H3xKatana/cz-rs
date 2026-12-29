@@ -53,6 +53,8 @@ Time on 2026-12-29 against commit a3c304b, median of 7 runs in the sandbox (rele
 
 The files of Kubernetes take 6 s. The history of Redis (12,605 commits) takes 6.0 s and 5 MB of memory in `cz-rs`; `git log -p` alone takes 6.2 s, gitleaks 7.8 s and 73 MB.
 
+Later on 2026-12-29 the scan learned to read binary files and the changes of merges. Against commit 9b243e8, on a busier machine: text as in the table within 6 ms, 4.5 MB of random bytes 11 ms before and 158 ms now, the history of Redis with all its branches 10.2 s before and 15.3 s now, because git compares each merge with its parents.
+
 ## Not built
 - **Asking a provider whether a key works.** It would send the secret over the network.
 - **Checksums.** GitHub describes one for its tokens. No scan of the six repos had a finding that it would have removed, and a provider that changes its format would make real tokens pass.
