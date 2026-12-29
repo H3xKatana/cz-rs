@@ -90,7 +90,7 @@ cz-rs import > jobs.toml
 
 This prints the jobs of your lefthook configuration in our format, and one `not translated:` line for each option that has no counterpart. It changes nothing. Put the jobs that you want in `cz.toml` and commit it. Delete the lefthook files, then run `lefthook uninstall`, `cz-rs setup` and `cz-rs approve`.
 
-lefthook itself reads the configuration, with `lefthook dump`. Without lefthook, `cz-rs import` can read only a single TOML or JSON file. For YAML, save the output of `npx lefthook dump --format json` to a file and name it: `cz-rs import <file>`.
+lefthook itself reads the configuration, with `lefthook dump`. It comes from your `PATH` or `LEFTHOOK_BIN`. The one in the repo's `node_modules` is used only after you accepted lefthook with `cz-rs approve`. Without lefthook, `cz-rs import` can read only a single TOML or JSON file. For YAML, save the output of `lefthook dump --format json` to a file and name it: `cz-rs import <file>`.
 
 | lefthook | Here |
 |---|---|

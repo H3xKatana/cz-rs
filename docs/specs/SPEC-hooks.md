@@ -54,7 +54,7 @@ Public `lefthook.yml` files on GitHub that contain a word, from code search on 2
 - **J14** `setup` never edits the hook of another manager, except lefthook's (J16). A call to `cz-rs` in `lefthook.yml` or `.pre-commit-config.yaml` counts as installed when that manager owns the hook. The guard does not take that as proof that our checks run, so an agent has to use `cz-rs commit` there ([ADR 0039](../adr/0039-let-a-checked-git-commit-run.md)). The printed line for `pre-push` leaves standard input to the other hook, Git LFS included.
 - **J15** A job that could never work is a configuration error that names the file.
 - **J16** An existing lefthook configuration keeps working after `setup`, without an edit. `setup` moves lefthook's hook to `<hook>.lefthook`, and our hook calls it after our checks and jobs, with the arguments and the input from git. Without such a file it calls `lefthook run <hook>`. Its hooks count as the user's choice only when they were there before ours. Otherwise J7 applies to its configuration files. A missing lefthook prints one line and does not stop the commit. When lefthook writes its hooks again, ours is put back in front. Without jobs and without lefthook, a hook prints nothing.
-- **J17** `import` prints the jobs of a lefthook configuration and changes nothing. It names each option that it cannot translate, and leaves out a job whose command it cannot translate.
+- **J17** `import` prints the jobs of a lefthook configuration and changes nothing. It never runs a lefthook that is a file of the repo before a person accepted it. It names each option that it cannot translate, and leaves out a job whose command it cannot translate.
 
 ## Not included
 - A YAML reader. `lefthook dump` turns YAML into JSON.

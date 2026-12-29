@@ -59,13 +59,27 @@ fn applies(repo: &Repo, root: &Path) -> bool {
         && setup::ALL_HOOKS.iter().any(ours)
 }
 
-/// The program, where the user's shell or npm has it.
+/// The program, where the user's shell or npm has it. The one from npm belongs to the repo.
 fn find(root: &Path) -> Option<PathBuf> {
-    let set = env::var_os("LEFTHOOK_BIN").map(PathBuf::from);
     let npm = root.join("node_modules/.bin/lefthook");
-    set.filter(|p| p.is_file())
+    chosen()
         .or_else(|| setup::find("lefthook"))
         .or_else(|| npm.is_file().then_some(npm))
+}
+
+fn chosen() -> Option<PathBuf> {
+    let set = env::var_os("LEFTHOOK_BIN").map(PathBuf::from);
+    set.filter(|p| p.is_file())
+}
+
+/// The program, unless it is a file of the repo: that one needs trust first.
+fn find_outside(root: &Path) -> Option<PathBuf> {
+    let inside = |path: &PathBuf| {
+        let real = |p: &Path| fs::canonicalize(p).unwrap_or_default();
+        let path = std::path::absolute(path).unwrap_or_default();
+        path.starts_with(root) || real(&path).starts_with(real(root))
+    };
+    chosen().or_else(|| setup::find("lefthook").filter(|path| !inside(path)))
 }
 
 /// What a person has to accept before we start lefthook. `None` when it does not run here, or
@@ -79,13 +93,17 @@ pub(crate) fn terms(repo: &Repo) -> Result<Option<String>, String> {
     if find(&root).is_none() && !setup::ALL_HOOKS.iter().any(saved) {
         return Ok(None);
     }
+    question(repo, &root).map(Some)
+}
+
+fn question(repo: &Repo, root: &Path) -> Result<String, String> {
     let mut text = String::from("lefthook: every job in");
-    for file in config_files(&root) {
-        let name = file.strip_prefix(&root).unwrap_or(&file).display();
+    for file in config_files(root) {
+        let name = file.strip_prefix(root).unwrap_or(&file).display();
         let id = repo.output(&["hash-object", "--", &file.to_string_lossy()])?;
         text += &format!(" {name} (version {})", &id[..12.min(id.len())]);
     }
-    Ok(Some(text))
+    Ok(text)
 }
 
 /// Runs the hook as lefthook does, after our own checks. False when it failed.
@@ -174,7 +192,13 @@ pub fn import(repo: &Repo, file: Option<&Path>) -> Result<Import, Error> {
         }
     };
     let files = config_files(&root);
-    let (text, merged) = match (file, find(&root), files.as_slice()) {
+    let accepted = jobs::accepted(repo)?;
+    let trusted = accepted.contains(CAME_FIRST) || accepted.contains(&question(repo, &root)?);
+    let program = match trusted {
+        true => find(&root),
+        false => find_outside(&root),
+    };
+    let (text, merged) = match (file, program, files.as_slice()) {
         (Some(file), _, _) => (fs::read_to_string(file).map_err(|e| at(file, e))?, false),
         (None, _, []) => {
             return Err(Error::Other("no lefthook configuration here".into()));
@@ -183,8 +207,12 @@ pub fn import(repo: &Repo, file: Option<&Path>) -> Result<Import, Error> {
         (None, None, [one]) if one.extension().is_some_and(|e| e == "json" || e == "toml") => {
             (fs::read_to_string(one).map_err(|e| at(one, e))?, false)
         }
+        _ if find(&root).is_some() => {
+            let why = "the lefthook here is a file of this repo, and runs only after you accepted it. Run: cz-rs setup, then: cz-rs approve";
+            return Err(Error::Other(why.into()));
+        }
         _ => {
-            let why = format!("only lefthook itself can read this configuration. Get it: {GET_IT} or run: npx lefthook dump --format json > /tmp/lefthook.json && cz-rs import /tmp/lefthook.json");
+            let why = format!("only lefthook itself can read this configuration. Get it: {GET_IT} or give me a file with the output of: lefthook dump --format json");
             return Err(Error::Other(why));
         }
     };

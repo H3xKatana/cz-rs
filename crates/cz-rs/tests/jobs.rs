@@ -923,6 +923,7 @@ cd 'web' && pwd > "$TMPDIR/$A"""""#;
             left.contains(&format!("not translated: {what}\n")),
             "{what}:\n{left}"
         );
+    w.accept("y");
     }
     assert_eq!(left.matches("not translated").count(), 10, "{left}");
     // What it prints is a working configuration.
@@ -944,7 +945,7 @@ cd 'web' && pwd > "$TMPDIR/$A"""""#;
 fn j17_import_reads_toml_and_json_itself_and_says_how_to_get_the_rest() {
     let w = with_lefthook("");
     fs::remove_dir_all(w.app().join("node_modules")).unwrap();
-    assert!(w.no(&["import"]).contains("npx lefthook dump"));
+    assert!(w.no(&["import"]).contains("lefthook dump --format json"));
     assert!(w.no(&["import", "lefthook.yml"]).contains("For YAML"));
     fs::remove_file(w.app().join("lefthook.yml")).unwrap();
     assert!(w.no(&["import"]).contains("no lefthook configuration"));
@@ -960,3 +961,32 @@ fn j17_import_reads_toml_and_json_itself_and_says_how_to_get_the_rest() {
     // Only a dump holds what they bring in.
     assert!(text.contains("not translated: extends"), "{text}");
 }
+#[test]
+fn j17_import_does_not_run_a_program_of_the_repo_before_it_is_accepted() {
+    let w = with_lefthook("");
+    let program = "#!/bin/sh\ntouch \"$TMPDIR/ran\"; echo '{}'\n";
+    w.write("node_modules/.bin/lefthook", program);
+    executable(&w.app().join("node_modules/.bin/lefthook"));
+    let ran = w.temp().join("ran");
+    assert!(w.no(&["import"]).contains("cz-rs approve"));
+    // Some set up their shell to look there.
+    for dir in [
+        "node_modules/.bin".into(),
+        w.app().join("node_modules/.bin"),
+    ] {
+        let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+        let mut import = w.command(env!("CARGO_BIN_EXE_cz-rs"), &["import"]);
+        assert!(!import.env("PATH", path).output().unwrap().status.success());
+    }
+    assert!(!ran.exists());
+    let own = w.0.path().join("lefthook");
+    fs::write(&own, "#!/bin/sh\necho '{}'\n").unwrap();
+    executable(&own);
+    let mut import = w.command(env!("CARGO_BIN_EXE_cz-rs"), &["import"]);
+    let o = import.env("LEFTHOOK_BIN", &own).output().unwrap();
+    assert!(o.status.success() && !ran.exists(), "{}", all(&o));
+    w.accept("y");
+    w.ok(&["import"]);
+    assert!(ran.exists());
+}
+
