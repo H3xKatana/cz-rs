@@ -27,6 +27,9 @@ These settings do not follow the order above:
 - `rules.approval`: only your own file can turn it off. It stays on in strict mode, and when the repo's file asks for it.
 - `rules.code-owner`: the stricter of your file and the repo's file wins.
 - `protect`: for a branch that both files name, the stricter value of each setting applies on your machine.
+- `rules.secret`, `personal-data`, `risky-file`, `junk-file`, `large-file` and `ignored-file`: when your own file names one, a repo can make it stricter, never looser.
+- `scan.allow_paths`, `accept`, `allow_words` and `allow_kinds`: when your own file sets a list, the repo's list with that name does not count.
+- When your own file says `mode = "strict"`, or the clone has a remote named `upstream`, none of the repo's four lists counts, and neither does what its `.gitleaks.toml` and `.gitleaksignore` accept. To accept a line there, use `cz:allow`.
 - `rules.subagent-publish`: a repo can make it stricter than your own file, never looser.
 - `upgrade`: only your own file counts. A repo cannot decide which program runs on your machine.
 
@@ -189,7 +192,7 @@ An entry that ends in `/` covers a folder. Any other entry must be the exact pat
 allow_paths = ["tests/fixtures/", "docs/sample.pem"]
 ```
 
-This skips every content and file check for those paths, secrets included.
+This skips every content and file check for those paths, secrets included. A commit or push that changes such a file says so in a warning.
 
 ### Accept a finding
 

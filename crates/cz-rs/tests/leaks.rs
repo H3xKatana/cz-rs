@@ -404,6 +404,62 @@ fn l6_words_kinds_and_paths_of_the_config() {
 }
 
 #[test]
+fn l6_a_repo_does_not_loosen_what_the_user_set() {
+    let list = |key: &str, entry: &str| format!("[scan]\n{key} = [\"{entry}\"]\n");
+    let paths = list("allow_paths", "x.py");
+    let (kinds, words) = (
+        list("allow_kinds", "GitHub token"),
+        list("allow_words", &BODY[..6]),
+    );
+    let off = "[rules]\nsecret = \"off\"\n".to_string();
+    let strict = "mode = \"strict\"\n".to_string();
+    let found = "x.py:1: GitHub token";
+    for (user, repo) in [
+        ("[rules]\nsecret = \"block\"\n".into(), &off),
+        (list("allow_paths", "mine/"), &paths),
+        (list("allow_kinds", "npm token"), &kinds),
+        (list("allow_words", "sample"), &words),
+        (strict.clone(), &off),
+        (strict.clone(), &paths),
+        (strict.clone(), &kinds),
+        (strict.clone(), &words),
+    ] {
+        let r = Repo::new();
+        r.commit("cz.toml", repo);
+        r.add("x.py", &token());
+        // What the user did not decide, the repo decides.
+        r.passes(&["check"]);
+        r.user_config(&user);
+        r.fails(&["check"], 1, found);
+    }
+    // The same through the files of gitleaks, and in a fork, which is strict too.
+    let r = Repo::new();
+    r.commit(".gitleaksignore", "x.py:github-pat:1\n");
+    r.add("x.py", &token());
+    r.passes(&["check"]);
+    r.git(&["remote", "add", "upstream", "https://github.com/a/b"]);
+    r.fails(&["check"], 1, found);
+    // More care than the user asks for is fine.
+    let r = Repo::new();
+    r.user_config("[rules]\nsecret = \"warn\"\n");
+    r.commit("cz.toml", "[rules]\nsecret = \"block\"\n");
+    r.add("x.py", &token());
+    r.fails(&["check"], 1, found);
+}
+
+#[test]
+fn l6_says_which_changes_the_config_skips() {
+    let r = Repo::new();
+    r.commit("cz.toml", "[scan]\nallow_paths = [\"keys/\"]\n");
+    for n in 0..7 {
+        r.add(&format!("keys/{n}"), &token());
+    }
+    let why = "not scanned, because the config allows it: keys/0, keys/1, keys/2, keys/3, keys/4 and 2 more";
+    assert!(r.passes(&["check"]).contains(why));
+    assert!(r.passes(&FIX).contains(why));
+}
+
+#[test]
 fn l7_your_own_token_formats() {
     let r = Repo::new();
     let own = |length: usize| format!("k = {}{}\n", "acme_", &BODY[..length]);

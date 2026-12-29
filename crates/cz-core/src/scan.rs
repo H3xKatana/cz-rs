@@ -10,7 +10,7 @@ use secret::{custom, is_token_char, known_format, secret, Secret};
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs::{self, File},
     io::{BufRead, BufReader, Read},
     path::Path,
@@ -312,7 +312,7 @@ pub fn missing_ignores(repo: &Repo) -> Result<Vec<String>, String> {
     let list = ["ls-files", "--others", "--exclude-standard", "-z"];
     let mut child = Repo::at(repo.root()?).stream(&list)?;
     let names = BufReader::new(child.stdout.take().expect("stdout is piped"));
-    let mut lines = std::collections::BTreeSet::new();
+    let mut lines = BTreeSet::new();
     for name in names.split(0) {
         let name = name.map_err(|e| e.to_string())?;
         lines.extend(ignore_line(&String::from_utf8_lossy(&name)));
@@ -347,6 +347,8 @@ struct Report<'a> {
     blob: String,
     /// The findings that need a person, each with its blob.
     marked: BTreeMap<String, String>,
+    /// Changed files that a config allows, so they were not read.
+    skipped: BTreeSet<String>,
     notes: Vec<String>,
 }
 
@@ -368,6 +370,7 @@ impl<'a> Report<'a> {
             marks_count: false,
             blob: String::new(),
             marked: BTreeMap::new(),
+            skipped: BTreeSet::new(),
             notes: Vec::new(),
         }
     }
@@ -375,6 +378,9 @@ impl<'a> Report<'a> {
     fn with_gitleaks(repo: &'a Repo, config: &'a Config) -> Result<Self, String> {
         let mut report = Self::new(repo, config);
         report.gitleaks = gitleaks::load(repo)?;
+        if let (true, Some(own)) = (config.scan.own_only, &mut report.gitleaks) {
+            own.accept_nothing();
+        }
         let Some(own) = &report.gitleaks else {
             return Ok(report);
         };
@@ -434,9 +440,11 @@ impl<'a> Report<'a> {
     fn allowed(&self, path: &str) -> bool {
         // A quoted path comes from the diff and is not in the set, so it is scanned.
         let old = |new: &HashSet<String>| !path.starts_with('"') && !new.contains(path);
-        if self.new_here.as_ref().is_some_and(old) {
-            return true;
-        }
+        self.new_here.as_ref().is_some_and(old) || self.skips(path)
+    }
+
+    /// Whether a config says not to read this path.
+    fn skips(&self, path: &str) -> bool {
         if self.gitleaks.as_ref().is_some_and(|g| g.allows_path(path)) {
             return true;
         }
@@ -474,7 +482,9 @@ impl<'a> Report<'a> {
 
     fn file(&mut self, path: &str) {
         let rules = &self.config.rules;
-        if self.allowed(path) {
+        if self.skips(path) {
+            self.skipped.insert(path.into());
+        } else if self.allowed(path) {
         } else if let Some(what) = risky_file(path) {
             self.add(path.into(), rules.risky_file, what);
         } else if let Some((what, _)) = junk_file(path) {
@@ -484,6 +494,8 @@ impl<'a> Report<'a> {
 
     fn files(&mut self, paths: &[&str], all: bool) -> Result<(), String> {
         let root = self.repo.root()?;
+        let skipped = paths.iter().filter(|p| self.skips(p));
+        self.skipped = skipped.map(|p| p.to_string()).collect();
         let checked: Vec<_> = paths.iter().filter(|p| !self.allowed(p)).collect();
         let sizes = if all {
             let size = |p: &&&str| fs::symlink_metadata(root.join(p)).map(|m| m.len()).ok();
@@ -744,7 +756,16 @@ impl<'a> Report<'a> {
         found
     }
 
-    fn done(self) -> Vec<Finding> {
+    fn done(mut self) -> Vec<Finding> {
+        if !self.skipped.is_empty() {
+            let shown: Vec<_> = self.skipped.iter().take(5).cloned().collect();
+            let mut text = shown.join(", ");
+            if self.skipped.len() > shown.len() {
+                text += &format!(" and {} more", self.skipped.len() - shown.len());
+            }
+            let why = "not scanned, because the config allows it";
+            self.notes.push(format!("{why}: {text}"));
+        }
         let mut found: Vec<_> = self.found.into_values().collect();
         let levels = [Level::Block, Level::Warn];
         for (more, level) in self.more.into_iter().zip(levels) {

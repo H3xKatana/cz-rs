@@ -141,6 +141,15 @@ impl Gitleaks {
         }
     }
 
+    /// Leaves only the rules, for a user who does not let a repo accept anything.
+    pub fn accept_nothing(&mut self) {
+        self.paths.clear();
+        self.commits.clear();
+        self.words.clear();
+        self.off.clear();
+        self.ignored.clear();
+    }
+
     pub fn allows_path(&self, path: &str) -> bool {
         self.paths.iter().any(|p| p.fits(path))
     }

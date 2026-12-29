@@ -171,6 +171,9 @@ pub struct Scan {
     pub gitleaks: bool,
     /// More token formats, by prefix.
     pub tokens: scan::Tokens,
+    /// The user is strict, so what the repo accepts does not count.
+    #[serde(skip)]
+    pub own_only: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -209,6 +212,40 @@ impl Config {
     /// Strict mode leaves AI credit alone: some projects require it, so a person decides.
     pub fn strips_ai(&self) -> bool {
         self.strip_ai_trailers && self.mode != Mode::Strict
+    }
+
+    /// Undoes what a repo loosened in the scanner, where the user's own file, `user`, says
+    /// something about it.
+    fn tighten_scan(&mut self, own: &Config, user: &toml::Table) {
+        let said = |part, key| user.get(part).is_some_and(|t| t.get(key).is_some());
+        let (rules, limits) = (&mut self.rules, &own.rules);
+        for (name, rule, limit) in [
+            ("secret", &mut rules.secret, limits.secret),
+            (
+                "personal-data",
+                &mut rules.personal_data,
+                limits.personal_data,
+            ),
+            ("risky-file", &mut rules.risky_file, limits.risky_file),
+            ("junk-file", &mut rules.junk_file, limits.junk_file),
+            ("large-file", &mut rules.large_file, limits.large_file),
+            ("ignored-file", &mut rules.ignored_file, limits.ignored_file),
+        ] {
+            if said("rules", name) {
+                *rule = (*rule).min(limit);
+            }
+        }
+        let (scan, mine) = (&mut self.scan, &own.scan);
+        for (name, list, own) in [
+            ("allow_paths", &mut scan.allow_paths, &mine.allow_paths),
+            ("accept", &mut scan.accept, &mine.accept),
+            ("allow_words", &mut scan.allow_words, &mine.allow_words),
+            ("allow_kinds", &mut scan.allow_kinds, &mine.allow_kinds),
+        ] {
+            if scan.own_only || said("scan", name) {
+                list.clone_from(own);
+            }
+        }
     }
 
     pub(crate) fn type_names(&self) -> String {
@@ -361,9 +398,14 @@ pub fn own() -> Result<Config, String> {
 pub fn load(repo: &Repo) -> Result<Config, String> {
     let mut layers = own_layers()?;
     let own = from_layers(&layers)?;
+    let user = layers.first().and_then(|(_, text)| text.parse().ok());
+    let user: toml::Table = user.unwrap_or_default();
     layers.extend(repo_layer(repo)?);
     layers.extend(personal(repo)?);
     let mut config = from_layers(&layers)?;
+    config.scan.own_only =
+        own.mode == Mode::Strict || repo.setting("remote.upstream.url").is_some();
+    config.tighten_scan(&own, &user);
     config.own_jobs = own.jobs;
     // A repo can ask for more care than the user does, never for less.
     if own.mode == Mode::Strict || repo.setting("remote.upstream.url").is_some() {
