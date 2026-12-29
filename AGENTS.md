@@ -57,7 +57,7 @@ Scan and guard changes also add near misses to `s2_lets_*`, `s3_lets_*` or `allo
 3. A change users see has a line under `Unreleased` in `CHANGELOG.md`.
 4. A fresh reviewer failed to break a guard change.
 
-Ask first: new dependency, changed default, writes outside the repo. New command, rule or module: [specs and decisions](CONTRIBUTING.md#specs-and-decisions).
+Ask first: new dependency, changed default, writes outside the repo. New command, rule or module: [specs and decisions](.github/CONTRIBUTING.md#specs-and-decisions).
 
 ## Commit
 

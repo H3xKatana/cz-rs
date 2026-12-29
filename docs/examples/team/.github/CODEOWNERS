@@ -1,0 +1,12 @@
+# The last line that matches a file wins. Teams need write access to the repo.
+# Check who owns your changes with: cz-rs owners
+
+*               @acme/maintainers
+/api/           @acme/backend
+/web/           @acme/frontend
+
+# The rules for agents and people. Without an owner, a pull request could loosen them.
+/cz-rs.toml     @acme/maintainers
+/.github/       @acme/maintainers
+/AGENTS.md      @acme/maintainers
+/CLAUDE.md      @acme/maintainers

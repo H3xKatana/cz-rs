@@ -68,4 +68,4 @@ Public `lefthook.yml` files on GitHub that contain a word, from code search on 2
 - On Windows, a stopped job may leave programs it started, a killed run may leave its copy, and ignored files are linked only where the user may create links.
 
 ## Tests
-`crates/cz-rs/tests/jobs.rs`, through real git hooks. Test names start with the requirement. `dev/test-lefthook.sh` compares six configurations with the real lefthook: alone, behind our hooks, and imported. All three have to run the same commands, except for jobs that `import` names as not translated.
+`crates/cz-rs/tests/jobs.rs`, through real git hooks. Test names start with the requirement. `dev/test/lefthook.sh` compares six configurations with the real lefthook: alone, behind our hooks, and imported. All three have to run the same commands, except for jobs that `import` names as not translated.

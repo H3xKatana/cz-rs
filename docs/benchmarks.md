@@ -81,6 +81,38 @@ JavaScript. git-cz only builds the message, while `cz-rs commit` also scans the 
 tools start Node each time, and they are called directly here, without `npx` or Husky.
 `commitizen` is left out: its prompt needs a person.
 
+### The same jobs with other tools
+
+Measured on 2026-12-29 with `dev/bench/peers.sh`: lefthook 2.3.3, gitleaks 8.30.1 and commitlint 21.3.0
+with `config-conventional`, medians of 20 runs. lefthook runs one job that does nothing. In the second
+row it also runs gitleaks on the staged files and commitlint on the message. `cz-rs` runs the same
+job and checks the message, the author, the files and secrets.
+
+| One `git commit`, 1 file of 40 lines | 20 files | Peak MiB | 10,000 files | Peak MiB |
+| --- | ---: | ---: | ---: | ---: |
+| lefthook, 1 job, no checks | 12 ms | | 24 ms | |
+| lefthook, 1 job, gitleaks and commitlint | 256 ms | 90 | 277 ms | 90 |
+| `cz-rs`, 1 job and its own checks | 40 ms | 5.7 | 61 ms | 6.9 |
+
+| Look for secrets | `cz-rs` | Peak MiB | gitleaks | Peak MiB |
+| --- | ---: | ---: | ---: | ---: |
+| All of 10,000 files: `scan`, `gitleaks dir` | 157 ms | 6.1 | 1,706 ms | 102 |
+| 40 staged lines in 10,000 files: `pre-commit`, `gitleaks git --staged` | 16 ms | 6.5 | 26 ms | 36 |
+| 100,000 staged lines | 95 ms | 5.6 | 597 ms | 62 |
+
+| Program | MB |
+| --- | ---: |
+| `cz-rs` | 4.4 |
+| lefthook | 15.1 |
+| gitleaks | 23.3 |
+| commitlint, without Node.js | 11.7 |
+
+The work is close, not equal. lefthook alone is the faster hook runner. gitleaks has 222 rules and
+takes your own regular expressions, commitlint has more message rules, and `cz-rs` checks files and
+the author, which the others do not. What each scanner finds is in
+[SPEC-leaks](specs/SPEC-leaks.md#measured). The `cz-rs` commit is slower than in the table
+"Checks and commits" because it also runs a job.
+
 ### Text an agent sends and reads
 
 Tokens are estimated as characters divided by 4, for the command sent plus the output read. No
@@ -121,13 +153,15 @@ after a crash, such as resetting the terminal. `opt-level = 2` changes nothing.
 
 ```sh
 just bench
-benches/compare.sh
+dev/bench/compare.sh
+dev/bench/peers.sh
 ```
 
 The first script takes about 30 seconds. `just bench --only hook` or `--only medium` runs one
 part, `--runs` sets the number of runs. To compare two builds, copy each `cz-rs` to its own folder inside the
 sandbox volume and pass `--bin before=<folder> --bin after=<folder>`. `compare.sh` builds an image
-with the npm tools first; only that step uses the network.
+with the npm tools first, and `peers.sh` one with lefthook and gitleaks too. Only those steps use the
+network. `peers.sh` needs `dev/cargo.sh build --release` first.
 
 ## Limits of these numbers
 

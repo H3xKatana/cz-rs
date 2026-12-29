@@ -54,3 +54,46 @@ fn every_command_and_option_is_documented() {
         }
     }
 }
+
+/// Each `cz-rs.toml` below `docs/examples`, used as a reader would: copied to a repo and committed.
+#[test]
+fn every_example_configuration_is_accepted() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples");
+    let mut folders = vec![root];
+    let mut count = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.ends_with("cz-rs.toml") {
+                accept(&path);
+                count += 1;
+            }
+        }
+    }
+    assert!(count >= 7, "found only {count} examples");
+}
+
+fn accept(example: &Path) {
+    let repo = tempfile::TempDir::new().unwrap();
+    fs::copy(example, repo.path().join("cz-rs.toml")).unwrap();
+    let run = |program: &str, args: &[&str]| {
+        let mut command = Command::new(program);
+        command.args(args).current_dir(repo.path());
+        // Settings of the person who runs the tests must not count.
+        command.env("HOME", repo.path().join("home"));
+        command.env_remove("XDG_CONFIG_HOME");
+        let out = command.output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{}: {err}", example.display());
+        err
+    };
+    run("git", &["init", "-q", "-b", "main"]);
+    run("git", &["config", "user.name", "T"]);
+    run("git", &["config", "user.email", "t@example.com"]);
+    run("git", &["add", "."]);
+    run("git", &["commit", "-qm", "chore: start"]);
+    let err = run(env!("CARGO_BIN_EXE_cz-rs"), &["check"]);
+    assert_eq!(err, "", "{}", example.display());
+}

@@ -1,0 +1,24 @@
+# Printed by `cz-rs import` from lefthook.yml in this folder. Only these comments were added.
+# It also printed `not translated: pre-commit lint: tags`, because we have no tags.
+# Next: delete the lefthook files, then run
+#   lefthook uninstall
+#   cz-rs setup
+#   cz-rs approve
+
+[jobs.format]
+files = ["*.js", "*.ts", ":!vendor/**"]
+fix = true
+run = "npx prettier --write {files}"
+
+[jobs.lint]
+files = ["*.js", "*.ts"]
+run = "npx eslint {files}"
+
+[jobs.test]
+on = "pre-push"
+run = "npm test"
+skip = ["merge"]
+
+[jobs.ticket]
+on = "commit-msg"
+run = "grep -q '^Refs ' {message}"

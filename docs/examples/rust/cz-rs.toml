@@ -1,0 +1,20 @@
+# A Rust project. For another language, replace the commands and the file patterns.
+# Run `cz-rs setup` and `cz-rs approve` in each clone.
+
+# Formats the project and puts the changes in the commit.
+[jobs.fmt]
+run = "cargo fmt --all"
+files = ["*.rs"]
+fix = true
+
+# These compile, so they run before a push and commits stay fast.
+[jobs.clippy]
+run = "cargo clippy --all-targets --locked -- -D warnings"
+files = ["*.rs", "Cargo.toml", "Cargo.lock"]
+on = "pre-push"
+timeout = 900 # a first build can take longer than the 300 seconds a job gets
+
+[jobs.test]
+run = "cargo test --locked"
+on = "pre-push"
+timeout = 900

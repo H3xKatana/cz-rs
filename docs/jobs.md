@@ -59,7 +59,29 @@ skip = ["always"]
 
 Then run `cz-rs approve`.
 
-## By hand and in CI
+## In GitHub Actions
+
+One step checks a pull request. It installs `cz-rs`, fetches the history it needs, looks for secrets in every commit, checks the title, and runs the jobs on the changed files:
+
+```yaml
+- uses: actions/checkout@v7
+- uses: H3xKatana/cz-rs@v0.2.0
+```
+
+If your jobs call other tools, install those before this step. All checks run even when one fails, so one run shows every problem.
+
+| Input | Default | Meaning |
+|---|---|---|
+| `jobs` | `true` | Run the jobs in `cz-rs.toml` |
+| `title` | `true` | Check the title, because a squash merge uses it as the commit message. Titles by bots are never checked |
+| `version` | that of the action | Use another version. If you pin the action to a commit, the program is pinned too. A `cz-rs` that is already on the runner is used when this is empty |
+
+It runs on Linux and macOS runners, for the events `pull_request`, `merge_group` and `push`.
+**What a pull request can change.** The workflow, `cz-rs.toml` with its jobs, `.gitleaks.toml` and a `cz:allow` mark all come from the pull request, and here no person is asked about them. Put `cz-rs.toml`, `.gitleaks*` and `.github/` in `CODEOWNERS` and require the owner's review, or read changes to them yourself.
+
+It refuses `pull_request_target`, because that event would run code from a pull request with the secrets of your repo. The [example workflow](examples/github-actions/cz-rs.yml) is complete, and also runs again when somebody corrects the title.
+
+## By hand and in other CI
 
 ```sh
 cz-rs run                        # pre-commit jobs on staged files

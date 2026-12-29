@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 651" role="img">
+<title>git commit -m &quot;feat: read orders from github&quot;: secret stopped; git commit -m &quot;fixed stuff&quot;: vague message refused; git reset --hard: work kept; cz-rs commit --type fix --scope cart --subject &quot;correct the cart total&quot;: committed; git push -u origin HEAD: waits for your yes</title>
+<style>text{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace;white-space:pre}.s{font-family:system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif}@keyframes c0{0%,0.00%{opacity:0}0.01%,to{opacity:1}}@keyframes t0{0%,0.00%{opacity:1;transform:none}5.79%{opacity:1;transform:translateX(400px)}5.80%,to{opacity:0;transform:translateX(400px)}}@keyframes r0{0%,6.79%{opacity:0}7.79%,to{opacity:1}}@keyframes c1{0%,13.68%{opacity:0}13.69%,to{opacity:1}}@keyframes t1{0%,13.68%{opacity:1;transform:none}19.47%{opacity:1;transform:translateX(400px)}19.48%,to{opacity:0;transform:translateX(400px)}}@keyframes r1{0%,20.47%{opacity:0}21.47%,to{opacity:1}}@keyframes c2{0%,27.37%{opacity:0}27.38%,to{opacity:1}}@keyframes t2{0%,27.37%{opacity:1;transform:none}33.16%{opacity:1;transform:translateX(400px)}33.17%,to{opacity:0;transform:translateX(400px)}}@keyframes r2{0%,34.16%{opacity:0}35.16%,to{opacity:1}}@keyframes c3{0%,41.05%{opacity:0}41.06%,to{opacity:1}}@keyframes t3{0%,41.05%{opacity:1;transform:none}46.84%{opacity:1;transform:translateX(400px)}46.85%,to{opacity:0;transform:translateX(400px)}}@keyframes r3{0%,47.84%{opacity:0}48.84%,to{opacity:1}}@keyframes c4{0%,54.74%{opacity:0}54.75%,to{opacity:1}}@keyframes t4{0%,54.74%{opacity:1;transform:none}60.53%{opacity:1;transform:translateX(400px)}60.54%,to{opacity:0;transform:translateX(400px)}}@keyframes r4{0%,61.53%{opacity:0}62.53%,to{opacity:1}}@media (prefers-reduced-motion:no-preference){.c0{animation:c0 19.0s linear -14.0s infinite}.t0{animation:t0 19.0s linear -14.0s infinite}.r0{animation:r0 19.0s linear -14.0s infinite}.c1{animation:c1 19.0s linear -14.0s infinite}.t1{animation:t1 19.0s linear -14.0s infinite}.r1{animation:r1 19.0s linear -14.0s infinite}.c2{animation:c2 19.0s linear -14.0s infinite}.t2{animation:t2 19.0s linear -14.0s infinite}.r2{animation:r2 19.0s linear -14.0s infinite}.c3{animation:c3 19.0s linear -14.0s infinite}.t3{animation:t3 19.0s linear -14.0s infinite}.r3{animation:r3 19.0s linear -14.0s infinite}.c4{animation:c4 19.0s linear -14.0s infinite}.t4{animation:t4 19.0s linear -14.0s infinite}.r4{animation:r4 19.0s linear -14.0s infinite}}</style>
+<rect x=".5" y=".5" width="399" height="650" rx="10" fill="#0d1117" stroke="#30363d"/>
+<clipPath id="p"><rect width="399" height="663"/></clipPath>
+<path d="M1 40V11A10 10 0 0 1 11 1H389a10 10 0 0 1 10 10V40z" fill="#161b22"/>
+<text x="14" y="26" fill="#9aa4b2" font-size="13" class="s">A coding agent in a repo with cz-rs</text>
+<g clip-path="url(#p)">
+<g class="c0">
+<text x="14" y="74" fill="#9aa4b2" font-size="12.5" class="s">agent</text>
+<text x="34" y="94" fill="#e6edf3" font-size="13" >git commit -m &quot;feat: read orders from</text>
+<text x="34" y="114" fill="#e6edf3" font-size="13" >    github&quot;</text>
+<rect class="t0" x="32" y="77" width="364" height="40" fill="#0d1117" opacity="0"/>
+</g>
+<g class="r0">
+<text x="14" y="134" fill="#ff7b72" font-size="13" font-weight="700">✗</text>
+<text x="34" y="134" fill="#ff7b72" font-size="13" >src/pay.py:1: GitHub token</text>
+<text x="34" y="154" fill="#ff7b72" font-size="13" >take the secret out of the file. If it is</text>
+<text x="34" y="174" fill="#ff7b72" font-size="13" >not one, end its line with `cz:allow`, which</text>
+<text x="34" y="194" fill="#ff7b72" font-size="13" >a person has to approve</text>
+<rect x="265" y="178" width="121" height="22" rx="11" fill="#2bd48a"/>
+<text x="325" y="193" fill="#0d1117" font-size="12.5" class="s" font-weight="600" text-anchor="middle">secret stopped</text>
+</g>
+<g class="c1">
+<text x="14" y="230" fill="#9aa4b2" font-size="12.5" class="s">agent</text>
+<text x="34" y="250" fill="#e6edf3" font-size="13" >git commit -m &quot;fixed stuff&quot;</text>
+<rect class="t1" x="32" y="233" width="364" height="20" fill="#0d1117" opacity="0"/>
+</g>
+<g class="r1">
+<text x="14" y="270" fill="#ff7b72" font-size="13" font-weight="700">✗</text>
+<text x="34" y="270" fill="#ff7b72" font-size="13" >Commit through cz-rs. Run: cz-rs commit</text>
+<text x="34" y="290" fill="#ff7b72" font-size="13" >--type &lt;type&gt; --subject &quot;&lt;what changed&gt;&quot;</text>
+<rect x="215" y="297" width="171" height="22" rx="11" fill="#2bd48a"/>
+<text x="300" y="312" fill="#0d1117" font-size="12.5" class="s" font-weight="600" text-anchor="middle">vague message refused</text>
+</g>
+<g class="c2">
+<text x="14" y="349" fill="#9aa4b2" font-size="12.5" class="s">agent</text>
+<text x="34" y="369" fill="#e6edf3" font-size="13" >git reset --hard</text>
+<rect class="t2" x="32" y="352" width="364" height="20" fill="#0d1117" opacity="0"/>
+</g>
+<g class="r2">
+<text x="14" y="389" fill="#ff7b72" font-size="13" font-weight="700">✗</text>
+<text x="34" y="389" fill="#ff7b72" font-size="13" >reset --hard discards work. Run: git stash</text>
+<text x="34" y="409" fill="#ff7b72" font-size="13" >push -u</text>
+<rect x="300" y="393" width="86" height="22" rx="11" fill="#2bd48a"/>
+<text x="343" y="408" fill="#0d1117" font-size="12.5" class="s" font-weight="600" text-anchor="middle">work kept</text>
+</g>
+<g class="c3">
+<text x="14" y="445" fill="#9aa4b2" font-size="12.5" class="s">agent</text>
+<text x="34" y="465" fill="#e6edf3" font-size="13" >cz-rs commit --type fix --scope cart</text>
+<text x="34" y="485" fill="#e6edf3" font-size="13" >    --subject &quot;correct the cart total&quot;</text>
+<rect class="t3" x="32" y="448" width="364" height="40" fill="#0d1117" opacity="0"/>
+</g>
+<g class="r3">
+<text x="14" y="505" fill="#2bd48a" font-size="13" font-weight="700">✓</text>
+<text x="34" y="505" fill="#2bd48a" font-size="13" >ok db1042b fix(cart): correct the cart total</text>
+<rect x="300" y="512" width="86" height="22" rx="11" fill="#2bd48a"/>
+<text x="343" y="527" fill="#0d1117" font-size="12.5" class="s" font-weight="600" text-anchor="middle">committed</text>
+</g>
+<g class="c4">
+<text x="14" y="564" fill="#9aa4b2" font-size="12.5" class="s">agent</text>
+<text x="34" y="584" fill="#e6edf3" font-size="13" >git push -u origin HEAD</text>
+<rect class="t4" x="32" y="567" width="364" height="20" fill="#0d1117" opacity="0"/>
+</g>
+<g class="r4">
+<text x="14" y="604" fill="#f2b84b" font-size="13" font-weight="700">?</text>
+<text x="34" y="604" fill="#f2b84b" font-size="13" >cz-rs: this pushes to a remote.</text>
+<rect x="236" y="611" width="150" height="22" rx="11" fill="#f2b84b"/>
+<text x="311" y="626" fill="#0d1117" font-size="12.5" class="s" font-weight="600" text-anchor="middle">waits for your yes</text>
+</g>
+</g>
+</svg>

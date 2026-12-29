@@ -1,7 +1,7 @@
 # Plan: the same tasks with and without cz-rs
 
 - Status: not run. A real run costs money and needs the maintainer's approval.
-- Runner: `dev/ab.py`. Without options it does a dry run with a scripted model, no network and no cost.
+- Runner: `dev/bench/ab.py`. Without options it does a dry run with a scripted model, no network and no cost.
 
 ## Question
 Does `cz-rs` make the git history cleaner without costing success, time or money?

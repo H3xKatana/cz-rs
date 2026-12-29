@@ -1,0 +1,28 @@
+name: cz-rs
+description: Check a pull request for leaked secrets, its title, and with the jobs in cz-rs.toml
+branding:
+  icon: git-commit
+  color: green
+
+inputs:
+  version:
+    description: Version of cz-rs. Default is the version of this action
+    default: ""
+  title:
+    description: Check the title of the pull request. Titles by bots are never checked
+    default: "true"
+  jobs:
+    description: Run the jobs in cz-rs.toml
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: '"$GITHUB_ACTION_PATH/install/ci.sh"'
+      env:
+        CZ_VERSION: ${{ inputs.version }}
+        CZ_JOBS: ${{ inputs.jobs == 'true' }}
+        CZ_DEFAULT: ${{ github.event.repository.default_branch }}
+        CZ_TITLE: ${{ inputs.title == 'true' && github.event.pull_request.user.type != 'Bot' && github.event.pull_request.title || '' }}
+        CZ_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}

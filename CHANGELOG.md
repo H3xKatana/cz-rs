@@ -28,6 +28,7 @@ The first public release. "Changed" and "Fixed" compare it with 0.1.0, which was
 - `cz-rs protect` compares the branch rules in `cz-rs.toml` with GitHub and applies them. It does nothing until you add rules
 - `cz-rs owners` shows who owns the changed files. The rule `code-owner` is off by default
 - `cz-rs doctor` names each problem in the setup and its fix
+- A GitHub action: `uses: H3xKatana/cz-rs@v0.2.0` checks a pull request in one step
 - Installers for Linux, macOS and Windows that verify the download
 - `cz-rs upgrade` with `--rollback`, and a notice about new releases. Automatic upgrades are off by default
 - `cz-rs stats` shows usage counts that stay on your machine. Sharing them is off by default

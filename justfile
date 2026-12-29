@@ -51,7 +51,7 @@ run *args:
 # Time the hook and common commands next to plain git: just bench --only hook
 bench *args:
     dev/cargo.sh build --workspace --locked --release
-    PROFILE=release dev/run.sh python3 benches/bench.py "$@"
+    PROFILE=release dev/run.sh python3 dev/bench/bench.py "$@"
 
 # Replay agent sessions and print the refusals, questions, characters and time cz-rs adds
 velocity:
@@ -60,24 +60,24 @@ velocity:
 # Check that the agent hook stays small on long input
 stress *parts:
     dev/cargo.sh build --workspace --locked
-    dev/run.sh python3 dev/stress.py "$@"
+    dev/run.sh python3 dev/test/stress.py "$@"
 
 # Test the hooks in real agents with a scripted model: just agents claude
 agents *names:
     dev/cargo.sh build --workspace --locked
-    dev/agents.sh "$@"
+    dev/test/agents.sh "$@"
 
 # Type-check and test the opencode and pi plugins
 plugins:
     docker run --rm --init --memory 2g --cap-drop ALL --security-opt no-new-privileges -u 1000:1000 -e HOME=/tmp -v {{ quote(justfile_directory() + "/crates/cz-core/plugins:/plugins:ro") }} {{ node }} \
         sh -c 'cp -r /plugins /tmp/plugins && cd /tmp/plugins && npm install --ignore-scripts --no-audit --no-fund && npm test'
 
-# Check dependencies for advisories, licenses and sources, with the rules in deny.toml
+# Check dependencies for advisories, licenses and sources, with the rules in dev/deny.toml
 audit:
     docker build -q -t cz-rs-audit '{{ cargo_deny }}'
-    {{ scan }} -e RUSTUP_TOOLCHAIN=1.85.0 --entrypoint cargo-deny cz-rs-audit --all-features check
+    {{ scan }} -e RUSTUP_TOOLCHAIN=1.85.0 --entrypoint cargo-deny cz-rs-audit --all-features --config dev/deny.toml check
 
 # Check the shell scripts and GitHub workflows
 lint-scripts:
-    {{ scan }} --network none --entrypoint shellcheck {{ actionlint }} -x -P SCRIPTDIR -s bash dev/*.sh dev/sandbox/*.sh benches/*.sh crates/cz-rs/tests/agents/*.sh
+    {{ scan }} --network none --entrypoint shellcheck {{ actionlint }} -x -P SCRIPTDIR -s bash dev/*.sh dev/*/*.sh install/*.sh crates/cz-rs/tests/agents/*.sh
     {{ scan }} --network none {{ actionlint }}

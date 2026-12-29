@@ -23,7 +23,9 @@ fn err(o: &Output) -> String {
 
 impl Repo {
     fn new() -> Self {
-        let r = Repo(TempDir::new().unwrap());
+        // A short path: with the long temp folder of macOS a refusal names no folder.
+        let short = Path::new("/tmp").canonicalize().unwrap();
+        let r = Repo(TempDir::new_in(short).unwrap());
         r.git(&["init", "-q", "-b", "main"]);
         r.git(&["config", "user.name", "T"]);
         r.git(&["config", "user.email", "t@example.com"]);
@@ -1089,6 +1091,9 @@ fn a_good_plain_commit_runs_in_any_wording() {
         "git commit --allow-empty -F msg".into(),
         "git commit --allow-empty --fixup HEAD".into(),
     ] {
+        if cfg!(target_os = "macos") && command.starts_with("timeout") {
+            continue; // macOS has no such program.
+        }
         assert!(r.agent(&command).unwrap().status.success(), "{command}");
     }
     // The hook still refuses what the guard could not read.

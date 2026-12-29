@@ -1,0 +1,30 @@
+# A team where people and agents change main only through reviewed pull requests.
+# Copy .github/CODEOWNERS too, and put your own names in it.
+
+# Any other scope is refused, so the history stays searchable.
+scopes = ["api", "web", "infra"]
+
+# Small pull requests get read. A larger one needs --size-reason.
+[pr]
+max_lines = 400
+
+# Refused on each machine before a push. To enforce it on GitHub as well, an admin runs
+# `cz-rs protect` to see the difference, then `cz-rs protect --apply`.
+# GitHub does not let authors approve their own pull request: with one maintainer, use reviews = 0.
+[protect.main]
+reviews = 1
+code_owners = true  # an owner from CODEOWNERS has to approve
+checks = ["test"]   # the name of your CI job
+merge = ["squash"]  # one commit on main for each pull request
+
+# Direct pushes are allowed here, but no force-push and no deletion.
+[protect."release/*"]
+
+# These are warnings or off by default. `mode = "strict"` would also ask a person
+# before each commit by an agent, which is too much for daily work.
+[rules]
+code-owner = "block"  # no direct push to release/* that changes files someone else owns
+branch-name = "block"
+ignored-file = "block"
+personal-data = "block"
+trailing-period = "block"

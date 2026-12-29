@@ -17,9 +17,9 @@ const RELEASES: &str = "https://github.com/H3xKatana/cz-rs/releases";
 const PROJECT: &str = "H3xKatana/cz-rs";
 const BUILD: &str = "cargo install --locked --git https://github.com/H3xKatana/cz-rs cz-rs";
 const INSTALL: &str = if cfg!(windows) {
-    "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/H3xKatana/cz-rs/main/install.ps1)))"
+    "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/H3xKatana/cz-rs/main/install/install.ps1)))"
 } else {
-    "curl -fsSL https://raw.githubusercontent.com/H3xKatana/cz-rs/main/install.sh | sh"
+    "curl -fsSL https://raw.githubusercontent.com/H3xKatana/cz-rs/main/install/install.sh | sh"
 };
 /// Beside the program, so that a rename stays on one disk. Holds a lock, `new` and `old`.
 const WORK: &str = ".cz-rs-upgrade";

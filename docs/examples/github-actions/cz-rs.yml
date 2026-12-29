@@ -1,0 +1,19 @@
+# Checks each pull request: secrets in every commit, the title, and your jobs.
+# Copy to .github/workflows/cz-rs.yml.
+name: cz-rs
+
+on:
+  pull_request:
+    # "edited" runs it again when somebody corrects the title.
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  cz-rs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # If cz-rs.toml has jobs, install what they call here, for example Node and `npm ci`.
+      - uses: H3xKatana/cz-rs@v0.2.0

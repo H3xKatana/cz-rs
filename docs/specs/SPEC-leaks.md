@@ -24,7 +24,7 @@ Test names in `crates/cz-rs/tests/leaks.rs` and in `crates/cz-core/src/scan` sta
 - **L11** The message of a commit is scanned with the rules and levels for files: by `cz-rs commit`, by the `commit-msg` hook, before a push, and in a scan of past commits. No refusal and no success line repeats a line with a finding.
 
 ## Measured
-On 2026-12-28 with gitleaks 8.30.1. Repeat it with `benches/leaks.sh <repo>...`, which makes the tokens at run time.
+On 2026-12-28 with gitleaks 8.30.1. Repeat it with `dev/bench/leaks.sh <repo>...`, which makes the tokens at run time.
 
 | | Before | gitleaks | Now |
 |---|---|---|---|
