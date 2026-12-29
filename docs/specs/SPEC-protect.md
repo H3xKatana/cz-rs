@@ -41,7 +41,7 @@ flowchart LR
 - **R1** `cz-rs protect` compares and changes nothing. Exit code 3 means a difference, for CI.
 - **R2** All active rulesets that surely cover the branch count together, the organization's too. When a pattern cannot be decided, the ruleset does not count, so the result is a reported difference and never a false "ok".
 - **R3** `--apply` asks a person for the exact list, also when `approval` is off, then writes, then reads back.
-- **R4** Only rulesets named `cz-rs: <pattern>` are written, and none is deleted. What the file does not mention stays. What gets weaker is labelled.
+- **R4** Only rulesets named `cz-rs: <pattern>` are written, and none is deleted. What the file does not mention stays. What gets weaker is labelled. A ruleset of ours that also covers another branch is not changed.
 - **R5** When the server does not show the change afterwards, the command fails and lists what is still different.
 - **R6** Warned about before the approval: reviews with too few people, code owner review where you are the only owner or there is no file, a check that did not run on the latest commit, and no merge method left.
 - **R7** A plan without rulesets, missing admin rights and a token without access each get their own message.

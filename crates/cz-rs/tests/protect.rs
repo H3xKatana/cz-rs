@@ -592,6 +592,29 @@ fn r4_a_group_the_file_no_longer_names_is_left_alone() {
 }
 
 #[test]
+fn r4_our_group_is_not_changed_while_it_covers_another_branch() {
+    let w = World::new("[protect.main]\nreviews = 1\n", "");
+    w.ruleset("cz-rs: main", "Repository", OURS);
+    let path = "repos/acme/app/rulesets/7";
+    let text = fs::read_to_string(w.at("gh").join(path.replace('/', "_"))).unwrap();
+    let main = "\"refs/heads/main\"";
+    w.answer(
+        path,
+        &text.replace(main, &format!("{main},\"refs/heads/release\"")),
+    );
+    let (code, text) = w.cz(&["protect"]);
+    assert_eq!(code, 3, "{text}");
+    has(&text, &["\"cz-rs: main\" also covers release"]);
+    let (code, text) = w.cz(&["protect", "--apply"]);
+    assert_eq!(code, 1, "{text}");
+    has(
+        &text,
+        &["\"cz-rs: main\" also covers release", "Nothing was changed"],
+    );
+    assert!(!w.wrote());
+}
+
+#[test]
 fn r5_a_change_that_does_not_show_is_an_error() {
     let w = World::new("[protect.main]\n", "");
     w.answer("deaf", "");

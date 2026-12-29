@@ -255,7 +255,7 @@ warning: main: LOCKOUT: only one person can write to this repo, and GitHub does 
 Change the server with: cz-rs protect --apply
 ```
 
-`--apply` writes one ruleset for each branch or pattern, named `cz-rs: <branch>`. It never touches other rulesets or classic branch protection, and never deletes a ruleset. In its own ruleset it keeps every rule, setting and bypass entry that the file does not mention. A setting that the file lowers is shown as `weaker, removes:`. Afterwards it reads the rules back and fails when they do not match.
+`--apply` writes one ruleset for each branch or pattern, named `cz-rs: <branch>`. It never touches other rulesets or classic branch protection, and never deletes a ruleset. In its own ruleset it keeps every rule, setting and bypass entry that the file does not mention. A setting that the file lowers is shown as `weaker, removes:`. When someone added another branch to that ruleset, nothing is changed until it is taken out again, because the rules would change for that branch too. Afterwards it reads the rules back and fails when they do not match.
 
 Applying needs admin rights on the repo. A fine-grained token needs write access to Administration, a classic one the `repo` scope. Comparing needs only read access. Private repos need a paid plan for rulesets.
 

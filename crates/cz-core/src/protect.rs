@@ -535,6 +535,9 @@ fn plan<'a>(repo: &Repo, file: &Branches, server: &'a Server) -> (Drift, Vec<Ste
         let name = format!("cz-rs: {branch}");
         let is_ours = |set: &&RuleSet| set.local && set.name == name;
         let current = server.found.sets.iter().find(is_ours);
+        drift
+            .notes
+            .extend(current.and_then(|set| shared(set, branch)));
         let applies = |set: &&RuleSet| set.active && set.covers(branch);
         let sum = |sets: Vec<&RuleSet>| {
             let rules = sets.into_iter().map(|s| &s.rules);
@@ -610,6 +613,19 @@ fn plan<'a>(repo: &Repo, file: &Branches, server: &'a Server) -> (Drift, Vec<Ste
         drift.notes.push(format!("the server still protects {branch}, which cz.toml no longer names. Remove it on the website if you want that"));
     }
     (drift, steps)
+}
+
+/// Said when our group also covers other branches: its rules apply to all of them.
+fn shared(set: &RuleSet, branch: &str) -> Option<String> {
+    let others: Vec<_> = set.branches.iter().filter(|b| *b != branch).collect();
+    let others: Vec<_> = others.iter().map(|b| line(b, 80)).collect();
+    (!others.is_empty()).then(|| {
+        format!(
+            "the ruleset {:?} also covers {}, so cz-rs does not change it. Remove them from it on the website",
+            line(&set.name, 80),
+            some(&others, 8)
+        )
+    })
 }
 
 /// Rules that would leave nobody able to merge. Asks the server only for what the rules need.
@@ -708,6 +724,10 @@ pub fn apply(repo: &Repo, config: &Config, person: Person) -> Result<Option<Drif
     if !server.found.admin {
         let why = format!("only an admin of {slug} can change its branch rules. Nothing was changed. It differs in:\n{}", drift.text);
         return Err(why.trim_end().to_string().into());
+    }
+    let shared = |s: &Step| s.current.and_then(|set| shared(set, &s.branch));
+    if let Some(why) = steps.iter().find_map(shared) {
+        return Err(format!("{why}, then repeat this. Nothing was changed").into());
     }
     let mut text = format!(
         "change the branch rules of {slug} on {}\n{}",
