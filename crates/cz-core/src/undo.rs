@@ -43,6 +43,7 @@ pub enum Action {
 /// A removed branch, with all it takes to bring it back.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Removed {
+    /// Empty for a worktree without a branch.
     pub branch: String,
     pub tip: String,
     pub worktree: Option<PathBuf>,
@@ -264,6 +265,14 @@ fn undo_sync(repo: &Repo, branch: &str, before: &str, after: &str) -> Result<Str
 
 fn undo_finish(repo: &Repo, removed: &[Removed], left: Option<String>) -> Result<String, String> {
     for old in removed {
+        if old.branch.is_empty() {
+            if let Some(path) = old.worktree.as_ref().filter(|p| !p.exists()) {
+                let text = path.to_str().ok_or("the folder name is not UTF-8")?;
+                let add = ["worktree", "add", "--quiet", "--detach", "--"];
+                repo.output(&[&add[..], &[text, &old.tip]].concat())?;
+            }
+            continue;
+        }
         let name = format!("refs/heads/{}", old.branch);
         match repo.output(&["rev-parse", "--verify", "--quiet", &name]) {
             // An interrupted undo already brought it back.
@@ -290,6 +299,10 @@ fn undo_finish(repo: &Repo, removed: &[Removed], left: Option<String>) -> Result
         let main = Repo::at(flow::main_worktree(repo)?);
         main.output(&["switch", "--quiet", &branch])?;
     }
-    let names: Vec<_> = removed.iter().map(|r| r.branch.as_str()).collect();
+    let name = |r: &Removed| match (r.branch.as_str(), &r.worktree) {
+        ("", Some(path)) => path.display().to_string(),
+        (branch, _) => branch.into(),
+    };
+    let names: Vec<_> = removed.iter().map(name).collect();
     Ok(format!("restored {}", names.join(" ")))
 }

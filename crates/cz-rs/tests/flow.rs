@@ -2046,3 +2046,87 @@ fn f13a_a_failed_removal_leaves_the_last_record() {
         assert_eq!(fs::read_to_string(&record).ok().as_deref(), before);
     }
 }
+
+#[test]
+fn f29a_a_worktree_without_a_branch_can_go_when_its_commit_stays() {
+    let w = World::new();
+    let app = w.app();
+    let cmp = w.0.path().join("cmp");
+    w.git(&["worktree", "add", "-q", "--detach", "../cmp"]);
+    let finish = ["finish", "../cmp"];
+    write(cmp.join("notes"), "x");
+    assert!(w.no(&finish).contains("uncommitted or untracked"));
+    fs::remove_file(cmp.join("notes")).unwrap();
+    write(app.join(".git/info/exclude"), ".env\n");
+    write(cmp.join(".env"), "x");
+    assert!(w.no(&finish).contains("restore: .env. Save"));
+    fs::remove_file(cmp.join(".env")).unwrap();
+    w.save(&cmp, "l", "x", "feat: work without a branch");
+    assert!(w.no(&finish).contains("Name them: git branch <name> "));
+    w.git_in(&cmp, &["checkout", "-q", "--detach", "main"]);
+    w.git(&["worktree", "lock", "../cmp"]);
+    assert!(w.no(&finish).contains("is locked"));
+    w.git(&["worktree", "unlock", "../cmp"]);
+
+    let text = w.ok(&finish);
+    let place = cmp.display();
+    assert!(
+        text.contains(&format!("removed {place}: its commit is on main.")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("git worktree add --detach '{place}' ")),
+        "{text}"
+    );
+    assert!(!cmp.exists() && w.branches() == "main");
+    assert_eq!(w.ok(&["undo"]), format!("ok restored {place}"));
+    assert_eq!(w.git_in(&cmp, &["branch", "--show-current"]), "");
+
+    assert!(w
+        .ok(&["trees", "clean"])
+        .contains("its commit is on main, but used just now"));
+    w.age(&cmp);
+    assert!(w
+        .ok(&["trees", "clean", "--apply"])
+        .contains("its commit is on main"));
+    assert!(!cmp.exists());
+    // The folder of a branch means the branch.
+    w.ok(&["start", "feat/a", "-w"]);
+    let text = w.no(&["finish", w.tree("feat-a").to_str().unwrap()]);
+    assert!(
+        text.contains("kept feat/a: no commits of its own yet"),
+        "{text}"
+    );
+}
+
+#[test]
+fn f29a_trees_clean_leaves_out_a_worktree_that_goes_meanwhile() {
+    // Another call removes it, or removes it and makes it anew.
+    for again in ["", "git -C \"$w/app\" worktree add -q --detach ../cmp"] {
+        let w = World::new();
+        w.git(&["worktree", "add", "-q", "--detach", "../cmp"]);
+        let shim = w.0.path().join("bin/git");
+        let gone = "#!/bin/sh\nPATH=\"${PATH#*:}\"; w=\"$(dirname \"$0\")/..\"\n\
+            case \"$PWD\" in */cmp) [ -e \"$w/met\" ] || { touch \"$w/met\"\n\
+            git -C \"$w/app\" worktree remove --force ../cmp; AGAIN\n} ;; esac\nexec git \"$@\"\n";
+        w.hook(shim.clone(), &gone.replace("AGAIN", again));
+        let o = w.cz(&["trees", "clean"]);
+        fs::remove_file(shim).unwrap();
+        assert!(w.0.path().join("met").exists());
+        assert!(
+            o.status.success() && !out(&o).contains("fatal"),
+            "{}",
+            out(&o)
+        );
+        assert!(!out(&o).contains("kept"), "{}", out(&o));
+    }
+    // One whose folder went long ago is named, in words that help.
+    let w = World::new();
+    w.git(&["worktree", "add", "-q", "--detach", "../cmp"]);
+    fs::remove_dir_all(w.0.path().join("cmp")).unwrap();
+    let text = w.ok(&["trees", "clean"]);
+    assert!(
+        text.contains("its folder is gone. Run: git worktree prune"),
+        "{text}"
+    );
+}

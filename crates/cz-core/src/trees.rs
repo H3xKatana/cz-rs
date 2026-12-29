@@ -457,16 +457,25 @@ fn clean_now(repo: &Repo, config: &Config, options: &CleanOptions) -> Result<Vec
     let base = Base::fetch(repo, config, options.offline)?;
     let here = repo.root().ok();
     let all = flow::worktrees(repo)?;
+    // Changes when another call removes the worktree or makes it anew.
+    let made = |t: &Worktree| fs::metadata(t.path.join(".git"))?.modified();
+    let before: Vec<_> = all.iter().map(|t| made(t).ok()).collect();
     let main = Repo::at(&all[0].path);
     let _lock = stack::lock_if_used(&main)?;
     let stacks = Stacks::load(&main)?;
     let mut report = Vec::new();
     let mut record = Removals::new(repo)?;
-    for tree in all.iter().filter(|t| !t.main) {
+    for (tree, before) in all.iter().zip(before).filter(|(t, _)| !t.main) {
         let result = match here.as_ref() == Some(&tree.path) {
             true => Err("in use here".into()),
+            false if before.is_none() && tree.path.exists() => {
+                Err("its .git file is missing".into())
+            }
             false => clean_one(&main, &base, &stacks, config, tree, options, &mut record),
         };
+        if result.is_err() && made(tree).ok() != before {
+            continue;
+        }
         let name = tree.branch.as_deref().unwrap_or(flow::short(&tree.head));
         report.push(Cleaned {
             name: name.into(),
@@ -492,14 +501,14 @@ fn clean_one(
     match tree.locked.as_deref() {
         Some(BEING_MADE) => return Err("being created".into()),
         Some(why) => return Err(format!("locked {why}").trim_end().into()),
+        // Git knows the folder already and not yet its commit.
+        None if tree.head.bytes().all(|b| b == b'0') => return Err("being created".into()),
         None => {}
     }
-    let Some(branch) = &tree.branch else {
-        return Err(format!(
-            "no branch, so its commits may exist nowhere else. Name them: git branch <name> {}",
-            flow::short(&tree.head)
-        ));
-    };
+    let branch = tree.branch.as_deref().unwrap_or_default();
+    if !tree.path.exists() && tree.branch.is_none() {
+        return Err("its folder is gone. Run: git worktree prune".into());
+    }
     if !tree.path.exists() {
         // The branch stays, whatever is in it.
         if options.apply {
@@ -514,14 +523,15 @@ fn clean_one(
         ..FinishOptions::default()
     };
     let found = flow::judge(main, base, stacks, config, branch, Some(tree), &finish)?;
-    let why = match &found.merged_in {
-        Some(commit) => format!("merged in {} {}", base.name(), flow::short(commit)),
-        None => "never used".into(),
+    let why = match (&found.merged_in, &found.kept_on) {
+        (Some(commit), _) => format!("merged in {} {}", base.name(), flow::short(commit)),
+        (_, Some(branch)) => format!("its commit is on {branch}"),
+        _ => "never used".into(),
     };
     // An agent may still stand in a worktree that was merged a moment ago.
     let idle = now().saturating_sub(last_activity(&tree.path, &[]).unwrap_or_else(now));
     if idle < options.idle_days * DAY {
-        let what = if found.merged_in.is_some() {
+        let what = if found.merged_in.is_some() || found.kept_on.is_some() {
             "used"
         } else {
             "made"

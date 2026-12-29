@@ -323,7 +323,7 @@ A branch in a [stack](#cz-rs-stack) of several is refused, because the merge wou
 
 ## `cz-rs finish`
 
-Removes merged branches with their worktrees. Without a name it takes the current branch. A branch counts as merged only when the base has all of its changes, also after a squash or rebase merge. Nothing on a remote is deleted.
+Removes merged branches with their worktrees. Without a name it takes the current branch. The folder of a worktree works as a name too, also for one without a branch: that goes when a branch has its commit. A branch counts as merged only when the base has all of its changes, also after a squash or rebase merge. Nothing on a remote is deleted.
 
 | Option | Meaning |
 |---|---|

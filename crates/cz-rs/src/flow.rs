@@ -89,7 +89,7 @@ pub enum Trees {
 
 #[derive(Args)]
 pub struct Finish {
-    /// Branches to remove [default: the current one]
+    /// Branches to remove, or folders of worktrees [default: the current branch]
     branches: Vec<String>,
     /// Remove every merged branch that is not in use here
     #[arg(long, conflicts_with = "branches")]
@@ -195,6 +195,11 @@ fn finish(repo: &Repo, args: Finish) -> Result<i32, Error> {
         } else {
             "removed"
         };
+        if let Some(kept_on) = &done.kept_on {
+            let restore = done.restore(branch);
+            println!("{word} {branch}: its commit is on {kept_on}. Restore: {restore}");
+            continue;
+        }
         let place = done.worktree.as_ref();
         let place = place.map(|p| format!(" and {}", p.display()));
         println!(

@@ -924,11 +924,17 @@ pub struct Finished {
     pub worktree: Option<PathBuf>,
     /// The commit in the base that has all of its changes. `None` when it has no commits.
     pub merged_in: Option<String>,
+    /// For a worktree without a branch: a branch that has its commit.
+    pub kept_on: Option<String>,
 }
 
 impl Finished {
     /// The commands that bring it back.
     pub fn restore(&self, branch: &str) -> String {
+        if let (Some(_), Some(path)) = (&self.kept_on, &self.worktree) {
+            let tip = short(&self.tip);
+            return format!("git worktree add --detach '{}' {tip}", path.display());
+        }
         let mut commands = format!("git branch {branch} {}", short(&self.tip));
         if let Some(path) = &self.worktree {
             commands += &format!(" && git worktree add '{}' {branch}", path.display());
@@ -1154,12 +1160,22 @@ fn finish_now(
     let stacks = Stacks::load(&main)?;
     let (mut outcomes, mut go_to) = (Vec::new(), None);
     let mut record = Removals::new(repo)?;
-    for branch in names {
+    for mut branch in names {
         if options.all && is_trunk(Some(&base), &branch) {
             continue;
         }
         let all = worktrees(&main)?;
-        let tree = all.iter().find(|w| w.branch.as_deref() == Some(&branch));
+        let mut tree = all.iter().find(|w| w.branch.as_deref() == Some(&branch));
+        if tree.is_none() && !main.has_ref(&format!("refs/heads/{branch}")) {
+            let folder = repo.dir().join(&branch).canonicalize().ok();
+            let is_there = |w: &&Worktree| folder.is_some() && w.path.canonicalize().ok() == folder;
+            tree = all.iter().find(is_there);
+            branch = match tree.map(|w| (&w.branch, &w.path)) {
+                Some((Some(name), _)) => name.clone(),
+                Some((None, path)) => path.display().to_string(),
+                None => branch,
+            };
+        }
         let own = tree.is_some_and(|w| Some(&w.path) == here.as_ref());
         // Only a person who names the branch knows that nobody works there any more.
         let in_use = |found: &Finished| match (options.all, &found.worktree) {
@@ -1204,6 +1220,9 @@ pub(crate) fn judge(
     tree: Option<&Worktree>,
     options: &FinishOptions,
 ) -> Result<Finished, String> {
+    if let Some(tree) = tree.filter(|t| t.branch.is_none() && !t.main) {
+        return judge_detached(main, config, tree, options);
+    }
     let name = format!("refs/heads/{branch}");
     if !main.has_ref(&name) {
         return Err("no such branch".into());
@@ -1247,6 +1266,36 @@ pub(crate) fn judge(
         main: tree.is_some_and(|t| t.main),
         worktree,
         merged_in,
+        kept_on: None,
+    })
+}
+
+/// A worktree without a branch can go when a branch has its commit.
+fn judge_detached(
+    main: &Repo,
+    config: &Config,
+    tree: &Worktree,
+    options: &FinishOptions,
+) -> Result<Finished, String> {
+    let list = ["for-each-ref", "--count=1", "--format=%(refname:short)"];
+    let list = [&list[..], &["--contains", &tree.head]].concat();
+    let on = main.output(&[&list[..], &["refs/heads", "refs/remotes"]].concat())?;
+    if on.is_empty() {
+        return Err(format!(
+            "no branch, so its commits may exist nowhere else. Name them: git branch <name> {}",
+            short(&tree.head)
+        ));
+    }
+    if tree.locked.is_some() {
+        return Err(format!("{} is locked", tree.path.display()));
+    }
+    unsafe_to_remove(&tree.path, config, &options.discard)?;
+    Ok(Finished {
+        tip: tree.head.clone(),
+        main: false,
+        worktree: Some(tree.path.clone()),
+        merged_in: None,
+        kept_on: Some(on),
     })
 }
 
@@ -1259,6 +1308,8 @@ pub(crate) fn remove(
     options: &FinishOptions,
     record: &mut Removals,
 ) -> Result<(), String> {
+    // Without a branch there is only the worktree to remove.
+    let branch = if found.kept_on.is_some() { "" } else { branch };
     let setting = |key| {
         main.output(&["config", &format!("branch.{branch}.{key}")])
             .ok()
@@ -1279,7 +1330,10 @@ pub(crate) fn remove(
         if let Some(path) = &found.worktree {
             remove_if_safe(main, path, config, options)?;
         }
-        delete_branch(main, branch, &found.tip)
+        match branch {
+            "" => Ok(()),
+            branch => delete_branch(main, branch, &found.tip),
+        }
     };
     remove().or_else(|e| {
         let is_whole = found.worktree.as_ref().is_none_or(|p| p.exists());
