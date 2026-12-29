@@ -23,6 +23,8 @@ pub(crate) const QUERY: Stop = Stop::Ask("runs a GraphQL query that cz-rs cannot
 pub(crate) const PUSHES: Stop = Stop::Ask("pushes to a remote");
 pub(crate) const OPENS_PR: Stop = Stop::Own("opens or changes a pull request");
 const MAX_DEPTH: usize = 20;
+/// Programs that run a command line of their own.
+const SHELLS: &[&str] = &["eval", "bash", "sh", "zsh", "dash", "ksh"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stop {
@@ -32,10 +34,9 @@ pub enum Stop {
     Ask(&'static str),
     /// Makes a commit, which needs a person only under some rules.
     Commit,
-    /// A plain `git commit`, `nested` when a shell inside the command line runs it. The hook lets
-    /// it run where our git hooks check it, or where the repo never chose our rules. `review`
-    /// knows no repo, so it refuses it. `plan` reads the message.
-    Raw { nested: bool },
+    /// A plain `git commit`. The hook lets it run where our git hooks check it, or where the repo
+    /// never chose our rules. `review` knows no repo, so it refuses it. `plan` reads the message.
+    Raw,
     /// Publishes through cz-rs, which shows the text and asks by itself.
     Own(&'static str),
     /// Different ones of the above in one command line, in order. Never a `Deny`.
@@ -94,12 +95,7 @@ pub(crate) struct Push {
 
 impl Stop {
     pub(crate) fn has_raw(&self) -> bool {
-        self.has(&Self::Raw { nested: false }) || self.has_nested()
-    }
-
-    /// A plain `git commit` whose message `plan` does not see.
-    pub(crate) fn has_nested(&self) -> bool {
-        self.has(&Self::Raw { nested: true })
+        self.has(&Self::Raw)
     }
 
     fn has(&self, stop: &Self) -> bool {
@@ -202,12 +198,14 @@ fn is_chain(all: &[Simple]) -> bool {
 pub(crate) const THROUGH_US: &str = "Commit through cz-rs. Run: ";
 
 /// What a command line with a commit does around it.
+#[derive(Default)]
 pub(crate) struct Plan {
-    /// The message of each plain `git commit`, or `None` where the text does not hold it.
+    /// The message of each plain `git commit` that the text holds. `None` when an editor opens.
     pub messages: Vec<Option<String>>,
-    /// The folders its guarded steps run in, seen from where it starts. `None` when the text does
-    /// not say.
-    pub places: Option<Vec<PathBuf>>,
+    /// The folders its guarded steps run in, seen from where it starts.
+    pub places: Vec<PathBuf>,
+    /// Whether a guarded step runs in a folder that the text does not say.
+    pub unclear: bool,
     /// Empty when an earlier step may change the branch or the folder: what they push is only
     /// known when git runs the hook.
     pub pushes: Vec<Push>,
@@ -219,6 +217,11 @@ pub(crate) struct Plan {
     pub queries: Vec<Option<String>>,
     /// What its publishing steps name that can be a file, seen from where it starts.
     pub files: Vec<PathBuf>,
+    /// Whether a step can switch the git hooks off.
+    pub hooks_off: bool,
+    /// Whether a step so far may have changed the branch, or `cz.toml`.
+    moved: bool,
+    edited: bool,
     /// Whether it has more than one step.
     pub chained: bool,
 }
@@ -231,98 +234,131 @@ impl Plan {
 
     /// Notes where a guarded step runs.
     fn visit(&mut self, place: Option<PathBuf>) {
-        self.places = match (self.places.take(), place) {
-            (Some(all), Some(place)) if all.contains(&place) => Some(all),
-            (Some(mut all), Some(place)) if all.len() < MAX_PLACES => {
-                all.push(place);
-                Some(all)
-            }
-            _ => None,
-        };
+        match place {
+            Some(place) if self.places.contains(&place) => {}
+            Some(place) if self.places.len() < MAX_PLACES => self.places.push(place),
+            _ => self.unclear = true,
+        }
+    }
+
+    /// Notes the words of a step in this folder that can name a file.
+    fn name<'a>(&mut self, dir: Option<&PathBuf>, words: impl Iterator<Item = &'a String>) {
+        let dir = dir.map_or(Path::new(""), PathBuf::as_path);
+        let files = words.map(|word| named_file(word)).filter(|f| is_place(f));
+        let files = files.map(|file| enter(dir, Path::new(file)));
+        self.files.extend(files.take(MAX_FILES - self.files.len()));
     }
 }
 
-/// Reads a command line that `stops` found something in. When in doubt it says `None` or true.
+/// Reads a command line that `stops` found something in. When in doubt it says true.
 pub(crate) fn plan(command: &str) -> Plan {
-    let mut parser = Parser::new(command, 0);
-    let _ = parser.list(None);
-    let mut plan = Plan {
-        messages: Vec::new(),
-        places: Some(Vec::new()),
-        pushes: Vec::new(),
-        takes_rules: false,
-        edits_rules: false,
-        queries: Vec::new(),
-        files: Vec::new(),
-        chained: is_chain(&parser.done),
-    };
+    let mut plan = Plan::default();
+    read_plan(command, Some(PathBuf::new()), 0, &mut plan);
+    if plan.moved {
+        plan.pushes.clear();
+    }
+    plan
+}
+
+/// Adds what a command line does that starts in this folder.
+fn read_plan(command: &str, start: Option<PathBuf>, depth: usize, plan: &mut Plan) {
+    let mut parser = Parser::new(command, depth);
+    if depth >= MAX_DEPTH || parser.list(None).is_none() {
+        plan.unclear = true;
+        return;
+    }
+    if depth == 0 {
+        plan.chained = is_chain(&parser.done);
+    }
     // Where each shell is after its last `cd`. `None` once that is unclear.
     let mut dirs: Vec<Option<Option<PathBuf>>> = vec![None; parser.outer.len()];
-    dirs[0] = Some(Some(PathBuf::new()));
-    let mut pushes_known = true;
-    let mut edited = false;
-    // What this line itself puts into files and variables, or `None` where that is not in the text.
-    let mut texts: HashMap<&str, Option<&str>> = HashMap::new();
+    dirs[0] = Some(start);
+    let mut texts = Texts::default();
     let mut before: Option<&Simple> = None;
+    // A variable that names another repo stays set.
+    let mut elsewhere = false;
     for (at, command) in parser.done.iter().enumerate() {
         let piped = before.replace(command).filter(|c| c.piped);
+        let last = at.checked_sub(1).map(|at| &parser.done[at]);
         let written = command
             .heredoc
             .as_deref()
             .filter(|_| command.words == ["cat"]);
-        texts.extend(command.writes.iter().map(|f| (f.as_str(), written)));
-        let Some(words) = unwrap(&command.words) else {
-            let set = command.words.iter().filter_map(|w| w.split_once('='));
-            texts.extend(set.map(|(name, text)| (name, Some(text))));
+        for file in &command.writes {
+            texts.set(file, written);
+        }
+        let words = unwrap(&command.words).unwrap_or_default();
+        let wrappers = &command.words[..command.words.len() - words.len()];
+        let name = words.first().map_or("", |word| program(word));
+        let args = words.get(1..).unwrap_or_default();
+        let names_repo = |w: &String| w.starts_with("GIT_DIR=") || w.starts_with("GIT_WORK_TREE=");
+        plan.hooks_off |= switches_hooks_off(name, args, command);
+        if name.is_empty() || name == "export" {
+            elsewhere |= command.words.iter().any(names_repo);
+            for (name, text) in command.words.iter().filter_map(|w| w.split_once('=')) {
+                texts.set(name, Some(text));
+            }
             continue;
-        };
-        let args = &words[1..];
-        let name = program(&words[0]);
+        }
         let mut shell = command.shell;
         while dirs[shell].is_none() {
             shell = parser.outer[shell];
         }
-        let dir = dirs[shell].clone().flatten();
+        let moves = |w: &String| names_repo(w) || w == "-C" || w.starts_with("--chdir");
+        let known = !elsewhere && !wrappers.iter().any(moves);
+        let dir = dirs[shell].clone().flatten().filter(|_| known);
         let given = piped.and_then(|c| c.heredoc.as_deref());
-        if inspect_one(command, given, 0).is_some() {
-            let wrappers = &command.words[..command.words.len() - words.len()];
-            let elsewhere =
-                |w: &String| w.starts_with("GIT_DIR=") || w.starts_with("GIT_WORK_TREE=");
-            let place = match name {
-                _ if wrappers.iter().any(elsewhere) => None,
-                "git" | "cz" | "cz-rs" => {
-                    let to = Git::read(args, name != "git").and_then(|git| git.dir);
-                    dir.as_ref().zip(to).map(|(dir, to)| enter(dir, &to))
-                }
-                // A command line of its own, which may move.
-                "eval" | "bash" | "sh" | "zsh" | "dash" | "ksh" => {
-                    let text = command.heredoc.as_deref().or(given).unwrap_or_default();
-                    let mut texts = args.iter().map(String::as_str).chain([text]);
-                    let moves = texts.any(|t| t.contains("cd ") || t.contains("-C "));
-                    dir.clone().filter(|_| !moves)
-                }
-                _ => dir.clone(),
-            };
-            if !matches!(name, "git" | "cz" | "cz-rs") {
-                let from = place.as_deref().unwrap_or(Path::new(""));
-                let words = args.iter().map(|a| named_file(a));
-                let files = words.chain(piped.and_then(shown)).filter(|f| is_place(f));
-                let files = files.map(|file| enter(from, Path::new(file)));
-                plan.files.extend(files.take(MAX_FILES - plan.files.len()));
-            }
-            plan.visit(place);
+        plan.edited |= writes(name, args, command, "cz.toml");
+        if name == "cat" && (command.piped || !command.top) {
+            plan.name(dir.as_ref(), args.iter());
         }
-        edited |= edits_rules(name, args, command);
-        if inspect_one(command, given, 0) == Some(QUERY) {
+        if SHELLS.contains(&name) {
+            plan.takes_rules = true;
+            let joined;
+            let text = match shell_script(args) {
+                _ if name == "eval" => {
+                    joined = args.join(" ");
+                    Some(joined.as_str())
+                }
+                Script::Text(text) => Some(text),
+                Script::Stdin => command.heredoc.as_deref().or(given),
+                Script::File => None,
+            };
+            if let Some(text) = text {
+                read_plan(text, dir, depth + 1, plan);
+            }
+            continue;
+        }
+        let git = match name {
+            "git" | "cz" | "cz-rs" => Git::read(args, name != "git"),
+            _ => None,
+        };
+        let place = match &git {
+            // It runs in every submodule.
+            Some(git) if git.sub == "submodule" => None,
+            Some(git) => git.to.as_ref().and_then(|to| {
+                let mut to = to.iter();
+                to.try_fold(dir.clone()?, |dir, to| texts.enter(&dir, to))
+            }),
+            None => dir.clone(),
+        };
+        let stop = inspect_one(command, given, 0);
+        if stop.is_some() {
+            if git.is_none() {
+                plan.name(place.as_ref(), args.iter().chain(&command.reads));
+            }
+            plan.visit(place.clone());
+        }
+        if stop == Some(QUERY) {
             let file = match query(args) {
                 Query::File(file) => Some(file),
-                Query::Stdin => piped.and_then(shown),
+                Query::Stdin => command.reads.as_deref().or(piped.and_then(shown)),
                 Query::Variable(name) => match texts.get(name) {
                     Some(Some(text)) if !mutates(text) => continue,
                     _ => None,
                 },
                 // What stands inside `"$(...)"` was read just before.
-                _ => at.checked_sub(1).and_then(|at| shown(&parser.done[at])),
+                _ => last.and_then(shown),
             };
             match file.map(|file| (file, texts.get(file))) {
                 Some((_, Some(Some(text)))) if !mutates(text) => {}
@@ -331,76 +367,112 @@ pub(crate) fn plan(command: &str) -> Plan {
             }
         }
         match name {
-            "cd" => {
-                let to = match (&dir, args) {
-                    (Some(dir), [to]) if is_place(to) => Some(enter(dir, Path::new(to))),
+            "cd" | "pushd" => {
+                let options = ["-P", "-L", "--"];
+                let mut to = args.iter().skip_while(|a| options.contains(&a.as_str()));
+                let top = ["git", "rev-parse", "--show-toplevel"];
+                let to = match (to.next(), to.next()) {
+                    // The same repo.
+                    (Some(to), None) if to == "$()" && last.is_some_and(|c| c.words == top) => dir,
+                    (Some(to), None) => dir.and_then(|dir| texts.enter(&dir, to)),
                     _ => None,
                 };
-                dirs[command.shell] = Some(to.filter(|to| to.as_os_str().len() < MAX_PATH));
+                dirs[command.shell] = Some(to);
             }
-            "pushd" | "popd" => dirs[command.shell] = Some(None),
-            "eval" | "bash" | "sh" | "zsh" | "dash" | "ksh" | "find" => plan.takes_rules = true,
-            "git" | "cz" | "cz-rs" => {
-                let ours = name != "git";
-                let Some(git) = Git::read(args, ours) else {
-                    continue;
-                };
-                match git.sub {
-                    "switch" | "checkout" | "branch" | "rebase" | "merge" => pushes_known = false,
-                    "push" => match (&dir, &git.dir) {
-                        (Some(dir), Some(to)) => plan.pushes.push(Push {
-                            dir: enter(dir, to),
-                            args: git.given.to_vec(),
-                        }),
-                        _ => pushes_known = false,
-                    },
-                    _ => {}
-                }
-                match git.sub {
-                    "commit" => plan.edits_rules |= edited,
-                    "status" | "diff" | "log" | "show" | "push" | "fetch" | "branch"
-                    | "rev-parse" => continue,
-                    "add" => {
-                        let harmless = ["--", "-v", "-f", "--verbose", "--force"];
-                        let takes = |a: &String| {
-                            !harmless.contains(&a.as_str())
-                                && (a.starts_with('-') || may_hold_rules(a))
-                        };
-                        plan.takes_rules |= git.given.iter().any(takes);
-                        continue;
-                    }
-                    _ => {
-                        plan.takes_rules |= !ours;
-                        continue;
-                    }
-                }
-                if ours && git.only_dir {
-                    let split = git.given.iter().position(|a| a == "--");
-                    let (own, rest) = git.given.split_at(split.unwrap_or(git.given.len()));
-                    let all = |a: &String| a == "--all" || a == "--retry";
-                    plan.takes_rules |= own.iter().any(all) || has_short("commit", own, 'a');
-                    plan.takes_rules |= CommitArgs::read(rest.get(1..).unwrap_or_default()).takes;
-                    continue;
-                }
-                let given = CommitArgs::read(git.given);
-                plan.takes_rules |= given.takes;
-                if git.only_dir && git.given.iter().any(|a| a == "--no-edit") {
-                    continue;
-                }
-                let wrappers = &command.words[..command.words.len() - words.len()];
-                let direct = command.top && git.only_dir && wrappers.iter().all(|w| is_quiet(w));
-                let heredoc = command.heredoc.as_deref();
-                let heredoc = heredoc.or(piped.and_then(|c| c.heredoc.as_deref()));
-                let text = given.message(heredoc).filter(|_| direct);
-                plan.messages.push(text);
-            }
+            "popd" => dirs[command.shell] = Some(None),
+            "find" => plan.takes_rules = true,
             _ => {}
         }
+        let Some(git) = git else {
+            continue;
+        };
+        let ours = name != "git";
+        match git.sub {
+            "switch" | "checkout" | "branch" | "rebase" | "merge" => plan.moved = true,
+            "push" => plan.pushes.extend(place.map(|dir| Push {
+                dir,
+                args: git.given.to_vec(),
+            })),
+            _ => {}
+        }
+        match git.sub {
+            "commit" => plan.edits_rules |= plan.edited,
+            "status" | "diff" | "log" | "show" | "push" | "fetch" | "branch" | "rev-parse" => {
+                continue
+            }
+            "add" => {
+                let harmless = ["--", "-v", "-f", "--verbose", "--force"];
+                let takes = |a: &String| {
+                    !harmless.contains(&a.as_str()) && (a.starts_with('-') || may_hold_rules(a))
+                };
+                plan.takes_rules |= git.given.iter().any(takes);
+                continue;
+            }
+            _ => {
+                plan.takes_rules |= !ours;
+                continue;
+            }
+        }
+        if ours && git.only_dir {
+            let split = git.given.iter().position(|a| a == "--");
+            let (own, rest) = git.given.split_at(split.unwrap_or(git.given.len()));
+            let all = |a: &String| a == "--all" || a == "--retry";
+            plan.takes_rules |= own.iter().any(all) || has_short("commit", own, 'a');
+            plan.takes_rules |= CommitArgs::read(rest.get(1..).unwrap_or_default()).takes;
+            continue;
+        }
+        let commit = CommitArgs::read(git.given);
+        plan.takes_rules |= commit.takes;
+        if git.given.iter().any(|a| a == "--no-edit") {
+            continue;
+        }
+        // A message that the text does not hold is left to the git hook.
+        match commit.message(command.heredoc.as_deref().or(given)) {
+            None if commit.opens_editor() => plan.messages.push(None),
+            None => {}
+            text => plan.messages.push(text),
+        }
     }
-    if !pushes_known {
-        plan.pushes.clear();
+}
+
+/// What a command line puts into files and variables, or `None` where the text does not say.
+#[derive(Default)]
+struct Texts<'a>(HashMap<&'a str, Option<&'a str>>);
+
+impl<'a> Texts<'a> {
+    fn get(&self, name: &str) -> Option<Option<&'a str>> {
+        self.0.get(name).copied()
     }
-    plan
+
+    /// Which of two texts counts can depend on what happens, so then none is known.
+    fn set(&mut self, name: &'a str, text: Option<&'a str>) {
+        let known = self.0.insert(name, text).is_none();
+        if !known {
+            self.0.insert(name, None);
+        }
+    }
+
+    /// The folder after `cd <to>`, where `to` can start with a variable that is known here.
+    fn enter(&self, dir: &Path, to: &str) -> Option<PathBuf> {
+        let to = match to.strip_prefix('$') {
+            None => to.to_string(),
+            Some(rest) => {
+                let end = |c: char| !c.is_ascii_alphanumeric() && c != '_';
+                let (name, rest) = match rest.strip_prefix('{') {
+                    Some(rest) => rest.split_once('}')?,
+                    None => rest.split_at(rest.find(end).unwrap_or(rest.len())),
+                };
+                let value = match name {
+                    "PWD" => ".",
+                    "HOME" => "~",
+                    name => self.get(name)??,
+                };
+                format!("{value}{rest}")
+            }
+        };
+        let to = Some(to).filter(|to| is_place(to))?;
+        Some(enter(dir, Path::new(&to))).filter(|to| to.as_os_str().len() < MAX_PATH)
+    }
 }
 
 /// The file that an argument can name: `n.md`, `--notes-file=n.md`, `body=@n.md`, `app.zip#Label`.
@@ -419,13 +491,33 @@ fn shown(command: &Simple) -> Option<&str> {
     }
 }
 
-/// Whether a step writes a `cz.toml`.
-fn edits_rules(name: &str, args: &[String], command: &Simple) -> bool {
-    let names = |text: &String| text.contains("cz.toml");
+/// Whether a step can switch the git hooks off before a commit.
+fn switches_hooks_off(name: &str, args: &[String], command: &Simple) -> bool {
+    let settings = ["GIT_CONFIG", "HUSKY=", "LEFTHOOK="];
+    let git = |sub| Git::read(args, name != "git").is_some_and(|git| git.sub == sub);
+    let key = |a: &String| a.to_lowercase().starts_with("core.hookspath");
+    // `git config core.hooksPath` only shows the value.
+    let sets = || !args.last().is_some_and(key) || args.iter().any(|a| a.contains("unset"));
+    command
+        .words
+        .iter()
+        .any(|word| settings.iter().any(|s| word.starts_with(s)))
+        || writes(name, args, command, ".git/hooks")
+        || match name {
+            "git" => args.iter().any(key) && git("config") && sets(),
+            "cz" | "cz-rs" => args.iter().any(|a| a == "--undo") && git("setup"),
+            _ => false,
+        }
+}
+
+/// Whether a step writes a file with this in its path.
+fn writes(name: &str, args: &[String], command: &Simple, file: &str) -> bool {
+    let names = |text: &String| text.contains(file);
     let option = |start: &str| args.iter().any(|a| a.starts_with(start));
     let writer = match name {
         "sed" => option("-i") || option("--in-place"),
         "tee" | "cp" | "mv" | "install" | "ln" | "patch" => true,
+        "rm" | "chmod" => true,
         "git" => args.iter().any(|a| a == "checkout" || a == "restore"),
         // What a script does with the file is not known.
         "eval" | "bash" | "sh" | "zsh" | "dash" | "ksh" => true,
@@ -456,14 +548,6 @@ fn enter(dir: &Path, to: &Path) -> PathBuf {
         false if to.as_os_str().is_empty() => dir.into(),
         false => dir.join(to),
     }
-}
-
-/// Words before a program that change nothing about how it runs.
-fn is_quiet(word: &str) -> bool {
-    let keywords = [
-        "if", "then", "else", "elif", "while", "until", "do", "!", "{", "time", "rtk", "proxy",
-    ];
-    is_assignment(word) || keywords.contains(&word)
 }
 
 /// A path that the shell does not change.
@@ -577,6 +661,10 @@ impl CommitArgs {
         }
     }
 
+    fn opens_editor(&self) -> bool {
+        self.messages.is_empty() && !self.stdin && !self.elsewhere
+    }
+
     fn message(&self, heredoc: Option<&str>) -> Option<String> {
         let text = match (self.stdin, self.elsewhere) {
             (_, true) => return None,
@@ -598,8 +686,8 @@ struct Git<'a> {
     given: &'a [String],
     /// No global option but `-C`.
     only_dir: bool,
-    /// Where `-C` leads. `None` when that is unclear.
-    dir: Option<PathBuf>,
+    /// The folders of `-C`. `None` when another option names the repo.
+    to: Option<Vec<&'a str>>,
     /// `-c core.hooksPath=...` puts other hooks, or none, in the place of ours.
     other_hooks: bool,
 }
@@ -608,7 +696,7 @@ impl<'a> Git<'a> {
     fn read(args: &'a [String], ours: bool) -> Option<Self> {
         let mut i = 0;
         let mut only_dir = true;
-        let mut dir = Some(PathBuf::new());
+        let mut to = Some(Vec::new());
         let mut other_hooks = false;
         while let Some(arg) = args.get(i).filter(|a| a.starts_with('-')) {
             if ours && only_dir && is_commit_option(arg) {
@@ -617,21 +705,21 @@ impl<'a> Git<'a> {
                     sub,
                     given,
                     only_dir,
-                    dir,
+                    to,
                     other_hooks,
                 });
             }
             let valued = ["-C", "-c", "--git-dir", "--work-tree", "--namespace"];
             only_dir &= arg == "-C";
             if arg == "-C" {
-                let to = args.get(i + 1).filter(|to| is_place(to));
-                dir = dir.zip(to).map(|(dir, to)| enter(&dir, Path::new(to)));
-                dir = dir.filter(|dir| dir.as_os_str().len() < MAX_PATH);
+                if let (Some(to), Some(dir)) = (&mut to, args.get(i + 1)) {
+                    to.push(dir.as_str());
+                }
             } else if arg == "-c" {
                 let key = args.get(i + 1).and_then(|a| a.split('=').next());
                 other_hooks |= key.is_some_and(|k| k.eq_ignore_ascii_case("core.hooksPath"));
             } else if arg.starts_with("--git-dir") || arg.starts_with("--work-tree") {
-                dir = None;
+                to = None;
             }
             i += if valued.contains(&arg.as_str()) { 2 } else { 1 };
         }
@@ -641,7 +729,7 @@ impl<'a> Git<'a> {
             sub,
             given,
             only_dir,
-            dir,
+            to,
             other_hooks,
         })
     }
@@ -655,6 +743,8 @@ struct Simple {
     top: bool,
     /// The files its output is sent to.
     writes: Vec<String>,
+    /// The file it reads with `<`.
+    reads: Option<String>,
     /// The next command reads what this one prints.
     piped: bool,
     /// The shell it runs in: `(...)` and `$(...)` start one, and a `cd` ends with it.
@@ -784,10 +874,22 @@ impl<'a> Parser<'a> {
         Some(())
     }
 
-    fn finish(&mut self, words: &mut Vec<String>, heredocs: &mut [Heredoc]) {
-        let (words, writes, given) = split_redirects(std::mem::take(words));
+    fn finish(&mut self, all: &mut Vec<String>, heredocs: &mut [Heredoc]) {
+        let (mut words, mut writes, mut reads, mut given) = (Vec::new(), Vec::new(), None, None);
+        for (operator, word) in split_redirects(std::mem::take(all)) {
+            match operator {
+                "" => words.push(word),
+                "<" => reads = Some(word),
+                "<<<" => given = Some(word),
+                _ => writes.push(word),
+            }
+        }
         if words.is_empty() {
-            return;
+            // `$(<file)` prints a file, as `$(cat file)` does.
+            let Some(file) = reads.take() else {
+                return;
+            };
+            words = vec!["cat".into(), file];
         }
         // Those without a command are the newest, so one line full of heredocs stays cheap.
         for (_, owner) in heredocs.iter_mut().rev().take_while(|h| h.1.is_none()) {
@@ -797,6 +899,7 @@ impl<'a> Parser<'a> {
             heredoc: given.or_else(|| printed(&words)),
             words,
             writes,
+            reads,
             top: self.quoted == 0,
             piped: false,
             shell: self.shell,
@@ -900,28 +1003,28 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// The words of a command, the files it writes to with `>`, and the text it reads with `<<<`.
-fn split_redirects(words: Vec<String>) -> (Vec<String>, Vec<String>, Option<String>) {
-    let (mut kept, mut writes, mut given) = (Vec::new(), Vec::new(), None);
+/// The words of a command, each after the `<`, `<<<` or `>` that it belongs to.
+fn split_redirects(words: Vec<String>) -> Vec<(&'static str, String)> {
+    let mut all = Vec::new();
     let mut words = words.into_iter();
     while let Some(word) = words.next() {
         let operator = word.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&');
-        if !operator.starts_with(['<', '>']) {
-            kept.push(word);
-            continue;
-        }
-        let file = operator.trim_start_matches(['<', '>', '&', '|']);
-        let file = match file {
+        let kind = match operator {
+            o if o.starts_with("<<<") => "<<<",
+            o if o.starts_with('<') => "<",
+            o if o.starts_with('>') => ">",
+            _ => {
+                all.push(("", word));
+                continue;
+            }
+        };
+        let file = match operator.trim_start_matches(['<', '>', '&', '|']) {
             "" => words.next(),
             file => Some(file.to_string()),
         };
-        if operator.starts_with('>') {
-            writes.extend(file);
-        } else if operator.starts_with("<<<") {
-            given = file;
-        }
+        all.extend(file.map(|file| (kind, file)));
     }
-    (kept, writes, given)
+    all
 }
 
 /// What `echo` or `printf` prints, near enough to find a command in it.
@@ -1056,10 +1159,15 @@ fn inspect_program(words: &[String], heredoc: Option<&str>, depth: usize) -> Opt
         },
         "git" => inspect_git(args, false, depth),
         "cz" | "cz-rs" => inspect_git(args, true, depth),
-        "npm" | "pnpm" | "yarn" | "bun" | "cargo" | "poetry" | "uv" if publishes(args) => {
+        "npm" | "pnpm" | "yarn" | "bun" | "cargo" | "poetry" | "uv" | "hatch"
+            if publishes(args) =>
+        {
             Some(Stop::Ask("publishes a package"))
         }
         "twine" if args.first()? == "upload" && !asks_help(args) => {
+            Some(Stop::Ask("publishes a package"))
+        }
+        "helm" | "gem" if args.first()? == "push" && !asks_help(args) => {
             Some(Stop::Ask("publishes a package"))
         }
         "docker" | "podman" | "docker-compose" if publishes_image(args) => {
@@ -1145,7 +1253,11 @@ fn publishes(args: &[String]) -> bool {
         if valued.contains(&arg.as_str()) {
             rest.next();
         } else if !before.contains(&arg.as_str()) && !arg.starts_with(['-', '+']) {
-            return arg == "publish";
+            return match arg.as_str() {
+                "publish" | "unpublish" | "yank" => true,
+                "dist-tag" => rest.next().is_some_and(|a| a != "ls" && a != "list"),
+                _ => false,
+            };
         }
     }
     false
@@ -1578,7 +1690,7 @@ fn inspect_git(args: &[String], ours: bool, depth: usize) -> Option<Stop> {
                     Some(format!("Hooks cannot be skipped. {THROUGH_US}{RECIPE}").into())
                 }
                 true => Some(Stop::Commit),
-                false => Some(Stop::Raw { nested: depth > 0 }),
+                false => Some(Stop::Raw),
             }
         }
         _ if skips_hooks => Some(KEEP_HOOKS.into()),
@@ -1684,22 +1796,61 @@ mod tests {
             ("git commit -F - <<'EOF'\nfix: a b\nEOF", "fix: a b"),
             ("cat <<EOF | git commit --file=-\nfix: a b\nEOF", "fix: a b"),
             ("A=1 git -C sub commit -m 'fix: a b'", "fix: a b"),
+            ("git -c user.name=t commit -m 'fix: a b'", "fix: a b"),
+            ("timeout 120 git commit -m 'fix: a b'", "fix: a b"),
+            (
+                "env GIT_COMMITTER_DATE=1 git commit -m 'fix: a b'",
+                "fix: a b",
+            ),
+            (
+                "bash -lc \"git add a && git commit -m 'fix: a b'\"",
+                "fix: a b",
+            ),
+            ("OUT=$(git commit -m 'fix: a b')", "fix: a b"),
         ] {
             assert!(stops(command).is_some_and(|s| s.has_raw()), "{command}");
             assert_eq!(plan(command).messages, [Some(message.into())], "{command}");
         }
+        assert_eq!(plan("git commit").messages, [None]);
+        assert_eq!(plan("git commit --amend -v").messages, [None]);
         for command in [
-            "git commit",
             "git commit -m \"$MSG\"",
             "git commit -F message.txt",
             "git commit -C HEAD",
             "git commit -m x -F y",
-            "xargs git commit -m 'fix: a b'",
-            "sudo git commit -m 'fix: a b'",
-            "OUT=$(git commit -m 'fix: a b')",
-            "git -c core.hooksPath=/dev/null commit -m 'fix: a b'",
+            "git commit --fixup HEAD~1",
         ] {
-            assert_eq!(plan(command).messages, [None], "{command}");
+            assert_eq!(plan(command).messages, [], "{command}");
+        }
+    }
+
+    #[test]
+    fn knows_a_step_that_switches_hooks_off_from_one_that_names_them() {
+        let commit = "git commit -m 'fix: a b'";
+        for step in [
+            "git config core.hooksPath /dev/null",
+            "git -C a config --local core.hookspath x",
+            "git config --unset core.hooksPath",
+            "rm .git/hooks/pre-commit",
+            "chmod -x .git/hooks/*",
+            "echo > .git/hooks/commit-msg",
+            "export HUSKY=0",
+            "cz-rs setup --undo",
+            "bash -c 'rm -r .git/hooks'",
+        ] {
+            assert!(plan(&format!("{step}; {commit}")).hooks_off, "{step}");
+        }
+        assert!(plan(&format!("LEFTHOOK=0 {commit}")).hooks_off);
+        assert!(plan(&format!("GIT_CONFIG_COUNT=1 {commit}")).hooks_off);
+        for step in [
+            "git config core.hooksPath",
+            "git config --get core.hooksPath",
+            "ls .git/hooks && cat .git/hooks/pre-commit",
+            "git add src/git/hooks.rs",
+            "rm src/git/hooks.rs",
+            "git commit -m 'docs: explain core.hooksPath and HUSKY=0'",
+        ] {
+            assert!(!plan(&format!("{step}; {commit}")).hooks_off, "{step}");
         }
     }
 
@@ -1971,6 +2122,12 @@ mod tests {
             "poetry run twine upload dist/*",
             "mise exec node@22 -- npm publish",
             "mise x -- git push",
+            "npm unpublish a@1",
+            "npm dist-tag add a@1 latest",
+            "cargo yank --version 1.0.0",
+            "hatch publish",
+            "helm push a.tgz oci://x",
+            "gem push a.gem",
             "docker image push x",
             "docker manifest push x",
             "docker compose -f a.yml push",
@@ -2006,6 +2163,11 @@ mod tests {
         for c in [
             "npm -w publish test",
             "npm run publish",
+            "npm dist-tag",
+            "npm dist-tag ls a",
+            "helm install push .",
+            "gem push --help",
+            "hatch build",
             "npm --tag publish view x",
             "yarn workspace publish test",
             "yarn workspaces foreach run publish",
@@ -2460,22 +2622,43 @@ mod tests {
             ("cd a && (git push)", &["a"]),
             ("cd a && bash -c 'git push'", &["a"]),
             ("git push && cd a", &[""]),
+            ("bash -c 'cd a && git push'", &["a"]),
+            ("cd a && echo 'cd b; git push' | sh", &["a/b"]),
+            ("pushd a && git push", &["a"]),
+            ("cd -P a && git push", &["a"]),
+            ("cd -- a && git push", &["a"]),
+            ("D=../a; cd $D && git push", &["../a"]),
+            ("export D=../a; cd \"${D}/b\" && git push", &["../a/b"]),
+            ("D=a; git -C $D push", &["a"]),
+            ("cd $HOME/x && git push", &["~/x"]),
+            ("cd \"$PWD\" && git push", &["."]),
+            (
+                "cd a && cd \"$(git rev-parse --show-toplevel)\" && git push",
+                &["a"],
+            ),
         ] {
             let places: Vec<_> = places.iter().map(PathBuf::from).collect();
-            assert_eq!(plan(command).places, Some(places), "{command}");
+            let plan = plan(command);
+            assert_eq!((plan.places, plan.unclear), (places, false), "{command}");
         }
         for command in [
             "cd $X && git push",
             "cd \"$(git rev-parse --show-toplevel)/a\" && git push",
             "cd - && git push",
             "cd && git push",
-            "pushd a && git push",
+            "popd && git push",
+            "D=a; [ -d b ] && D=b; cd $D && git push",
+            "D=$(mktemp -d); cd $D && git push",
+            "for d in a b; do cd $d; git push; done",
+            "env -C a git push",
+            "export GIT_DIR=x; git push",
+            "git submodule foreach 'git push'",
             "git -C \"$X\" push",
             "git --git-dir x push",
             "GIT_DIR=x git push",
-            "bash -c 'cd a && git push'",
+            "bash -c 'cd $1 && git push' x a",
         ] {
-            assert_eq!(plan(command).places, None, "{command}");
+            assert!(plan(command).unclear, "{command}");
         }
     }
 

@@ -169,7 +169,8 @@ Default: `block`. An agent wants to run something that other people see, or that
 | `gh api` | every request that is not a read. A GraphQL request asks when it changes something, or when `cz-rs` cannot find its text |
 | `glab` | the same for merge requests, issues, releases, repos, snippets, variables, pipelines and `api` |
 | `tea` | the same for pull requests, issues, comments, releases, repos, branches, webhooks, actions, wiki and `api` |
-| `npm`, `pnpm`, `yarn`, `bun`, `cargo`, `poetry`, `uv` | `publish`, also in a workspace |
+| `npm`, `pnpm`, `yarn`, `bun`, `cargo`, `poetry`, `uv`, `hatch` | `publish`, also in a workspace, `unpublish`, `yank`, and a change with `dist-tag` |
+| `helm`, `gem` | `push` |
 | `twine`, `python -m twine` | `upload` |
 | `docker`, `podman` | `push`, also for `image`, `manifest` and `compose`. A build with `--push` |
 | `cz-rs protect --apply` | always, also when this rule is `off` |

@@ -123,16 +123,18 @@ pub fn is_installed() -> bool {
 /// Whether only the user's own setup applies here. Such a repo never chose our message format.
 pub(crate) fn applies_alone(repo: &Repo) -> bool {
     // First, because it starts no git process.
-    if !is_installed() {
-        return false;
-    }
+    is_installed() && repo.root().is_ok() && !chose_us(repo)
+}
+
+/// Whether a repo has our settings or our hooks.
+pub(crate) fn chose_us(repo: &Repo) -> bool {
     let Ok(root) = repo.root() else {
         return false;
     };
-    !root.join("cz.toml").exists()
-        && !repo.has_ref("HEAD:cz.toml")
-        && !Agent::ALL.iter().any(|a| setup::is_ours(&a.file(&root)))
-        && !setup::GIT_HOOKS.iter().any(|(name, call)| {
+    root.join("cz.toml").exists()
+        || repo.has_ref("HEAD:cz.toml")
+        || Agent::ALL.iter().any(|a| setup::is_ours(&a.file(&root)))
+        || setup::GIT_HOOKS.iter().any(|(name, call)| {
             let hook = setup::plan_git_hook(repo, name, call, false);
             matches!(hook, Ok((None, None)))
         })

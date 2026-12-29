@@ -12,24 +12,26 @@ After `cz-rs setup` the git hooks check the message, the content and the author 
 
 ## Decision
 
-The guard lets a plain `git commit` run when all of this is true:
+The guard lets a plain `git commit` run and leaves the check to the git hooks. It refuses one only in a repo that chose our rules, and only when:
 
-1. The message is in the command: `-m`, or a heredoc inside `-m "$(cat <<'EOF' ...)"`.
-2. The message passes the rules of the repo in which the command runs. The guard follows `cd` and `git -C` with a fixed path, to at most four folders in one command line.
-3. The `pre-commit` and `commit-msg` hooks of `cz-rs` are active there, and nothing in the command line can switch them off.
+1. the text holds a message that breaks the rules there. The refusal then holds the whole corrected `cz-rs commit` line when there is one.
+2. it would open an editor.
+3. the `pre-commit` and `commit-msg` hooks of `cz-rs` are not active there, or a step in the command line can switch them off.
 
-Everything else is refused as before. When the message is bad and can be corrected, the refusal holds the whole corrected `cz-rs commit` line. Strict mode asks a person, as it does for `cz-rs commit`. Where only `setup --global` applies, the repo never chose our rules, so a plain `git commit` runs unchecked as before.
+A repo chose our rules when it has a `cz.toml`, our agent file or our git hooks. The repo that the agent works in also counts when only a hook of its own brought us there. In every other repo, such as a test fixture, any message is fine.
+
+The guard follows `cd`, `pushd` and `git -C` with a fixed path, or with a variable that the same line sets to one. When it cannot tell the folder, the commit runs, because the hooks there check it. Strict mode asks a person, as it does for `cz-rs commit`.
 
 ## Options rejected
 
 - **Keep the refusal.** It teaches one command, at the price of one step per commit.
-- **Let every `git commit` run and leave it to the hooks.** A bad message would then fail inside git, after the earlier steps of the chain. Without hooks nothing would check it.
+- **Let every `git commit` run and leave it to the hooks.** A bad message that the guard can read would then fail inside git, after the earlier steps of the chain. Without hooks nothing would check it.
 - **Rewrite the command to `cz-rs commit`.** Already rejected in 0002.
 
 ## Consequences
 
 - The guard starts git for a readable `git commit`, to find the hooks and the rules. Commands without a commit still start none.
-- `git commit -F <file>`, an editor and a message built from a variable stay refused, because the guard cannot read them.
+- A message in a file or a variable is only checked by the `commit-msg` hook. A bad one fails inside git, after the earlier steps of the chain. (Changed on 2026-12-29: the first version refused these, and also good commits behind `timeout`, `env` or `bash -c`.)
 - The message is not tidied: `cz-rs commit` wraps a long body, a plain `git commit` does not.
 - The guard decides before the command runs. A step in the same line that removes the hooks in a way it does not know gets past it. [ADR 0011](0011-guardrail-not-security-boundary.md) covers this.
 

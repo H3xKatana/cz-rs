@@ -187,7 +187,7 @@ Claude Code, opencode, and pi with a user interface, ask in their own dialog. Yo
 
 ## `cz-rs pause`
 
-Lets agents in this worktree work without the guard for a while: `cz-rs pause` for 15 minutes, `cz-rs pause 1h` for an hour, at most `2h`. It asks for a yes or no and needs a terminal. The guard refuses it when an agent runs it.
+Lets agents in this worktree work without the guard for a while: `cz-rs pause` for 15 minutes, `cz-rs pause 1h` for an hour, at most `2h`. It asks for a yes or no and needs a terminal. The guard refuses it when an agent runs it. A command that also enters another repo, or a folder that `cz-rs` cannot tell, is checked as usual.
 
 | Option | Meaning |
 |---|---|

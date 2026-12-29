@@ -617,23 +617,24 @@ fn a_plain_commit_needs_hooks_that_run() {
         .contains("hooks may not run here"));
     r.ok(&["setup", "--agent", "claude"]);
     r.write("sub/x", "");
-    let plain = Repo::new();
-    let other = plain.path().to_str().unwrap();
+    // It chose our rules and has no hooks.
+    let unhooked = Repo::new();
+    unhooked.stage("cz.toml");
+    unhooked.write("cz.toml", "");
+    let bare = unhooked.path().display();
     for command in [good, &format!("cd sub && {good}")] {
         assert!(r.agent(command).unwrap().status.success(), "{command}");
     }
     for command in [
-        format!("cd {other} && {good}"),
-        format!("git -C {other} commit --allow-empty -m 'fix: a b'"),
-        format!("cd \"$DIR\" && {good}"),
-        format!("cd missing; {good}"),
+        format!("cd {bare} && {good}"),
+        format!("git -C {bare} commit --allow-empty -m 'fix: a b'"),
+        format!("bash -c \"cd {bare}; {good}\""),
         format!("git config core.hooksPath /dev/null && {good}"),
         format!("rm .git/hooks/pre-commit; {good}"),
         format!("cz-rs setup --undo; {good}"),
         format!("GIT_CONFIG_COUNT=1 {good}"),
         "git -c core.hooksPath=/dev/null commit -m 'fix: a b'".to_string(),
         format!("{good} --no-verify"),
-        format!("bash -c \"{good}\""),
     ] {
         let reason = r.agent(&command).unwrap_err();
         assert!(
@@ -754,6 +755,16 @@ fn a_person_can_pause_the_guard_and_an_agent_cannot() {
     }
     for command in ["cz-rs setup --undo", "cz-rs setup --global"] {
         assert_eq!(r.decide(command, claude()).0, "ask", "{command}");
+    }
+    // The pause is for this repo only.
+    let other = Repo::new();
+    let to = other.path().display();
+    for command in [
+        format!("pushd {to} && git reset --hard"),
+        format!("git reset --hard && git -C {to} reset --hard"),
+        "cd $T2 && git reset --hard".into(),
+    ] {
+        assert_eq!(r.decide(&command, claude()).0, "deny", "{command}");
     }
     r.stage("k.pem");
     let o = r.agent("git commit -m 'fix: a b'").unwrap();
@@ -1022,4 +1033,86 @@ fn an_agent_with_a_terminal_cannot_approve() {
         "{shown}"
     );
     assert!(r.approve("y").contains("ok approved"));
+}
+
+// A folder that is not ours, or not clear
+
+#[test]
+fn a_repo_that_never_chose_cz_rs_takes_any_message() {
+    let (r, fixture, nothing) = (Repo::hooked(), Repo::new(), TempDir::new().unwrap());
+    let fixture = fixture.path().display();
+    let nothing = nothing.path().display();
+    for command in [
+        format!("cd {fixture} && git add -A && git commit -qm init"),
+        format!("git -C {fixture} commit -q --allow-empty -m init"),
+        format!("cd {nothing} && git init -q && git commit --allow-empty -m init"),
+        "mkdir -p t && cd t && git init -q && git commit -qm initial".into(),
+        "D=$(mktemp -d); cd $D; git init -q; git -c user.name=t commit -qm base".into(),
+        "cd \"$DIR\" && git commit -m init".into(),
+    ] {
+        assert_eq!(
+            r.decide(&command, claude()),
+            Default::default(),
+            "{command}"
+        );
+    }
+    assert_eq!(r.decide("git commit -m init", claude()).0, "deny");
+    let empty = TempDir::new().unwrap();
+    let event = json!({"cwd": empty.path()});
+    let command = "git init -q && git commit --allow-empty -m init";
+    assert_eq!(r.decide(command, event).0, "");
+}
+
+#[test]
+fn a_good_plain_commit_runs_in_any_wording() {
+    let r = Repo::hooked();
+    let good = "git commit --allow-empty -m 'fix: a b'";
+    r.write("sub/x", "");
+    r.write("msg", "fix: from a file");
+    for command in [
+        "git commit --allow-empty -m 'docs: explain core.hooksPath and .git/hooks'".to_string(),
+        format!("timeout 120 {good}"),
+        format!("env GIT_COMMITTER_DATE='2020-01-01 00:00' {good}"),
+        "git -c user.name=t commit --allow-empty -m 'fix: a b'".into(),
+        format!("cd sub && cd \"$(git rev-parse --show-toplevel)\" && {good}"),
+        format!("cd \"$PWD\" && {good}"),
+        format!("bash -c \"{good}\""),
+        "MSG='fix: a b'; git commit --allow-empty -m \"$MSG\"".into(),
+        "git commit --allow-empty -F msg".into(),
+        "git commit --allow-empty --fixup HEAD".into(),
+    ] {
+        assert!(r.agent(&command).unwrap().status.success(), "{command}");
+    }
+    // The hook still refuses what the guard could not read.
+    let bad = r.agent("MSG=nonsense; git commit --allow-empty -m \"$MSG\"");
+    assert!(!bad.unwrap().status.success());
+}
+
+#[test]
+fn an_unclear_folder_is_said_and_never_approved() {
+    let (here, there) = (Repo::hooked(), Repo::hooked());
+    let to = there.path().display();
+    for command in [
+        "cd $T2 && git push".to_string(),
+        format!("env -C {to} git push"),
+        format!("git --git-dir={to}/.git push"),
+        "cd missing && gh pr comment 1 -b x".into(),
+    ] {
+        let (decision, reason) = here.decide(&command, claude());
+        assert!(
+            decision == "ask" && reason.contains("Folder unclear"),
+            "{command}: {reason}"
+        );
+        let (decision, reason) = here.decide(&command, json!({"turn_id": "t"}));
+        assert!(
+            decision == "deny" && reason.contains("fixed paths") && reason.len() <= 200,
+            "{command}: {reason}"
+        );
+    }
+    assert!(here.ok(&["approve"]).contains("nothing is waiting"));
+    // Strict mode of the start repo asks about the commit too.
+    let commit = "cd $T2 && git commit -m 'fix: a b'";
+    assert_eq!(here.decide(commit, claude()).0, "");
+    here.user_config("mode = 'strict'\n");
+    assert_eq!(here.decide(commit, claude()).0, "ask");
 }

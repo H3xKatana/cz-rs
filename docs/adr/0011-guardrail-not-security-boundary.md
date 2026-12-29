@@ -22,6 +22,7 @@ The guard stops common mistakes, and says so in public. It does not try to stop 
 - A bypass that an honest agent can hit by accident is a bug. A bypass that needs intent is a known limit.
 - Git hooks give a second check for commits, but `git commit --no-verify` skips them outside the guard.
 - Some destructive commands pass today, for example `git checkout -- .` and `git restore .`. (Corrected on 2026-12-29: `git branch -D` and `git stash drop` are refused now.)
+- Known ways past an approval: another default remote (`remote.pushDefault`) after a yes to a plain `git push`, a copy of a repo together with an unused yes, a hook file that is edited to do nothing but still calls `cz-rs`, and a terminal that an agent opens with an empty environment to run `cz-rs approve`. Each needs intent.
 
 ## Sources
 

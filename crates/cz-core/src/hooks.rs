@@ -108,10 +108,11 @@ fn review(repo: &Repo, event: &serde_json::Value, refused: &mut Option<Rule>) ->
     };
     let stop = guard::stops(command)?;
     let plan = guard::plan(command);
-    let known = plan.places.as_ref().and_then(|places| {
-        let places = places.iter().map(|to| base.enter(to));
-        places.collect::<Option<Vec<_>>>()
-    });
+    // A folder that is not there yet is as unclear as one that the text does not say.
+    let known = plan.places.iter().map(|to| base.enter(to));
+    let known = known
+        .collect::<Option<Vec<_>>>()
+        .filter(|all| !plan.unclear && !all.is_empty());
     // The repo that the command enters. Where that is unclear, the one it starts in.
     let repo = match known.as_deref() {
         Some([one]) if one.dir() == base.dir() || one.root().is_ok() => one.clone(),
@@ -120,11 +121,16 @@ fn review(repo: &Repo, event: &serde_json::Value, refused: &mut Option<Rule>) ->
     let places = known.clone().unwrap_or_else(|| vec![base.clone()]);
     let through_us = |line: &str| short(&plan.refusal(&format!("{}{line}", guard::THROUGH_US)));
     let raw = stop.has_raw();
-    let ruled = |place: &&Repo| !global::applies_alone(place);
-    let checked = raw && places.iter().any(|place| ruled(&place));
-    if checked && stop.has_nested() {
-        return deny(Rule::RawCommit, &through_us(guard::RECIPE));
-    }
+    // Another repo has our rules only when it chose them, whoever installed this hook.
+    let ruled = |place: &&Repo| {
+        // The first needs no git, so the common refusal stays fast.
+        let is_base = place.dir() == base.dir() || place.root() == base.root();
+        match is_base {
+            true => in_repo(base.dir()) && !global::applies_alone(place),
+            false => global::chose_us(place),
+        }
+    };
+    let checked = raw && known.iter().flatten().any(|place| ruled(&place));
     if checked {
         // Both need no repo, so the common refusal stays fast.
         for message in &plan.messages {
@@ -138,16 +144,17 @@ fn review(repo: &Repo, event: &serde_json::Value, refused: &mut Option<Rule>) ->
             }
         }
     }
-    if !stop.is_lasting() && pause_left(&repo).is_some() {
+    let paused = |all: &Vec<Repo>| all.iter().all(|place| pause_left(place).is_some());
+    if !stop.is_lasting() && known.as_ref().is_some_and(paused) {
         return None;
     }
     if checked {
         let mut ours = known.iter().flatten().filter(ruled);
-        if known.is_none() || hooks_can_be_off(command) || !ours.all(doctor::has_git_hooks) {
+        if plan.hooks_off || !ours.all(doctor::has_git_hooks) {
             let reason = "Commit through cz-rs, the git hooks may not run here. Run: cz-rs commit -m \"<same message>\"";
             return deny(Rule::RawCommit, &plan.refusal(reason));
         }
-        for place in places.iter().filter(ruled) {
+        for place in known.iter().flatten().filter(ruled) {
             let config = match config::load(place) {
                 Ok(config) => config,
                 Err(e) => return deny(Rule::Other, &short(&e)),
@@ -237,7 +244,7 @@ fn review(repo: &Repo, event: &serde_json::Value, refused: &mut Option<Rule>) ->
     };
     let about = || approve::subject(&base, &places, pushes, &plan.files);
     if config.rules.approval == Level::Off
-        || approve::take_about(&repo, command, about).unwrap_or(false)
+        || (known.is_some() && approve::take_about(&repo, command, about).unwrap_or(false))
     {
         return None;
     }
@@ -253,10 +260,20 @@ fn review(repo: &Repo, event: &serde_json::Value, refused: &mut Option<Rule>) ->
             true => "a subagent asks, ",
             false => "",
         };
+        let place = match known {
+            Some(_) => "",
+            None => ". Folder unclear: cz-rs cannot tell which repo this is about",
+        };
+        let what = asks.join(", then ");
         return Some(answer(
             "ask",
-            &format!("cz-rs: {who}this {}{note}.", asks.join(", then ")),
+            &format!("cz-rs: {who}this {what}{note}{place}."),
         ));
+    }
+    // A yes is kept for one repo at one commit, so it cannot be given without knowing the repo.
+    if known.is_none() {
+        let why = "Nothing ran. This needs the user, but the folder is unclear. Name existing folders by fixed paths, as in `cd ../api && ...`, at most four, then repeat.";
+        return deny(Rule::NeedsPerson, why);
     }
     if repo.git_path("HEAD").is_err() {
         let why = "There is no repo here to keep an approval in. Run it inside the repo it is about, or ask the user to run it.";
@@ -267,8 +284,8 @@ fn review(repo: &Repo, event: &serde_json::Value, refused: &mut Option<Rule>) ->
     }
     let what = brief(&asks);
     // The request is kept in the repo that the command enters.
-    let there = match plan.places.as_deref() {
-        Some([to]) if repo.dir() != base.dir() => format!("-C {} ", to.display()),
+    let there = match plan.places.as_slice() {
+        [to] if repo.dir() != base.dir() => format!("-C {} ", to.display()),
         _ => String::new(),
     };
     let next = match there.len() <= 60 {
@@ -286,19 +303,10 @@ fn review(repo: &Repo, event: &serde_json::Value, refused: &mut Option<Rule>) ->
     ))
 }
 
-/// Whether a command line may switch git hooks off before a commit in it.
-fn hooks_can_be_off(command: &str) -> bool {
-    const SWITCHES: &[&str] = &[
-        "hookspath",
-        "git/hooks",
-        "git_config",
-        "git_dir",
-        "husky=",
-        "lefthook=",
-        "--undo",
-    ];
-    let text = command.to_lowercase();
-    SWITCHES.iter().any(|s| text.contains(s))
+/// Whether a folder is inside a repo.
+fn in_repo(dir: &Path) -> bool {
+    let dir = dir.canonicalize().unwrap_or_default();
+    dir.ancestors().any(|dir| dir.join(".git").exists())
 }
 
 fn now() -> u64 {
